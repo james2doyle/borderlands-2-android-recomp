@@ -1,0 +1,49 @@
+# STRICT allow-list. Everything is ignored unless explicitly allowed below.
+# Rationale: this repo must never contain game code/data, recompiled output,
+# SDK binaries, or personal files. Enforced again by scripts/check-publish.ps1.
+*
+!*/
+
+!/.gitignore
+!/.gitattributes
+!/.githooks/pre-commit
+!/README.md
+!/LICENSE
+!/Play.bat
+!/build.bat
+!/CMakeLists.txt
+!/CMakePresets.json
+!/borderlands_manifest.toml
+!/functions_gaps.toml
+!/generated/rexglue.cmake
+!/src/*.cpp
+!/src/*.h
+!/scripts/*.ps1
+!/docs/*.md
+!/tools/README.md
+!/tools/gaps/*.py
+!/game/README.md
+
+# Hard denies (win over the allow-list above).
+/game/**
+!/game/README.md
+/generated/default/
+/out/
+/artifacts/
+/tools/rexglue-sdk*/
+/tools/*.zip
+*.xex
+*.pe
+*.exe
+*.dll
+*.pdb
+*.lib
+*.dmp
+*.log
+*.bak-*
+**/crashdumps/
+**/logs/
+**/shader*/
+**/cache*/
+**/content/
+__pycache__/
