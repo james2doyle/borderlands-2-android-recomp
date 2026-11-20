@@ -22,7 +22,7 @@ This section describes the November 11 checkpoint. Use the timestamps on later s
 
 ### Reconciled phase status
 
-- **Phase 0 / Gate 0: complete.** The current failure is reproducible and captured on device `30c1f958` (Redmi Note 10, Adreno 618, Turnip).
+- **Phase 0 / Gate 0: complete.** The current failure is reproducible and captured on device `30c1f958` (historically logged as Redmi Note 10 / Adreno 618; verified hardware is `M2102K1AC` / `mars`, Adreno 660, Turnip).
 - **Phase 1 / Gate 1: complete for the currently executed path.** Ten runtime-observed functions (`82EAAB88`, `82EAAA98`, `82EB7AD0`, `82EBE198`, `82EBE1A0`, `82ED69B8`, `82ED61C8`, `82F378B0`, `82F378A8`, `82F3BA78`) are in `borderlands_goty_manifest.toml`. The latest run has no `MISSING_FUNC`, `FATAL`, native crash, or device-lost signature. This is not a promise that later gameplay has no gaps.
 - **Phase 2 / Gate 2: sufficient content evidence to work on Phase 3, but title progression is not complete.** `Menumap.xxx`, `_INT.bik`, and `Attract.bik` open successfully. Attract is a deliberate menu movie and does play; `--cl=-nostartupmovies` is still set at `android/app/src/main/java/com/borderlands/recomp/BorderlandsActivity.java:168`, so the separate startup-movie path remains unvalidated.
 - **Phase 3 / Gate 3: active and not met.** The normal resolve/present path is black. The experimental `gpu_atalho_resolve=true` path displays a recognizable movie, but with a repeated top strip and green horizontal lines. This is not a correctly rendered title screen or menu.

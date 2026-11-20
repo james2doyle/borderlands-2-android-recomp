@@ -1,15 +1,30 @@
 # Agent Guide
 
-## Project and references
+IMPORTANT: Prefer retrieval-led reasoning over pre-training-led reasoning for ReXGlue tasks. Where prose differs from scripts or CMake, verify against executable source.
 
-- The active targets are Windows and Android arm64 builds of Borderlands 2 on ReXGlue 0.10.0. Windows uses `borderlands_manifest.toml`; Android uses the legacy-named `borderlands_goty_manifest.toml` and `android/codegen_goty.sh`. `goty` filenames do not denote a separate Borderlands 1 GOTY target, and the manifests are not interchangeable.
-- The local `game.iso` is only the source dump; codegen consumes the already-extracted `game/default.xex` plus game data. Keep the ISO and extracted files local and ignored.
-- IMPORTANT: Prefer retrieval-led reasoning over pre-training-led reasoning for ReXGlue tasks.
-- Use `docs/REXGLUE_PORT_PLAYBOOK.md` for gap recovery, manifest rules, SDK workarounds, and crash recipes; sections 0–10 are historical Borderlands 1 data and section 11 is current Borderlands 2 guidance. Use `android/README.md` for current Android status and device/GPU setup. Where prose differs from scripts or CMake, verify against the executable source.
+## Project & References
 
-## Build and verification
+- Active targets are Windows and Android arm64 builds of Xbox 360 *Borderlands 2* on ReXGlue 0.10.0 (`game/default.xex`, SHA-256 `0C30B8D4...`).
+- `goty` in `borderlands_goty_manifest.toml`, `functions_gaps_goty.toml`, and `android/codegen_goty.sh` is a legacy filename identifier for the Android Borderlands 2 target, not Borderlands 1 GOTY. Windows and Android manifests are not interchangeable.
+- `game.iso` is only the source dump; codegen reads extracted `game/default.xex` plus `game/WillowGame/`. Keep the ISO and extracted files local and gitignored.
 
-Run only one codegen/build at a time. Close `borderlands.exe` before a Windows link. There is no repository unit-test or CI suite; compile the affected target and use the platform smoke test when its game files/device are available.
+```text
+[Docs & Tools Index]|root: .
+|docs:{REXGLUE_PORT_PLAYBOOK.md (§0-10 historical BL1, §11 current BL2), ANDROID_BORDERLANDS2_COMPLETION_PLAN.md, ANDROID_MENU_RENDERING_PLAN.md, VALIDATION.md}
+|android:{README.md, codegen_goty.sh, build_apk.sh, push_game.sh, run_test.sh, split_registry.py, patches/turnip-native-bc1-rebind.patch}
+|src:{borderlands_cvars.h, borderlands_cvars.cpp, hook_registry.cpp, hook_utils.h}
+|tools:{README.md, title_watch.py, reach_menu.sh, despejo_png.py, textura_png.py, gaps/{xex_extract.py, gap_candidates.py, classify.py, finalize.py}}
+|scripts:{Play-Setup.ps1, launch_test.ps1, check-publish.ps1}
+```
+
+| Task / Target | Manifest | Codegen Command | Gap Strategy | Primary Verification |
+| :--- | :--- | :--- | :--- | :--- |
+| **Windows x64** | `borderlands_manifest.toml` | `build.bat -ForceCodegen -SkipBuild` | Batch pipeline (`tools/gaps/`, playbook §4) into `functions_gaps.toml` | `pwsh -NoProfile -File scripts/launch_test.ps1 -Exe out/build/win-amd64-relwithdebinfo/borderlands.exe -GameDir game -Secs 90` |
+| **Android arm64** | `borderlands_goty_manifest.toml` | `android/codegen_goty.sh` | Incremental runtime-proven `MISSING_FUNC` in `[entrypoint.functions.0xADDR]` | `android/build_apk.sh install` then `python3 -B tools/title_watch.py --out <dir>` or `android/run_test.sh 45` |
+
+## Build & Verification
+
+Run only one codegen or build at a time. Both platforms write to `generated/default/`; switching targets invalidates the tree and requires re-running that target's codegen before building. There is no unit-test or CI suite; compile the affected target and run the platform smoke test when game files or the device are available.
 
 ### Windows Borderlands 2
 
@@ -19,52 +34,77 @@ build.bat -ForceCodegen -SkipBuild
 cmake --build --preset win-amd64-relwithdebinfo --target borderlands
 ```
 
-- `build.bat` checks prerequisites, downloads the pinned SDK, runs codegen when needed, then configures and builds. `-ForceCodegen` forces regeneration; `-SkipBuild` stops after codegen. The focused CMake build requires prior setup and generated sources.
-- `scripts/Play-Setup.ps1` still contains the legacy Borderlands 1 XEX hash. Expect its non-fatal warning for the current Borderlands 2 XEX documented in `game/README.md`; do not replace the input to satisfy that stale comparison.
-- For a manual fresh build, run codegen before `cmake --preset win-amd64-relwithdebinfo`. `generated/rexglue.cmake` includes `generated/default/sources.cmake` only if it exists at configure time; otherwise configure again after codegen.
-- Smoke test from the repo root:
-
-  ```powershell
-  pwsh -NoProfile -File scripts/launch_test.ps1 -Exe out/build/win-amd64-relwithdebinfo/borderlands.exe -GameDir game -Secs 90
-  ```
-
-  The launcher leaves the game running on timeout. Only use `-KillOnTimeout` for a confirmed unattended run. Logs and dumps are under the executable's `logs/` and `crashdumps/` directories.
+- Close `borderlands.exe` before linking.
+- `scripts/Play-Setup.ps1` still checks the legacy Borderlands 1 XEX hash and emits a non-fatal warning for Borderlands 2 (`game/README.md`); do not replace `game/default.xex` to silence it.
+- For manual fresh builds, run codegen before `cmake --preset win-amd64-relwithdebinfo` (`generated/rexglue.cmake` only includes `generated/default/sources.cmake` if present at configure time).
+- `scripts/launch_test.ps1` leaves the game running on timeout; pass `-KillOnTimeout` only for confirmed unattended runs. Inspect `out/build/win-amd64-relwithdebinfo/logs/` and `crashdumps/`.
 
 ### Android Borderlands 2
 
 ```sh
 android/codegen_goty.sh
-android/build_apk.sh install
+ANDROID_HOME=/opt/android-sdk ANDROID_NDK_HOME=/opt/android-sdk/ndk/29.0.14206865 android/build_apk.sh install
 android/run_test.sh 45
 ```
 
-- Always use the legacy-named `android/codegen_goty.sh` for Android rather than invoking generic codegen: it also splits the registry, applies required generated-code branch fixes, and preserves unchanged timestamps for incremental Ninja builds. `REXGLUE` overrides its host tool; `REXSDK_DIR` overrides the Android SDK source tree.
-- Codegen is a host step; Android CMake cannot produce it. `android/build_apk.sh` requires existing generated sources plus the Android SDK/NDK described in `android/README.md`. Set `JOBS=<n>` to change its default 16-way native build.
-- Both platforms write the same `generated/default/`. Switching between Windows and Android manifests/codegen invalidates the other platform's generated tree; regenerate with the correct workflow before building again.
-- `build_apk.sh` only configures `build/android/game` when `build.ninja` is absent. Reconfigure that tree after changing toolchain or SDK paths; do not assume the wrapper picks up cache-affecting changes.
-- `ANDROID_NDK_HOME` must name the versioned NDK directory (e.g. `/opt/android-sdk/ndk/29.0.14206865`), not the `ndk/` root, or `android/build_apk.sh` fails its toolchain prerequisite check. If it is exported pointing at the root, override it on the command line.
-- `build_apk.sh` compiles the local SDK sources (`tools/rexglue-sdk-android`) into `librexgpu-xenos.so`; project-only rebuilds pick up uncommitted SDK edits. Check packaged strings/BuildID before interpreting a run, and back up SDK files before editing them.
-- `run_test.sh` force-stops the app, clears logcat, then captures a screenshot and logs under `artifacts/android/`; it does not assert that the title screen was reached. Do not use it over an interactive device session without warning.
-- `tools/title_watch.py` is the reliable menu-reach trigger (Python 3 + Pillow + `adb`): it watches screencaps and sends Enter/START **only** on the verified BL2 title-card signature (center cyan fraction > 0.05 and outer cyan < 0.01; attract video and teal/black menu bands do not match). On a hit it presses START, re-checks after 1.2 s, and only presses again at the 3 s mark if the title is still up (a blind second START can back out of the menu). It never presses on the menu, so it cannot confirm NEW GAME. Usage: `python3 -B tools/title_watch.py --out <dir>`; `--dry-run` watches without pressing. After a run, view `final_candidate.png` and require MAIN MENU text before any verdict.
-- The startup/intro movie skip (`src/movies_intro_skip.cpp`) fakes completion only for the named startup cards (`megaintro`, `nvidia`, `startup`, `2k_logo`, `gearbox_logo`, `_int`); it deliberately never matches `Attract`, which must play for the title/menu flow. It affects boot time only, not rendering.
+- Do not invoke raw `rexglue codegen` for Android. Always run `android/codegen_goty.sh` (splits the 59k-entry registry, patches unresolved intra-function branches, and preserves unchanged timestamps). Override the host binary with `REXGLUE` and SDK tree with `REXSDK_DIR`.
+- Set `ANDROID_NDK_HOME` to the versioned NDK directory (e.g. `/opt/android-sdk/ndk/29.0.14206865`), not the `ndk/` root. Set `JOBS=<n>` to change the default 16-way Ninja build.
+- `android/build_apk.sh` configures `build/android/game` only when `build.ninja` is absent; reconfigure after changing toolchain or SDK paths.
+- `build_apk.sh` compiles `tools/rexglue-sdk-android` into `librexgpu-xenos.so` and `librexruntime.so`. Back up `tools/rexglue-sdk-android` with `cp -a` before editing SDK files or running `android/fetch_sdk.sh` (which wipes the destination), and verify packaged SHA-256/BuildID (`unzip -p build/android/borderlands.apk lib/arm64-v8a/librexgpu-xenos.so | sha256sum`) before interpreting runs.
+- `android/run_test.sh` force-stops the app and clears logcat; never run it mid-session.
+- Use `python3 -B tools/title_watch.py --out <dir>` (`--dry-run` to observe without input) to reach the menu. It sends Enter/START only on the verified BL2 title-card cyan signature, re-checks at 1.2 s, and sends a second START at 3 s only if the title card is still up. Always inspect `final_candidate.png` for `MAIN MENU` text before claiming menu reach.
+- For GPU/EDRAM/texture dump inspection, run `python3 -B tools/despejo_png.py --selftest` or `python3 -B tools/textura_png.py --selftest` first.
 
-## Editing rules
+## Procedural Workflows
 
-- Never hand-edit `generated/default/`; it is derivative game code and is ignored. Put durable fixes in a manifest, `src/`, or `android/codegen_goty.sh`. `generated/rexglue.cmake` is generated SDK boilerplate and the only generated file eligible for commit.
-- Main manifests must use `[entrypoint.functions.0xADDRESS]`; top-level `[functions]` there is silently ignored. Plain `[functions.0xADDRESS]` tables belong in files listed by `[entrypoint] includes = [...]`. Name recovered functions `sub_` plus eight uppercase hex digits.
-- For PC gaps, run the batch pipeline in playbook section 4 instead of discovering one address per launch. For Android Borderlands 2, add runtime-proven `MISSING_FUNC` code addresses to the live manifest; do not bulk-import the experimental `functions_gaps_goty_all.toml` or `functions_gaps_goty_final.toml`, and reject null/heap-like values.
-- Shared hooks in `src/` must be registered in both `CMakeLists.txt` and `android/app/src/main/cpp/CMakeLists.txt`. Follow the existing export-shadowing pattern for project-side SDK workarounds.
-- `android/fetch_sdk.sh` deletes and replaces the local SDK tree. Back up local SDK work before running it. Avoid `adb shell pm clear com.borderlands.recomp` without a data/cache restore plan.
-- Keep `README.md`, `android/README.md`, and the playbook aligned with verified build or runtime behavior changes.
+### Adding or Modifying a Project Hook (`src/`)
 
-## Publishing and diagnostics
+1. **Declare & define a hot-reload CVAR toggle** in `src/borderlands_cvars.h` and `src/borderlands_cvars.cpp` (`bl_<feature>`) so the workaround can be A/B tested via `borderlands.toml` or CLI without rebuilding.
+2. **Implement the hook** in `src/<name>.cpp` using `src/hook_utils.h` helpers (`GuestPtr`, `ReadGuestU32`, `ReadGuestCString`, `CappedLog`). Never dereference `TranslateVirtual` directly without `IsReadableGuestRange` / `GuestPtr` validation, and never mutate guest caller buffers in place when rewriting paths.
+3. **Register dynamic ordinal overrides** in `src/hook_registry.cpp` (`RegisterPPCOverrides` + `REX_EXTERN`) if the guest can resolve the export dynamically via `XexGetProcedureAddress`.
+4. **Wire the source file into both builds**: `CMakeLists.txt` (`BORDERLANDS_SOURCES`) and `android/app/src/main/cpp/CMakeLists.txt` (`add_library(main SHARED ...)`).
+5. **Allow-list any new file** in `.gitignore` if it does not match an existing `!/src/*.cpp` or `!/src/*.h` rule.
 
-- `.gitignore` is a strict allow-list: explicitly allow-list each new distributable source/script/config file, or it remains invisible to Git. Keep game files, extracted XEX/PE data, `generated/default/`, SDK trees, build output, logs, dumps, and personal absolute paths out of the index.
-- Enable the publish guard once per clone with `git config core.hooksPath .githooks`. Check the full index before publishing:
+```cpp
+#include <rex/hook.h>
+#include "borderlands_cvars.h"
+#include "hook_utils.h"
 
-  ```sh
-  pwsh -NoProfile -File scripts/check-publish.ps1 -All
-  ```
+namespace {
+borderlands::hooks::CappedLog g_log("MyExport");
+u32 MyExport_guarded(u32 guest_ptr) {
+  auto* val = borderlands::hooks::GuestPtr<uint32_t>(guest_ptr);
+  if (!val) return 0xC0000005u;
+  if (g_log()) REXKRNL_INFO("[borderlands] MyExport ptr={:08X}", guest_ptr);
+  return 0;
+}
+}  // namespace
 
-  The guard also rejects tracked files over 512 KiB and common binary/personal-path patterns.
-- Do not dump large runtime logs into tool output. Search for focused signatures such as `FATAL`, `MISSING_FUNC`, or `unregistered function`, then inspect a short tail; see playbook section 6 for crash-specific workflows.
+REX_HOOK_RAW(__imp__MyExport) {
+  if (REXCVAR_GET(bl_my_export_stub)) {
+    rex::ppc::HostToGuestFunction<MyExport_guarded>(ctx, base);
+  }
+}
+```
+
+## Editing & Diagnostic Rules
+
+- **Don't** hand-edit `generated/default/`; it is gitignored derivative output. **Do** put durable fixes in manifests, `src/`, or `android/codegen_goty.sh`. `generated/rexglue.cmake` is the only tracked file under `generated/`.
+- **Don't** place top-level `[functions]` tables in `borderlands_manifest.toml` or `borderlands_goty_manifest.toml` (the loader silently ignores them). **Do** use `[entrypoint.functions.0xADDRESS]` with `name = "sub_XXXXXXXX"` (8 uppercase hex digits) in main manifests, and plain `[functions.0xADDRESS]` only in files listed under `[entrypoint] includes = [...]`.
+- **Don't** bulk-import `functions_gaps_goty_all.toml` or `functions_gaps_goty_final.toml`, register null/heap/garbage addresses (`0x0`, `0x94...`, `0x417A95A5`), or register `0x82A29D08` (deliberately omitted; causes `UnCorSc.cpp` opcode-4 fatal on NEW GAME load). **Do** add only runtime-proven guest code addresses.
+- **Don't** modify `src/movies_intro_skip.cpp` to match `Attract`. **Do** keep it scoped strictly to startup cards (`megaintro`, `nvidia`, `startup`, `2k_logo`, `gearbox_logo`, `_int`), because `Attract.bik` must run for the title/menu transition.
+- **Don't** add unbounded per-call logging in hot guest loops or leave `gpu_traco_*` dump CVARs enabled (they evict boot evidence from the logcat ring and fill device storage). **Do** use `borderlands::hooks::CappedLog` or a strict first-N counter, and check device `files/home/borderlands.toml` before diagnosing runs.
+- **Don't** run `adb shell pm clear com.borderlands.recomp` to switch GPU drivers or reset state. **Do** move or back up `files/drivers/turnip/libvulkan_freedreno.so` and `Turnip-Rutabaga-v3.zip` directly so game data and caches remain intact.
+- **Don't** dump full runtime logs into tool output. **Do** search for `FATAL`, `MISSING_FUNC`, `unregistered function`, or `VK_ERROR_DEVICE_LOST`, then read a short tail (see `docs/REXGLUE_PORT_PLAYBOOK.md` §6).
+
+## Publishing Guard
+
+`.gitignore` is a strict allow-list (`*` at top). Every new distributable source, script, patch, or doc must be explicitly allow-listed in `.gitignore` or Git will ignore it. Never stage game files, `.xex`/`.pe` binaries, `generated/default/`, SDK trees, build outputs, logs, crash dumps, or personal paths.
+
+Enable hooks once per clone and verify the index before committing or publishing:
+
+```sh
+git config core.hooksPath .githooks
+pwsh -NoProfile -File scripts/check-publish.ps1 -All
+```
+

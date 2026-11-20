@@ -2,11 +2,11 @@
 #
 # Builds the ReXGlue runtime, the Xenos GPU plugin, SDL3 and the recompiled game
 # into `libmain.so`. Generated sources must already exist in generated/default
-# (run `rexglue codegen borderlands_manifest.toml` on the host first; rexglue is
-# a host tool and cannot be built for Android).
+# (run `android/codegen_goty.sh` on the host first; rexglue is a host tool and
+# cannot be built for Android).
 #
-# Usage (scripts/build_android.sh does this):
-#   cmake -S android/app/src/main/cpp -B build/android/native -G Ninja \
+# Usage (android/build_apk.sh does this):
+#   cmake -S android/app/src/main/cpp -B build/android/game -G Ninja \
 #     -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
 #     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 \
 #     -DANDROID_STL=c++_shared -DCMAKE_BUILD_TYPE=Release \

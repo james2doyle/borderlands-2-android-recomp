@@ -32,13 +32,17 @@
 # Android arm64 port (SDK source and build outputs stay ignored).
 !/android/README.md
 !/android/build_apk.sh
+!/android/codegen_goty.sh
 !/android/fetch_sdk.sh
 !/android/patches/turnip-native-bc1-rebind.patch
 !/android/push_game.sh
 !/android/run_test.sh
+!/android/split_registry.py
 !/android/app/src/main/AndroidManifest.xml
 !/android/app/src/main/cpp/CMakeLists.txt
+!/android/app/src/main/cpp/touch_gamepad_jni.cpp
 !/android/app/src/main/java/com/borderlands/recomp/BorderlandsActivity.java
+!/android/app/src/main/java/com/borderlands/recomp/TouchControlsView.java
 
 # Hard denies (win over the allow-list above).
 /game/**

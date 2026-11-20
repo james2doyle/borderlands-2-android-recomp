@@ -2,12 +2,31 @@
 
 ## Assignment
 
-Restore the recognizable **Lilith/desert vista behind the MAIN MENU** on the
-Redmi Note 10 / Adreno 618 with Turnip. Crisp menu text over black, flat teal, or
-teal/black bands is a failure. Keep Attract playback and the title transition
-working. This is the Android rendering gate only; the NEW GAME load, save/load,
-and Windows bring-up are separate. Follow [AGENTS.md](../AGENTS.md) and use the
+Restore the recognizable **3D Claptrap's Place vista behind the MAIN MENU** on
+device `30c1f958` (`M2102K1AC` / `mars`, Adreno 660 with Mesa Turnip
+`git-b00479181d`; earlier notes mislabeled this serial Redmi Note 10 / Adreno
+618). Crisp menu text over black, flat teal, or teal/black bands is a failure.
+Keep Attract playback and the title transition working. This is the Android
+rendering gate only; the NEW GAME load, save/load, and Windows bring-up are
+separate. Follow [AGENTS.md](../AGENTS.md) and use the
 [completion plan](ANDROID_BORDERLANDS2_COMPLETION_PLAN.md) for those other gates.
+
+## 2026-11-20 status summary (Milestones 36–37)
+
+- **3D vista and cloudy sky restored:** Hoisting `SubmitBarriers(true)` above
+  compute pipeline/descriptor/push-constant binds across `render_target_cache.cpp`
+  and `texture_cache.cpp` (M18–M20), running the clean-EDRAM baseline settings
+  (`gpu_depth_no_color_steal = false`, `execute_unclipped_draw_vs_on_cpu = true`),
+  and applying the driver-gated Turnip native BC1 compute-pipeline rebind
+  (`android/patches/turnip-native-bc1-rebind.patch`, M35–M36) restore the 3D
+  Claptrap's Place backdrop and cloudy sky on durable APK `39618171…dc06`
+  (`librexgpu-xenos.so` `9d458403…51a2`).
+- **Remaining foreground defects:** Cyan stippling on foreground snow patches
+  and the 2D dot grid on the glacier wall remain open. See
+  [docs/VALIDATION.md](VALIDATION.md) (Milestones 25–37 and the
+  [device test baseline](VALIDATION.md#android-menu-test-baseline-device-30c1f958))
+   before running new A/Bs. The sections below preserve the earlier pre-M18
+  investigation plan and historical context.
 
 ## Review findings
 

@@ -19,10 +19,20 @@ teal/black bands = fail).
 
 Toml naming: `borderlands.toml.<test>` in `/tmp/opencode/direto-probe-20261117/`,
 pushed to `/sdcard/Android/data/com.borderlands.recomp/files/home/borderlands.toml`.
-Device `30c1f958` (Redmi Note 10, Adreno 618 + Turnip). `run_test.sh`
+Device `30c1f958` (`M2102K1AC` / `mars`, Adreno 660 + Mesa Turnip `git-b00479181d`;
+older entries below mislabeled it Redmi Note 10 / Adreno 618). `run_test.sh`
 force-stops the app and clears logcat — never use mid-session.
 
-## Current state (2026-11-17)
+## Current state (2026-11-20 — Milestones 36–37)
+
+- **3D MAIN MENU backdrop and cloudy sky restored (M18–M36):**
+  - Hoisting `command_processor_.SubmitBarriers(true)` before compute pipeline/descriptor/push-constant binds in `DumpRenderTargets`, `Resolve`, `LoadTextureData`, and remaining `render_target_cache.cpp` sites (M18–M20) restored the full 3D Claptrap's Place vista and natural color grading.
+  - Combined with the clean-EDRAM baseline (`gpu_depth_no_color_steal = false`, `execute_unclipped_draw_vs_on_cpu = true`; see [Android menu test baseline](#android-menu-test-baseline-device-30c1f958)) and the driver-gated Mesa Turnip native BC1 compute-pipeline rebind (`android/patches/turnip-native-bc1-rebind.patch`, M35–M36), the vertical sky stripes are cleared and the cloudy sky renders cleanly on APK `39618171…dc06` (`librexgpu-xenos.so` `9d458403…51a2`).
+- **Remaining open visual issues (M37):**
+  - Cyan foreground stipple on snow patches and the 2D dot grid on the right glacier wall remain open. M37's single R8 overlay PS skip (`34F94EBD99EB04A1`) was inconclusive because the 8 skip logs were consumed before `START`; confirm menu-phase draw activity before interpreting further overlay skips.
+- The `2026-11-17` and `2026-11-19` sections immediately below are retained as historical pre-M18 context; see Milestones 18–37 further down for the full progression.
+
+## Historical state (2026-11-17)
 
 Main-menu vista missing: menu UI renders crisp, scene behind it is black,
 then teal/black bands (feedback loop over a black scene texture). Proven so far:
