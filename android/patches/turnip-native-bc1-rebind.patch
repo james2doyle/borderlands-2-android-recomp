@@ -1,0 +1,39 @@
+--- a/include/rex/graphics/vulkan/command_processor.h
++++ b/include/rex/graphics/vulkan/command_processor.h
+@@ -252,7 +252,7 @@
+   void BindExternalGraphicsPipeline(VkPipeline pipeline, bool keep_dynamic_depth_bias = false,
+                                     bool keep_dynamic_blend_constants = false,
+                                     bool keep_dynamic_stencil_mask_ref = false);
+-  void BindExternalComputePipeline(VkPipeline pipeline);
++  void BindExternalComputePipeline(VkPipeline pipeline, bool force = false);
+   void SetViewport(const VkViewport& viewport);
+   void SetScissor(const VkRect2D& scissor);
+ 
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -3955,8 +3955,8 @@
+   current_guest_graphics_pipeline_layout_ = VK_NULL_HANDLE;
+ }
+ 
+-void VulkanCommandProcessor::BindExternalComputePipeline(VkPipeline pipeline) {
+-  if (current_external_compute_pipeline_ == pipeline) {
++void VulkanCommandProcessor::BindExternalComputePipeline(VkPipeline pipeline, bool force) {
++  if (!force && current_external_compute_pipeline_ == pipeline) {
+     return;
+   }
+   deferred_command_buffer_.CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+--- a/src/graphics/vulkan/texture_cache.cpp
++++ b/src/graphics/vulkan/texture_cache.cpp
+@@ -2337,5 +2337,11 @@
+-  command_processor_.BindExternalComputePipeline(pipeline);
++  // Turnip can leave native BC1 upload output unwritten when the bind is elided.
++  const bool force_rebind = !texture_key.scaled_resolve &&
++                            host_format.format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK &&
++                            load_shader == kLoadShaderIndex64bpb &&
++                            command_processor_.GetVulkanDevice()->properties().driverID ==
++                                VK_DRIVER_ID_MESA_TURNIP;
++  command_processor_.BindExternalComputePipeline(pipeline, force_rebind);
+ 
+   command_buffer.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, load_pipeline_layout_,
+                                          kLoadDescriptorSetIndexDestination, 1,
+                                          &descriptor_set_dest, 0, nullptr);

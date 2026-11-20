@@ -7,6 +7,7 @@
 !/.gitignore
 !/.gitattributes
 !/.githooks/pre-commit
+!/AGENTS.md
 !/README.md
 !/LICENSE
 !/Play.bat
@@ -14,7 +15,9 @@
 !/CMakeLists.txt
 !/CMakePresets.json
 !/borderlands_manifest.toml
+!/borderlands_goty_manifest.toml
 !/functions_gaps.toml
+!/functions_gaps_goty.toml
 !/generated/rexglue.cmake
 !/src/*.cpp
 !/src/*.h
@@ -22,7 +25,20 @@
 !/docs/*.md
 !/tools/README.md
 !/tools/gaps/*.py
+!/tools/reach_menu.sh
+!/tools/title_watch.py
 !/game/README.md
+
+# Android arm64 port (SDK source and build outputs stay ignored).
+!/android/README.md
+!/android/build_apk.sh
+!/android/fetch_sdk.sh
+!/android/patches/turnip-native-bc1-rebind.patch
+!/android/push_game.sh
+!/android/run_test.sh
+!/android/app/src/main/AndroidManifest.xml
+!/android/app/src/main/cpp/CMakeLists.txt
+!/android/app/src/main/java/com/borderlands/recomp/BorderlandsActivity.java
 
 # Hard denies (win over the allow-list above).
 /game/**

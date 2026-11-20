@@ -1,9 +1,14 @@
-# ReXGlue 0.10.0 Port Playbook (Xbox 360 → Windows)
+# ReXGlue 0.10.0 Port Playbook (Xbox 360 → Windows/Android)
 
-Written by the Lead Reverse Engineer after the **Borderlands 1** bring-up, 2026-10-31 (CDT).
+Sections 0–10 record the historical **Borderlands 1** Windows bring-up from 2026-10-31 (CDT).
 Goal: the next title should go from "XEX on disk" to "boots and plays" in **a few build cycles, not dozens**.
 
-Legend: **[verified]** = observed on Borderlands this session. **[inferred]** = reasoned/expected, not directly tested.
+> **Current scope:** the active project target is **Borderlands 2**. Use section 11 and
+> [android/README.md](../android/README.md) for current Android notes. Borderlands 1 hashes,
+> function addresses, gap sets, and runtime results in sections 0–10 are historical examples,
+> not Borderlands 2 validation data.
+
+Legend: **[verified]** = observed during the documented bring-up. **[inferred]** = reasoned/expected, not directly tested.
 Companion kit (scripts, hooks, templates): `<ReXGlueKit>  (in this repo: tools\gaps, src\ hooks, scripts\launch_test.ps1)\`.
 
 ---
@@ -154,10 +159,12 @@ Where a runtime FATAL address sits: `Select-String artifacts\build\gap_classific
 
 All three hooks shadow an SDK export at link time. The exe defines `__imp__<Name>` itself, which wins over the `rexruntimerd.dll` export (`REX_EXTERN` is plain `extern "C"`, not dllimport). The hook then forwards to the SDK's unchanged, exported `rex::kernel::xam::<Name>_entry`:
 
+Dynamic ordinal lookups (`XexGetProcedureAddress`) do not go through the import table, so `src/hook_registry.cpp` also swaps the PPC function registry entries. It runs from `BorderlandsApp::OnPostInitLogging()` and logs a warning when the registry is empty. `GetPPCFuncRegistry()` is a header inline with module-local storage: on the Windows EXE/DLL split the EXE copy can be separate from `rexruntimerd.dll`'s populated copy, in which case only direct imports are hooked. Check for that warning before trusting a dynamic-lookup fix.
+
 ```cpp
 namespace rex::kernel::xam { u32 XamInputGetState_entry(u32, u32, ppc_ptr_t<rex::input::X_INPUT_STATE>); }
 REX_HOOK_RAW(__imp__XamInputGetState) {
-  std::lock_guard<std::recursive_mutex> lock(InputLock());
+  std::lock_guard<std::mutex> lock(InputLock());
   rex::ppc::HostToGuestFunction<rex::kernel::xam::XamInputGetState_entry>(ctx, base);
 }
 ```
@@ -171,9 +178,9 @@ To check that the shadowing took effect, inspect the exe's imports:
 
 | # | Bug | Symptom | Kit fix |
 |---|---|---|---|
-| 1 | `InputSystem::GetState/SetState/GetCapabilities` call `RefreshDevices()` on every call, rebuilding `devices_` with no lock. Xenia locks; ReXGlue dropped it. | AV at **`rexruntimerd.dll+0x1211d1`** in `std::_Destroy_range<allocator<rex::input::DeviceInfo>>` during intro movies (multi-threaded XInput polling) **[verified]** | `hooks\xam_input_lock.cpp`: one recursive_mutex around the 3 XamInput imports. |
-| 2 | `xeXamContentCreate` captures `root_name.value()` (a `string_view` **into guest memory**) in a deferred lambda. The game reuses the buffer before the dispatch thread runs. | `[FATAL] Dispatch thread: deferred completion threw 'Invalid UTF-8'` when loading a save (main menu → Single Player) **[verified fixed]** | `hooks\xam_content_guard.cpp`: copies/interns the root name into process-lifetime storage and forwards with a stable host pointer (guest address kept). It logs and warns on non-UTF-8 input. Only `XamContentCreateEx` is hooked. **[inferred]** `XamContentCreate` (non-Ex) shares `xeXamContentCreate`; hook it the same way if a title calls it. |
-| 3 | `REX_FATAL` terminates without raising an SEH exception, and WER was disabled machine-wide (HKLM). | Silent exits with no dump. | `hooks\crash_dump.cpp`: an unhandled-exception filter writes `<exe_dir>\crashdumps\<exe>_<time>_<pid>_<tid>.dmp`; `REX_FULLDUMP=1` gives full memory. It does **not** catch REX_FATAL, so always run with `--log_flush_interval=1` to get the FATAL line on disk. |
+| 1 | `InputSystem::GetState/SetState/GetCapabilities/GetKeystroke` call `RefreshDevices()` on every call, rebuilding `devices_` with no lock. Xenia locks; ReXGlue dropped it. | AV at **`rexruntimerd.dll+0x1211d1`** in `std::_Destroy_range<allocator<rex::input::DeviceInfo>>` during intro movies (multi-threaded XInput polling) **[verified]** | `src/xam_input_lock.cpp`: one `std::mutex` around the six XamInput imports (Capabilities/Ex, GetState, SetState, GetKeystroke/Ex). |
+| 2 | `xeXamContentCreate` captures `root_name.value()` (a `string_view` **into guest memory**) in a deferred lambda. The game reuses the buffer before the dispatch thread runs. | `[FATAL] Dispatch thread: deferred completion threw 'Invalid UTF-8'` when loading a save (main menu → Single Player) **[verified fixed]** | `src/xam_content_guard.cpp`: copies/interns the root name into process-lifetime storage and forwards with a stable host pointer (guest address kept). It logs and warns on non-UTF-8 input. Covers `XamContentCreateEx`, `XamContentCreate`, and `XamContentCreateInternal` (all share `xeXamContentCreate`). |
+| 3 | `REX_FATAL` terminates without raising an SEH exception, and WER was disabled machine-wide (HKLM). | Silent exits with no dump. | `src/crash_dump.cpp`: an unhandled-exception filter writes `<exe_dir>\crashdumps\<exe>_<time>_<pid>_<tid>.dmp`; `BORDERLANDS_FULLDUMP=1` gives full memory. Concurrent faults wait for the first dump to finish. It does **not** catch REX_FATAL, so always run with `--log_flush_interval=1` to get the FATAL line on disk. |
 
 **[inferred]** Other deferred XAM completions in `src/kernel/xam/*.cpp` may capture `mapped_string::value()` the same way. Grep the SDK source for `= .*\.value()` inside lambda captures when a title shows a FATAL from the dispatch thread.
 
@@ -268,3 +275,70 @@ To check that the shadowing took effect, inspect the exe's imports:
 - [ ] First launch via `launch_test.ps1` (flush=1, dumps on, no kill)
 - [ ] Any FATAL/AV → §6 recipe; batch the fixes
 - [ ] Save/load, menu round-trip, controller hot-plug tested
+
+---
+
+## 11. Android arm64 bring-up notes (Borderlands 2) [verified]
+
+The historical Windows fast-path (§0) does not carry over directly. Current
+Borderlands 2 project state and rules are tracked in
+[android/README.md](../android/README.md). The `goty` filenames are legacy
+identifiers for this target. Current lessons:
+
+1. **One build at a time, finish-first workers.** Cap parallel subagents at 8;
+   let all finish before starting new ones; dispatch only independent work in
+   parallel. Stale objects are a common false alarm — rebuild (build16→build16b
+   fixed a `bool` vs `void` mismatch + redeclared members) and re-verify from
+   the final APK strings + `llvm-nm` before trusting a run.
+2. **Gap batches stay runtime-proven.** Add only logged `MISSING_FUNC`
+   addresses as `[entrypoint.functions.*]`; never register heap/garbage
+   (`0x0`, `0x94...`). Prefer per-batch codegen (`android/codegen_goty.sh` +
+   `android/build_apk.sh install`) over a full union like
+   `functions_gaps_goty_final.toml` (it crashed
+   at `sub_82B4F248`).
+3. **Frontbuffer identity before pitch tuning.** Swapped fetch, offscreen
+   color RT, and depth RT are distinct guest bases; at 1280x720 the fetch
+   pitch already matches the resolve alignment, so width-ceil only matters for
+   non-32 widths.
+4. **Copy-only resolve is empty by design.** Ownership comes only from draw
+   `Update` calls; treat empty dump as success (EDRAM authoritative) and keep
+   ownership prep probe-only — minting a fresh target zeros the dump.
+5. **Back up the SDK before edits.** `tools/rexglue-sdk-android/` is local-only;
+   `android/fetch_sdk.sh` wipes it. `cp -a` first. Keep verified fixes outside
+   that tree, as with the [Turnip BC1 rebind patch](../android/README.md#1-get-an-android-enabled-rexglue-sdk).
+6. **Cap per-call probes or they evict the evidence.** A `[PROBE]` logging
+   every `n % 200 == 0` on a ~1M-call/s guest wait loop printed ~5k lines/s,
+   evicting the decisive boot window from the logcat ring — the pulled dump
+   then showed no package-open/`Menumap.xxx` lines at all. Log the first N
+   calls only (or a wall-clock rate limit). Same class of bug: the
+   2026-11-11 run had `gpu_traco_*` cvars set in `borderlands.toml`, which
+   slowed the guest ~an order of magnitude and filled `traco_despejo/`
+   with ~42 GiB of dumps; read the config before reading the logs.
+7. **`android/build_apk.sh` compiles the local SDK tree into
+   `librexgpu-xenos.so`.** SDK source edits become part of a "project-only"
+   rebuild, so verify packaged strings/BuildID after any SDK edit, keep SDK
+   edits out of single-hypothesis tests otherwise, and never assume the APK
+   contains (or lacks) a given SDK change from its timestamp alone.
+8. **Check the mount-gate contract before extending heuristics.** The
+   `XamTaskSchedule_guarded` pre-signal of event `0x8394D078` (from
+   `src/xam_mount_shadow.cpp`) is off by default (`bl_mount_presignal=false`).
+   When enabled it fires on the scheduling thread before callback
+   `sub_8319ED28` stores `message+16`, so the gate can read stale mount status.
+   Prefer letting the callback's own `KeSetEvent` (issued after the store)
+   release the wait; treat any extra latch as a suspect, not a safety net.
+   The `0x400088CC` work-queue kick (`bl_workqueue_kick`) is gated to the
+   known `sub_82E6F1B8` caller and an event-typed object.
+
+9. **A registered stub can be load-lethal while its trap is load-safe.**
+   `0x82A29D08` (5 memory-safe instructions) deterministically routed NEW GAME
+   loading into the code-162 `UnCorSc.cpp` fatal two runs in a row; with the
+   MISSING_FUNC trap preserved the same inputs reached intro playback. Fix:
+   leave it deliberately unregistered (manifest-noted with re-test condition)
+   instead of assuming every plausible-text stub is safe to add.
+10. **Wait-probes miss `KeDelayExecutionThread`.** The five instrumented
+    entries (`KeWait*/NtWait*/NtSignalAndWait*`) never see alertable sleep
+    loops through `sub_83187280` (`lr=0x831872D4`), so a thread cycling
+    pump sleep shows a STALE waiter-probe entry from an earlier unrelated
+    wait. Cross-check park entries against live `lr=` before concluding
+    join-vs-sleep, and log thread identity (`gobj=`/`start=`) to resolve
+    which thread owns a joined thread object.

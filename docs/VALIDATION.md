@@ -1,0 +1,2334 @@
+# Validation log
+
+Dated run log for Borderlands 2 (ReXGlue). Every entry follows
+Evidence → Change → Checks → Not checked. Process mined from
+FulGerNet/rePOP (`VALIDATION.md`); see "Mined backlog" below.
+
+## Per-run record format
+
+Copy this block per run. Hashes make runs comparable; screenshots are the
+verdict (crisp menu text over vista = pass; text over black/flat teal or
+teal/black bands = fail).
+
+- Date/boot: `artifacts/android/logcat-<stamp>.txt`, PID
+- APK sha256: `sha256sum build/android/borderlands.apk`
+- lib sha256: `unzip -p build/android/borderlands.apk lib/arm64-v8a/librexgpu-xenos.so | sha256sum`
+- XEX: `0C30B8D4` (game dump, local only, never committed)
+- Toml: file in `/tmp/opencode/direto-probe-20261117/` + diff vs control
+- Verdict: `artifacts/android/<shot>.png`, one line
+
+Toml naming: `borderlands.toml.<test>` in `/tmp/opencode/direto-probe-20261117/`,
+pushed to `/sdcard/Android/data/com.borderlands.recomp/files/home/borderlands.toml`.
+Device `30c1f958` (Redmi Note 10, Adreno 618 + Turnip). `run_test.sh`
+force-stops the app and clears logcat — never use mid-session.
+
+## Current state (2026-11-17)
+
+Main-menu vista missing: menu UI renders crisp, scene behind it is black,
+then teal/black bands (feedback loop over a black scene texture). Proven so far:
+
+- Present path byte-faithful (native==linear==tiled for the final swap).
+- `139EE000` (1280x720 scene/depth texture the composite samples) reads back
+  black + fragments in every capture (sonda14/16, traco despejo `0149`).
+- Nothing draws color to RT `fmt1 base0` (its nominal producer) in entry or
+  idle traces (758 + 1024 draws checked). Depth prepass draws execute.
+- `fmt3 base720` (scene batch target) holds bands/HDR UI copy, never vista.
+- Ownership transfer `fmt3 base720 -> fmt0 base720` (scene to composite)
+  executes every frame (`[xfer]` log, since removed as log spam); pipeline
+  exists. Reverse direction `fmt0 -> fmt3` provably delivers legible UI into
+  fmt3 (alias3 captures). Transfer bridge is NOT the fault.
+- Composite exonerated: skipping PS `A882...` (`nocomp2`, 8 skipdraw hits)
+  leaves menu UI crisp over identical bands. It consumes black; it doesn't
+  destroy vista. `gpu_probe_skip_ps` cvar added for this (keep).
+- Scene batch exonerated as painter: skipping VS `4EAE...` (`noscene`, 8 hits)
+  leaves the screen pixel-identical (same bands + UI). The scene batch
+  output equals its input — it contributes nothing visible.
+- Depth exonerated for the black scene: prepass is GreaterEqual
+  (`00700766`), but scene (`00708767`), composite (`00500571`) and UI
+  (`00700571`) all use depth func ALWAYS (decoded from `RB_DEPTHCONTROL`).
+  Seed/refresh can only affect stripes, never the vista. *(**CORRECTED
+  2026-11-19 Milestone 2:** `RB_DEPTHCONTROL=00708767` has `z_enable=1` and
+  `zfunc=6` (`kGreaterEqual`), NOT `ALWAYS` — depth test IS active on the
+  scene batch and is NOT exonerated.)*
+- Scene draws execute with real verts (up to 3174; no zero-vert early-outs,
+  no pipeline errors in any log). Geometry reaches the GPU; output is bands.
+- `139EE000` reads back black + fragments in every capture; nothing draws
+  color to RT `fmt1 base0` in entry or idle traces. Its content is never
+  produced, not lost in flight.
+- `gpu_menu_depth_init=true` aborts (device lost ~20s after boot, 3/3 runs);
+  leave OFF. Seed+refresh survive but don't restore vista.
+- SPIR-V audit: no unconditional `OpExtension`s; stencil-export extension is
+  correctly gated on device support. (rePOP's Mali `SPV_GOOGLE_*` class: N/A.)
+
+Detail lives in `docs/ANDROID_MENU_RENDERING_PLAN.md` and
+`/tmp/opencode/direto-probe-20261117/FINDINGS.txt`; don't duplicate it here.
+
+## Current state (2026-11-19) — corrections to the 11-17 block
+
+- **Scene batch at the menu: it DOES execute.** A verified-menu frame (700
+  draws) contains 3x VS `4EAE3C6EE362AEB8` writing fmt3 base720 with real
+  verts (1362/2457/2028). The 11-17 "scene batch may not execute at menu at
+  all" suspicion is dead. The old "noscene leaves the screen identical"
+  result stands only because the vista was already absent, not because the
+  batch is skipped.
+- **The composite's inputs are depth, not scene RGB.** PS
+  `A8823050F2DB3C74` (3 draws) writes fmt0 base720 from t0 fmt23 139EE000
+  (k_24_8_FLOAT) and t1 fmt22 132B0000/12F18000 (k_24_8). It is a DOF mask
+  pass. The RGB vista path is separate: draw 676 samples `132B0000` as fmt54
+  (`k_2_10_10_10_AS_16_16_16_16`, 32bpp HDR color) 1280x720 plus fmt26 bloom
+  buffers and writes fmt0 base720.
+- **First-bad-buffer candidate:** the DOF depth-copy resolves execute against
+  EDRAM spans owned by COLOR render targets (`[PROBE][vdswapcov]`: 12F18000
+  depth `rects=3` all `rtbase=1624 rtdepth=0 rtfmt=5`; 132B0000 depth bottom
+  rect `rtbase=720 rtdepth=0`). The sampled "depth" is color data. Depth
+  ownership/ordering is the open host-side suspect; the guest issues
+  `depthcopy=1` consistently.
+- **A/B results (both negative for the vista):** `gpu_menu_depth_init=true`
+  changes the artifact (terrain-like silhouette) but bands persist;
+  `gpu_sonda_pula_12F18000_parcial=true` (6/6 skips) changes it to a dense
+  streak field but bands persist.
+- **Menu reach is solved:** `tools/title_watch.py` (documented in
+  `tools/README.md` and `AGENTS.md`) presses START twice, 3 s apart, only on
+  the title-card signature. With the intro skip the title appears ~8 s after
+  boot, so a menu is reachable in ~15-30 s, hands-free.
+- **Next decisive probe:** in-frame snapshot of 132B0000 immediately after its
+  full-frame fmt7 color copy, before the fmt22 depth copy/reuse. Extend
+  `gpu_sonda_resolve_apos_s` (currently frontbuffer-only) to that destination
+  and rebuild; the two-swaps-later `traco_despejo` dumps are not trustworthy
+  for this aliased address.
+- **Done 2026-11-19:** `guest132B0000` in-frame snapshot added to the direto
+  probe (`render_target_cache.cpp`, `ResolveProbeRecordSceneHdr`, alias slot 9;
+  `kDiretoAliasSlotCount` 9 -> 10). First build put it in slot 0 and every
+  capture logged `[PROBE][scenehdr] skip ... slot busy` (slot 0 is alias0) —
+  the probe-saga lesson again: confirm the new probe fires. After the slot fix,
+  `[PROBE][scenehdr] rec n=0/1/2` fires and writes
+  `direto_sonda/direto_n<N>_guest132B0000.bin` (3768320 B).
+  APK/lib provenance: build 1 `8cbcd2d3` / lib `d30e9d5e` (packaged);
+  build 2 `ff91d9d3` / lib `deda0024` (packaged, installed for runs 9-11).
+  Source pristine copies in
+  `/tmp/opencode/menu-census-20261118/render_target_cache.{h,cpp}.pristine`.
+- Attract control: `guest132B0000` decoded as fmt7 1280x720 is all-zero
+  (nzbyte=39) while the attract plays — expected (video blit, no 3D scene), and
+  a sanity check that the capture is not stale menu data.
+- Menu reach caveat: on runs 8-10 the first title signature after boot was
+  pressed 2-12 times and advanced to the attract, not the menu (logo video vs
+  interactive title are pixel-identical at this signature). The watcher now
+  withholds the second START unless the title survives 1.2 s (run9: the blind
+  second backed out of the menu). The guarded version reached a VIEWED menu in
+  run11: title at +30.9 s, one START, still title at +32.1 s, second START at
+  +33.9 s, band signature at +37.2 s; the +164 s screenshot still shows MAIN
+  MENU. Probe delay raised to 150 s so the samples land on this menu.
+- Run11 in-frame readout (first capture): `direto_n0_guest132B0000.bin` decodes
+  (fmt7 1280x720 tiled) to a smooth **depth gradient** with a terrain
+  silhouette, not the teal/black bands. The capture point is the frontbuffer
+  resolve; `[vdswapcov]` shows the fmt22 depth copy to 132B0000 lands after the
+  fmt7 color copy but before the front resolve, while the next color copy comes
+  after the swap. So the front-time snapshot sees depth. This also means the
+  next frame's A882 composite samples color data as depth (owner/order
+  mismatch) while draw 676 samples the color copy.
+- Probe hook moved (build 3): capture 132B0000 right after its full-frame fmt7
+  color-copy dispatch (`!IsCopyingDepth()`, extent 0x398000) instead of at the
+  front; alias slot 9, cap 6. APK `7012aef7` / lib `52a442db` (packaged).
+- Run12 (build 3) FAILED: the new hook had no time gate, so it captured 6
+  times at boot+20 s (`scenehdr rec n=0..5`), then the app hit
+  `VK_ERROR_DEVICE_LOST` at boot+68 s (tombstone in librexgpu-xenos, BuildId
+  `86d3ae07...`, 40 C). Boot-time capture n=0 decodes to white UI/loading
+  fragments on black — it is reading the COLOR copy, not depth, so the hook
+  point is right. Fix: same `max(gpu_sonda_direto_apos_s, 60)` gate inside
+  `ResolveProbeRecordSceneHdr`, cap 3 (build 4: APK `52705770` / lib
+  `bbbc603f`, packaged).
+- Run13 (build 4): no `[PROBE][scenehdr]` at all on the attract — the attract
+  is a video blit and never resolves the menu-map 132B0000 color copy, so the
+  capture correctly does not fire. Front samples 0..3 (the old
+  `kDiretoProbeMaxSamples=4`, spacing 240 => ~8 s at ~30 fps) burned out on the
+  attract before the menu window. Watcher band exit false-positived on the
+  attract again; `--no-exit` added and documented.
+- Build 5 (run14): `kDiretoProbeMaxSamples` 4 -> 24 (window ~192 s at 30 fps),
+  132B0000 color capture every 60th color copy after the 60 s gate, 12 captures
+  max -> `direto_n<N>_guest132B0000.bin`; `gpu_sonda_direto_apos_s` lowered to
+  60. APK `7ee59a4d` / lib `073218ec` (packaged).
+- Run13 watcher (started mid-attract, `--no-exit`) reached a stable dark
+  band-like screen from +103 s to +123 s (center 0.03-0.07, outer 0.015-0.03,
+  luma 66-75, change <=0.17), then motion again. That is the post-attract
+  title->menu window; the probe gate on that boot was 150 s, so the menu was
+  missed by ~30 s. Build 5's 60 s gate + 24 samples covers it.
+
+## 2026-11-19 session close-out (PAUSED) — consolidated findings
+
+Status: paused at the user's request. **No rendering fix has been applied.**
+The visible menu still shows the bands. Everything below is measurement plus
+three A/B diagnostics; six native rebuilds moved the probe, not the rendering
+path. Device force-stopped and parked at 29 C; build 6 (`bb6aaf93` /
+`614adb0e`) is installed and the on-device toml is restored to control-v2
+(`gpu_sonda_direto_apos_s=0`, depth-init and partial-skip off).
+
+### Build/probe provenance (APK sha256 prefix / packaged lib sha256 prefix)
+
+| APK | lib | change |
+|---|---|---|
+| `b0d099eb` | `7d69e282` | session baseline (java Enter->START build, native untouched) |
+| `8cbcd2d3` | `d30e9d5e` | `scenehdr` probe, slot 0 (every capture `slot busy`) |
+| `ff91d9d3` | `deda0024` | slot 9 + `kDiretoAliasSlotCount` 10 |
+| `7012aef7` | `52a442db` | capture at the 132B0000 color-copy dispatch (no time gate) |
+| `52705770` | `bbbc603f` | time gate `max(gpu_sonda_direto_apos_s,60)`, cap 3 |
+| `7ee59a4d` | `073218ec` | `kDiretoProbeMaxSamples` 24, delay 60 |
+| `bb6aaf93` | `614adb0e` | any 132B0000 color resolve + log actual extent |
+
+SDK delta (local ignored tree, pristine copies in
+`/tmp/opencode/menu-census-20261118/`): `render_target_cache.{h,cpp}` —
+`ResolveProbeRecordSceneHdr` (alias slot 9), periodic capture (every 60th
+132B0000 color copy, 12 max, after the cvar delay), extent logged; front-time
+capture removed; probe caps/spacing widened. Tool delta: `tools/title_watch.py`
+(new, documented/allow-listed), `--no-exit`, guarded second START.
+
+### Confirmed on a screenshot-verified MAIN MENU (700 draws)
+
+- `4EAE3C6EE362AEB8` **runs**: 3 draws, fmt3/base720, real verts
+  (1362/2457/2028). The 11-17 "scene batch may not execute" suspicion is dead.
+- Composite `A8823050F2DB3C74` = 3 draws writing fmt0/base720 from **depth**
+  (`fmt23 139EE000`, `fmt22 132B0000/12F18000`). The RGB path is draw 676:
+  `132B0000` as fmt54 HDR color + fmt26 bloom (12E7C000/12C10000) + fmt2 LUT +
+  fmt6 noise -> fmt0/base720.
+- Resolve aliasing: `12F18000` gets a full 1280x720 fmt6 color copy and, in the
+  menu phase, partial fmt26/fmt31 copies plus a fmt22 depth copy from EDRAM
+  base1624; `132B0000` gets a full fmt7 color copy and a fmt22 depth copy
+  (0x6E4000, 2 rects). The depth copy can land after the color copy.
+- Owner mismatch: the depth-copy resolves execute against EDRAM spans owned by
+  **color** RTs (`[PROBE][vdswapcov]`: 12F18000 depth `rects=3` all
+  `rtbase=1624 rtdepth=0 rtfmt=5`; 132B0000 depth bottom rect `rtbase=720
+  rtdepth=0`). The sampled "depth" is color data.
+- A/Bs: `gpu_menu_depth_init=true` changes the artifact (terrain-like
+  silhouette) but bands persist; `gpu_sonda_pula_12F18000_parcial=true` (6/6
+  skips) changes it to a dense streak field but bands persist. Neither restores
+  the vista.
+
+### In-frame 132B0000 captures (the new probe)
+
+- Frontbuffer-time capture (run11): decoded as fmt7 = smooth **depth gradient**
+  + terrain silhouette, not bands — the fmt22 depth copy is the last write at
+  that point.
+- Color-copy-time capture (run15, build 6): fires as
+  `[PROBE][scenehdr] color resolve ext=132B0000+00398000 fmt=7` and writes
+  `direto_sonda/direto_n<N>_guest132B0000.bin`. The captured screen at that
+  moment was the **autosave screen** ("When this icon is displayed, the console
+  is saving content..."), not the menu: the decoded bin (hash
+  `D1DABF5EE3E1C1F6`, identical to the boot-time capture in run12) is white UI
+  text fragments and yellow marks on black, not a 3D scene. So 132B0000 can
+  carry final 2D/UI content; it is not necessarily the 3D scene colour.
+- **Not yet proven:** that a verified MAIN MENU frame does or does not resolve
+  `132B0000`. Run14's verified menu (+142 s) had no 0x398000 colour capture
+  with the old hook; run15's colour captures coincided with the save screen.
+  The "menu never refreshes 132B0000" hypothesis is therefore still open.
+
+### Menu reach (tool)
+
+- `tools/title_watch.py`: title signature center cyan >0.05 AND outer cyan
+  <0.01; one START, re-check after 1.2 s, second START at the 3 s mark only if
+  the title survives; never presses on the menu. `--no-exit` keeps watching.
+  A blind second START can back out of the menu (run9).
+- Observed menu windows: ~15-47 s after boot in good boots, otherwise after the
+  attract reel at ~100-180 s. The autosave screen can appear on the title/menu
+  path and is not the menu. The band exit can false-positive on bright attract
+  frames; always view `final_candidate.png`.
+
+### 2026-11-19 occlusion-query A/B (X360 Mobile catalog lead) — NEGATIVE
+
+- Lead: the X360 Mobile distribution repo
+  (`Ashnar2602/X360-Mobile---OFFICIAL`,
+  `recommended-settings/catalogs/catalog-r000005.json`) carries a Borderlands 2
+  profile (`5454087C`) recommending `occlusion_query=fake` to stop flicker.
+- Mapping: ReXGlue has no `occlusion_query` enum; setting
+  `occlusion_query_enable=false` makes the Vulkan CP return the base
+  implementation, which writes a fake sample count (1000) on query end
+  (`src/graphics/vulkan/command_processor.cpp:763`,
+  `src/graphics/command_processor.cpp:1644`). That is the same semantics.
+- Change: `borderlands.toml.occlusion` = control-v2 + `occlusion_query_enable
+  = false`; no rebuild, no probe. Build 6 unchanged (`bb6aaf93` /
+  `614adb0e`). Boot 08:23:34, battery 25-29 C.
+- Run16 observations (screenshots viewed):
+  - Title at +18 s, one START, menu at ~+55 s, MAIN MENU text verified in
+    `run16/t55.png`, `t64.png`, `t71.png`, `t82.png`.
+  - Menu entry is much louder than control: `t55.png` shows red/cyan
+    full-scene corruption and `t64.png` a cyan/magenta banded scene with real
+    silhouettes, i.e. the fake queries let many more scene draws execute.
+  - The background then converges back to the same class of animated band
+    corruption as control (`t71.png` black/cyan diagonal bands, `t82.png`
+    dense cyan/black field). Run11's control `menu_probe.png` shows the same
+    band family.
+- Verdict: occlusion culling is **not** the root cause and `occlusion_query
+  =fake` does **not** restore the vista. It changes which scene draws feed the
+  menu background, but the stable output is still the feedback-band artifact.
+  The X360 Mobile entry describes flicker, not this bug.
+- Side finding: the menu background is frame-to-frame unstable (bands, dense
+  corruption and scene fragments alternate within seconds) even when the menu
+  is static. That strengthens the feedback/ping-pong reading of `132B0000`
+  (draw 676 samples a buffer that keeps re-consuming its own output) over a
+  one-shot static HDR scene texture.
+- Other catalog settings checked against this SDK: `readback_resolve=uma` is
+  not available (only `none/fast/some/full`); `vulkan_force_float_depth`,
+  `vulkan_host_hdr_alpha_clamp` and `vulkan_rendering_path` do not exist;
+  `depth_float24_convert_in_pixel_shader` does exist (`src/graphics/flags.cpp:20`)
+  and remains an untested candidate.
+
+### Open questions / next actions (when resumed)
+
+1. Align the probe to a **screenshot-verified MAIN MENU** and capture 132B0000
+   at its color-copy dispatch; use the menu windows above and screenshot at the
+   capture timestamp. Run16 proves the menu can be up by ~+55 s with build 6's
+   60 s gate, so a probe boot no longer needs the 150 s wait.
+2. Occlusion queries are ruled out as the fix (run16). Do not repeat that A/B;
+   keep it only as a scene-input diagnostic.
+3. If the fmt7 0x398000 resolve is present at the menu, compare its content
+   with draw 676's fmt54 fetch to decide whether 132B0000 is scene HDR or a
+   previous-frame/UI feedback texture.
+4. If it is absent at the menu, hunt the guest menu-path condition that should
+   issue it (the resolve is guest-driven; the SDK executes what it receives).
+5. Fix direction after that: (a) make the guest/SDK issue the missing colour
+   resolve, or (b) fix the depth-owner/ordering so depth resolves execute
+   against the depth RT at issue time, or (c) stop the partial/depth copies
+   from aliasing the colour range.
+6. Re-test `gpu_menu_depth_init` / partial-skip only after the colour capture;
+   both are diagnostics and both changed but did not fix the artifact.
+
+Artifacts: `/tmp/opencode/menu-census-20261118/` (`run2` census, `run5/6/11`
+tool proofs + verified menus, `run11/15` bins, `run12` crash, `run14` menu
+window, `run16` occlusion A/B + `borderlands.toml.occlusion`, probe-live
+logs); pristine SDK files alongside.
+
+## 2026-11-19 (resumed): Build 7 `132B0000` capture + Milestones 1–2
+
+- **Build 7 (`93d6abbf` / lib `7535ec85`):** Fixed Build 6 probe bug where
+  `ResolveProbeRecordSceneHdr` (`render_target_cache.cpp:3569-3576`)
+  incremented `s_scenehdr_color_n` on early return before the 60 s gate,
+  burning all 12 slots in 31 s. `ResolveProbeRecordSceneHdr` now returns `bool`
+  and increments only on actual record. Also updated `tools/title_watch.py` and
+  `tools/reach_menu.sh` to check `pidof com.borderlands.recomp` between steps
+  and fail fast (`exit 2`, writing `crash_log.txt`) on crash/restart.
+- **Verified-menu `132B0000` `fmt7` color-copy capture (PID `5882`,
+  `08:43:14`–`08:43:19`, `/tmp/opencode/menu-capture-20261119/`):**
+  - Menu confirmed before (`watch4/final_candidate.png`) and 1 s after `n=1`
+    (`menu_at_capture.png`).
+  - `direto_n0_guest132B0000.bin` (`sub=2875`, `hash=0F08D84A1BF8DA79`,
+    `218,964 / 921,600` nonzero u32 = **76.2% exact zero**) and
+    `direto_n1_guest132B0000.bin` (`sub=3021`, `hash=DEB62110B0D921AA`,
+    `99,743 / 921,600` nonzero u32 = **89.2% exact zero**).
+  - Decoded (`n0_fmt6.png`, `n1_fmt6.png`): **no Lilith/desert vista** — only
+    fragmented remnants of the prior frame's 2D UI (`NEW GAME`, `OPTIONS`,
+    `Offline...`) transferred from `fmt0 base720` → `fmt3 base720`.
+  - **Verdict:** First-bad-buffer boundary is upstream of `132B0000`;
+    `rtbase=720 rtfmt=3` already lacks the vista at resolve time.
+- **EDRAM ownership audit (`cache.cpp:716`, `:894`, `:1440-1447`;
+  `command_processor.cpp:483-499`):**
+  - `gpu_depth_no_color_steal=true` (in `control-v2`) suppresses
+    `it->second.render_target = dest` on `depth_only_draw`, leaving color RTs
+    (`rtbase=1624 rtmsaa=2 rtfmt=5` wrapped around EDRAM tile 2048 into tile 0,
+    and UI `rtbase=720 rtfmt=0`) as owners so `depthcopy=1` resolves dump color
+    as depth.
+  - `gpu_sin_msaa=true` skips surfaces with `pitch < 1024` (`kMsaaCapMinPitch`),
+    so `rtbase=1624` (`rtpitch=10` = 800 px) and `rtbase=0` (`rtpitch=16` at 4×
+    = 640 px) remain `rtmsaa=2` (4× MSAA).
+- **Milestone 1 — A/B `gpu_depth_no_color_steal = false` (PID `5883`, Build 7,
+  `m1_nosteal_off/`):**
+  - **Cyan/black bands and ghosted UI completely disappeared**; crisp MAIN MENU
+    over clean black (faint green top-edge specks), FPS jumped from 5.3–6.0 to
+    **9.9 fps** (100.8 ms/frame). Vista still missing (black).
+  - `[vdswapcov]` shows `12F18000` `fmt6` at `span_base=0x2D0` (720) is now
+    owned by `rtbase=0 rtpitch=16 rtmsaa=2 rtdepth=1 rtfmt=1` (4× depth RT at
+    base 0 spanning 1440 tiles and overlapping `base 720..1440`).
+- **Milestone 2 — `gpu_sonda_estado_shaders = "4EAE3C6EE362AEB8,A8823050F2DB3C74"`
+  (PID `5884`, Build 7, `m2_estado/estado-live.txt`):**
+  - 16/16 lines captured (8× `4EAE3C6EE362AEB8` at `sub=20`, 8× `A8823050F2DB3C74`).
+  - All host draw state on `4EAE3C6EE362AEB8` is valid (`rpk=0000038C`,
+    `colmask=0xF`, `normmask=0xF`, `blend0=00010001` opaque, `colorctl=87000007`
+    alpha-test off, `vp`/`vpdyn`/`scis` = `0,0,1280x720`, `placeholder=false`).
+  - **Critical correction:** `RB_DEPTHCONTROL = 00708767` decodes
+    (`registers.h:798-816`) to `stencil_enable=1`, `z_enable=1`,
+    `z_write_enable=1`, **`zfunc=6 (kGreaterEqual)`** — NOT `kAlways`. The
+    earlier 2026-11-17 "depth exonerated" note misdecoded `00708767`. Because
+    all other state is healthy, **depth test rejection (`kGreaterEqual` against
+    prepass depth / float24 precision or wrong depth buffer contents)** is now
+    the primary suspect for the blank `fmt3 base720` scene.
+- **Next (Milestone 3):** Test `depth_float24_convert_in_pixel_shader` and
+  `gpu_sin_msaa = false` (single-variable A/Bs on `control-v2` / `nosteal_off`).
+- **Milestone 3a — A/B `depth_float24_convert_in_pixel_shader = true` on
+  `nosteal_off` (PID `5885`, Build 7, `m3a_float24/final_candidate.png`):**
+  - **BREAKTHROUGH:** First real 3D desert horizon strip (golden-yellow sky
+    glow + dark figure silhouettes across center horizon, ~42% height, plus
+    faint lower lines) appeared behind the crisp MAIN MENU! Rest of backdrop
+    still black; 6.9 fps, 0 crashes.
+  - Confirms the Milestone 2 hypothesis: `4EAE3C6EE362AEB8` (`zfunc=6`
+    `kGreaterEqual`) **was** being rejected by float24/float32 depth precision
+    mismatch! Only a horizontal strip passed — next suspects are
+    `depth_float24_round = true` (M3a left `depth_float24_round = false`,
+    truncation) and Turnip LRZ (`TU_DEBUG=nolrz`) / upstream
+    `rexglue/rexglue-sdk@11539bc` (`IsDepthTestNeverPassing` so memexport
+    point draws stop stealing EDRAM ownership on `nosteal_off`).
+- **Milestone 3b — A/B `gpu_sin_msaa = false` on `nosteal_off` (PID `5886`,
+  Build 7, `m3b_msaa_on/`):**
+  - Watcher exited on bright Attract video (`29.7 fps`, no menu verdict),
+    though pre-attract `[vdswapcov]` lines (`09:16:07`–`09:16:11`) were
+    identical to `gpu_sin_msaa = true` (`rtbase=0 rtpitch=16 rtmsaa=2
+    rtdepth=1`, `132B0000` `rtbase=720 rtfmt=3`). Neutral for ownership.
+- **External research leads recorded (2026-11-19):**
+  - `rexglue/rexglue-sdk#508` / commit `11539bc` (Nov 14, 2026): skips RT
+    ownership updates for draws whose depth test never passes
+    (`z_enable && zfunc==kNever && !stencil_enable`, e.g. memexport point
+    draws) — clean upstream replacement for `gpu_depth_no_color_steal`.
+  - `rfandango/XenDroid/GAME_COMPAT.md`: `depth_float24_convert_in_pixel_shader=true`
+    avoids Adreno+Turnip `VK_ERROR_DEVICE_LOST`; `TU_DEBUG=nolrz` implicates
+    Turnip LRZ on per-fragment depth tests.
+  - `santiquiroz/gears-of-war-2-pc-port` (`ANDROID_EXPERIMENTS.md`, `#20`):
+    UE3 on ReXGlue Android; `clear_memory_page_state=false` doubled FPS.
+- **Milestone 4a — A/B `depth_float24_convert_in_pixel_shader = true` +
+  `depth_float24_round = true` on `nosteal_off` (PID `12875`, Build 7,
+  `m4a_round3.png`):**
+  - Verified MAIN MENU (6.8 fps, 0 crashes): crisp UI over black with faint
+    blue specks; the golden-yellow horizon strip from M3a (`round=false`)
+    disappeared. Also confirmed `VK_EXT_fragment_shader_interlock` is not
+    exposed on Adreno 660 + Turnip (`render_target_path_vulkan="fsi"` N/A).
+  - Process note: at ~8 fps, `input keyevent 66` can be shorter than one frame;
+    a 250 ms tap on the on-screen START button (`input swipe 190 1220 190 1220
+    250`) reliably enters the menu on the first try.
+- **Milestone 4b — Build 8 (`5d126a60` / lib `af7f59fa`, backport of upstream
+  `rexglue/rexglue-sdk@11539bc`) on `nosteal_off` (PID `12877`,
+  `m4b_11539bc.png`):**
+  - Verified MAIN MENU (9.5 fps, 0 crashes): crisp UI over black with
+    **magenta/blue horizontal strips (~55%, ~78%, ~97% height) and faint
+    3D character/object silhouettes** (changed from M1's pure black, proving
+    `zfunc==kNever` draws were affecting state). `[vdswapcov]` still shows
+    `12F18000` `fmt6` at `span_base=0x2D0` owned by `rtbase=0 rtpitch=16
+    rtmsaa=2 rtdepth=1 rtfmt=1`, meaning the 4× depth RT stealing `base 720`
+    is from a depth-writing draw. Backups in
+    `/tmp/opencode/menu-capture-20261119/pre_11539bc/`.
+- **Milestone 5 — Build 9 (`a4e2ffc8` / lib `e67a60d5`, adds off-by-default
+  `gpu_probe_force_z_always` in `pipeline_cache.cpp:70`, `:3345`) on
+  `nosteal_off` + `gpu_probe_force_z_always = true` (PID `16828`,
+  `m5_z_always.png`):**
+  - Verified MAIN MENU (8.2–8.5 fps, 0 crashes): **crisp UI over 100% pure
+    solid black** (even cleaner than M4b; zero strips, zero vista).
+  - **Decisive verdict:** **Depth-test rejection is RULED OUT** as the sole
+    blocker for the missing vista — forcing `VK_COMPARE_OP_ALWAYS` on every
+    color+depth pipeline still leaves the backdrop pure black. The remaining
+    mechanisms are: (1) face culling (`gpu_teste_sem_cull=true`, already
+    compiled in), (2) stencil test on lighting/composite passes (`00500571`
+    uses `kNotEqual`), (3) vertex-shader clip/transform placing geometry off
+    screen, or (4) pixel shaders legitimately computing `(0,0,0)` (e.g.
+    sampling black/zeroed `12F18000` or lighting/exposure buffers).
+- **Milestone 6 — A/B `gpu_teste_sem_cull = true` on `nosteal_off` + offline
+  vertex-buffer check (PID `16829`, Build 9, `m6_nocull.png`):**
+  - Verified MAIN MENU (9.2–9.6 fps, 0 crashes): **crisp UI over 100% pure
+    solid black**. **Face culling is RULED OUT.**
+  - Offline inspection of `direto_verts_4EAE3C6EE362AEB8_n1_vf0.bin` (9876 B =
+    823 verts × 12 B): clean, finite BE float3 XYZ positions in
+    `[-261.88, +241.04]`; `vf1.bin` = 13168 B (16 B/vert); `vf2.bin` =
+    `FFFFFFFF`. **Vertex buffer data is healthy.**
+  - **Next (Milestone 7):** Solid-magenta fragment shader paint probe on
+    `fmt3 base720` draws (`gears-of-war-2-pc-port` split) to prove in one run
+    whether fragments rasterize and reach the screen (pixel shader inputs
+    computing black) vs. zero fragments landing/surviving to screen (VS
+    transform / stencil / draw-676 composite).
+- **Milestone 7 — Build 10 (`b70aa582` / lib `c9140aec`, adds off-by-default
+  `gpu_probe_paint_fmt3_magenta` in `pipeline_cache.{h,cpp}`) on `nosteal_off`
+  + `gpu_probe_paint_fmt3_magenta = true` (PID `20691`, `m7_magenta.png`):**
+  - Override confirmed active (`[PROBE][paint_fmt3] override hit #1..#4`).
+  - Verified MAIN MENU (10.3–11.0 fps, 0 crashes): **crisp UI over black with
+    only a few dozen tiny magenta specks** (stippled patch lower-right, tiny
+    bottom edge lines).
+  - **Key takeaway:** Even a hardcoded `vec4(1, 0, 1, 1)` fragment shader on
+    `rpk=0000038C` (`fmt3`) only gets a few dozen specks onto the screen.
+    Note per `gears-of-war-2-pc-port` Correction #1: M7 ran with normal depth
+    test (`gpu_probe_force_z_always=false`). Combining BOTH
+    `gpu_probe_force_z_always=true` + `gpu_probe_paint_fmt3_magenta=true`
+    (already in Build 10, zero rebuild) splits "stacked depth + PS black" from
+    "VS clipping / downstream composite zeroing `fmt3`".
+- **Milestone 8 — `nosteal_off` + `gpu_probe_force_z_always = true` +
+  `gpu_probe_paint_fmt3_magenta = true` (PID `20693`, Build 10,
+  `m8_z_always_magenta.png`):**
+  - Override confirmed (`[PROBE][paint_fmt3] override hit #1..#4`).
+  - Verified MAIN MENU (10.1–11.0 fps, 0 crashes): **crisp UI over 100% pure
+    solid black** — **zero magenta pixels** survived to the screen even with
+    `VK_COMPARE_OP_ALWAYS` + hardcoded `vec4(1, 0, 1, 1)` on every
+    `rpk=0000038C` draw.
+  - **Decisive verdict:** Both depth-test rejection AND pixel-shader black
+    output are **completely ruled out** as the cause (even together, `fmt3`
+    solid magenta with `ALWAYS` depth produces zero visible pixels). Only two
+    stages remain: (A) `fmt3 base720` is never getting rasterized fragments
+    (VS `gl_Position` / constants / vertex fetch, or cleared before resolve),
+    OR (B) `132B0000` *does* contain magenta and the post-resolve composite
+    (`draw 676` / `fmt54` fetch / LUT / stencil) is discarding/zeroing it.
+  - **Next (Milestone 9, zero rebuild):** Run M8 + `gpu_sonda_direto_apos_s=60`
+    and decode `direto_n0_guest132B0000.bin` — magenta in `132B0000` proves
+    (B) post-resolve composite; all-zero in `132B0000` proves (A) pre-resolve
+    VS/rasterization.
+- **Milestone 9 — M8 + `gpu_sonda_direto_apos_s = 60` (`132B0000` `fmt7`
+  capture under `force_z_always + paint_fmt3_magenta`, PID `20694`, Build 10,
+  `m9_menu.png`, `m9_n0_fmt6.png`):**
+  - **SMOKING GUN:** `m9_n0_guest132B0000.bin` (`sub=5442`, `hash=925CDF70C427039B`)
+    word histogram:
+    - `be=0x00000000`: **50.43%** (475,136 words)
+    - `be=0x3F7FFFF8`: **48.74%** (459,136 words — **`D24FS8` float24 max
+      depth `1.0 - 1 ULP`**!)
+    - `be=0xD8400184..0xD8900189`: **~0.2%** (our `vec4(1,0,1,1)` solid
+      magenta in `k_2_10_10_10_FLOAT`!)
+  - Decoded `m9_n0_fmt6.png` shows **alternating 16-pixel-tall EDRAM tile rows**
+    of `0x3F7FFFF8` (`D24FS8` depth!) and `0x00000000`, and `m9_menu.png`
+    shows the **real 3D desert mountain/arch vista silhouette** in the upper
+    half chopped into rectangular tile blocks while the lower half is wiped!
+  - **Root-cause hypothesis:** `rtbase=0 rtpitch=16 rtmsaa=2 rtdepth=1 rtfmt=1`
+    (4× MSAA `D24FS8` depth RT at base 0) is claiming **1440 tiles (`0..1439`)**
+    instead of **720 tiles (`0..719`)**, overlapping and clobbering the color
+    RT at `base 720..1439` with `0x3F7FFFF8` (`D24FS8` depth) in alternating
+    16-pixel tile rows!
+  - **Next (Milestone 10):** Inspect `height_used` / `rt_lengths_tiles` /
+    `EstimateMaxY` for `rtbase=0 rtpitch=16 rtmsaa=2 rtdepth=1` in
+    `cache.cpp:594-684` to confirm why it over-claims `base 720..1439` and fix
+    the over-claim.
+- **Milestone 10 — Root-cause found (`draw_extent_estimator.cpp:27`) & A/B
+  `nosteal_off` + `execute_unclipped_draw_vs_on_cpu = true` (PID `22746`,
+  Build 10, `m10_cpu_vs.png`):**
+  - **Code finding:** `execute_unclipped_draw_vs_on_cpu` defaults to **`false`**
+    in ReXGlue (`draw_extent_estimator.cpp:27`), whereas Xenia's default is
+    **`true`** specifically so unclipped screen-space clears (like BL2's 4×
+    MSAA depth clear at `rtbase=0 rtpitch=16`) don't claim the entire 2048-tile
+    EDRAM and clobber later RTs (`base 720..1439`).
+  - **`[PROBE][vdswapcov]` FIXED:** `12F18000` `fmt6` at `span_base=0x2D0`
+    (720) switched immediately from `rtbase=0 rtmsaa=2 rtdepth=1` to
+    **`rtbase=720 rtpitch=16 rtmsaa=0 rtdepth=0 rtfmt=0`** (every single
+    resolve clean!).
+  - **Performance:** **11.8 fps** (84.7 ms/frame — **2.2× faster** than
+    `control-v2`'s 5.3 fps!).
+  - **Visual (`m10_cpu_vs.png`):** Crisp MAIN MENU over black with faint
+    **orange/red desert specks** (zero cyan bands, zero UI ghosts).
+  - **Next (Milestone 11, zero rebuild):** Combine the clean EDRAM fix
+    (`nosteal_off` + `execute_unclipped_draw_vs_on_cpu=true`) with M3a's
+    `depth_float24_convert_in_pixel_shader=true` (and if needed,
+    `gpu_probe_paint_fmt3_magenta=true` to see if `fmt3` now fills the whole
+    screen!).
+- **Milestone 11 — `nosteal_off` + `execute_unclipped_draw_vs_on_cpu = true` +
+  `depth_float24_convert_in_pixel_shader = true` (PID `22747`, Build 10,
+  `m11_cpu_vs_float24.png`):**
+  - Verified MAIN MENU (9.8 fps, 0 crashes): **crisp UI over 100% pure solid
+    black**; every `[vdswapcov]` resolve is 100% clean (`12F18000` `fmt6` →
+    `rtbase=720 rtfmt=0`, `132B0000` `fmt7` → `rtbase=720 rtfmt=3`).
+  - **Takeaway:** All EDRAM ownership corruption (cyan bands, UI ghosts,
+    `rtbase=0 rtmsaa=2` depth-steal) is resolved by `gpu_depth_no_color_steal=false`
+    + `execute_unclipped_draw_vs_on_cpu=true`, leaving a clean black backdrop.
+  - **Next (Milestone 12):** Inspect upstream **`rexglue/rexglue-sdk@cf75b896`**
+    (`fix(gpu): request the shared memory range when a vertex fetch goes out of
+    sync`) — stale/zeroed GPU vertex fetches would collapse triangles to
+    `(0,0,0)` and explain pure black even under `force_z_always + magenta` —
+    and/or run `gpu_probe_paint_fmt3_magenta=true` on top of the clean
+    `execute_unclipped_draw_vs_on_cpu=true` baseline (zero rebuild).
+- **Milestone 12 — `m12_magenta_clean.png` + `rexglue/rexglue-sdk@cf75b896`
+  audit (PID `22748`, Build 10):**
+  - `nosteal_off` + `execute_unclipped_draw_vs_on_cpu=true` +
+    `gpu_probe_paint_fmt3_magenta=true` (13.0–13.5 fps, 0 crashes, 4/4
+    `paint_fmt3` hits): **still 100% pure solid black** behind the crisp UI.
+  - **Upstream bug confirmed in local SDK:** `tools/rexglue-sdk-android/src/graphics/vulkan/command_processor.cpp:2676`,
+    `:4855-4869` has the exact `rexglue/rexglue-sdk#510` (`cf75b896`) bug:
+    `vertex_buffers_in_sync_` is cleared without clearing `vertex_buffer_states_`,
+    so `if (state.address == vfetch_constant.address && state.size == vfetch_constant.size)`
+    skips `shared_memory_->RequestRange(...)` whenever a vertex buffer's
+    address+size was seen before, leaving GPU vertex buffers stale/un-uploaded.
+  - **Next (Milestone 13):** Backport `rexglue/rexglue-sdk@cf75b896` into
+    Build 11 and test on `nosteal_off` + `execute_unclipped_draw_vs_on_cpu=true`.
+- **Milestone 13 — Build 11 (`d5d7e3ad` / lib `c58aff09`, backport of upstream
+  `rexglue/rexglue-sdk@cf75b896`) on `nosteal_off` +
+  `execute_unclipped_draw_vs_on_cpu = true` (PID `22750`, `m13_cf75b896.png`):**
+  - Verified MAIN MENU (11.8 fps, 0 crashes): crisp UI over 100% pure solid
+    black. Stale vertex-buffer residency ruled out as sole blocker; fix kept
+    as genuine upstream correctness improvement (backups in
+    `/tmp/opencode/menu-capture-20261119/pre_cf75b896/`).
+  - **Next (Milestone 14, zero rebuild):** Capture `132B0000` (`fmt7`) with
+    `gpu_sonda_direto_apos_s = 60` on the **now-clean EDRAM baseline**
+    (`nosteal_off` + `execute_unclipped_draw_vs_on_cpu=true`, Build 11) — we
+    have never inspected `132B0000` since fixing `rtbase=0 rtmsaa=2`
+    over-claim; this checks whether the vista is now present in `132B0000`
+    (pointing to `draw 676` tonemap/exposure/LUT) or still absent.
+- **Milestone 14 — `132B0000` (`fmt7`) capture on clean EDRAM baseline
+  (`nosteal_off` + `execute_unclipped_draw_vs_on_cpu = true` +
+  `gpu_sonda_direto_apos_s = 60`, PID `26258`, Build 11, `m14_menu.png`,
+  `m14_n0_fmt6.png`):**
+  - `0x3F7FFFF8` (`D24FS8` depth clobber) is **100% GONE** from `132B0000`
+    (confirming `execute_unclipped_draw_vs_on_cpu=true` completely fixed the
+    EDRAM over-claim).
+  - `m14_n0_guest132B0000.bin` is **96.12% exact `0x00000000`** (`36,584 /
+    942,080` nonzero u32; `n=1..4` animate `34,551 → 109,667`), with tiny
+    low-bit values (`0x00000001..0x0000004E`). No vista in `132B0000`.
+  - **Next (Milestone 15, offline — no boot):** Inspect the existing verified-
+    menu frame trace (`/tmp/opencode/menu-census-20261118/run2/`) to list
+    every draw and clear touching `base 720` (`fmt3` and `fmt12`) before the
+    `132B0000` `fmt7` resolve — specifically checking (a) whether a clear
+    wipes `base 720` after scene draws, and (b) which `rpk`/shaders actually
+    draw the 3D vista vs. why `rpk=0000038C` only covered 0.2% of pixels.
+- **Milestone 15 — Offline frame-trace audit of `run2/traco-live.txt`
+  (859 lines, 700 draws, 23 resolves; analyzed by `deepseek-v4.1-flash`
+  subagent and verified against raw trace & `xenos.h:298-318`):**
+  - **No clear or resolve-clear wipes `base 720`:** All 23 resolves have
+    `clear c0 d0` (`L19,193,592,603,620,716,857`); fullscreen init draws
+    `143`/`172` (`L155,195`) occur *before* the scene; `draw 676` (`L785`)
+    is *after* the final `132B0000` resolve and is **stencil-free & depth-free**
+    (`depth=00700770`, `blend0=00010001` replace).
+  - **Main 3D scene is `fmt3 base720`:** 131 draws / 206,234 verts (`197–199`,
+    `224–313` opaque world 90 draws / 189,519 verts, `314–426` strips), all
+    `depth=00708767`, `blend0=00010001` (replace). `fmt12` draws (`315–448`
+    94 draws additive `01000101`; `540–554` 15 draws alpha/additive
+    `01000706`/`01000101`, `z_write=0`) do **not** opaquely overwrite `base 720`.
+  - **Major finding — 3-format ping-pong & 3 resolves to `132B0000` on
+    `base 720`:**
+    1. `197–527`: 3D HDR scene (`fmt3` / `fmt12` `base720`) → **Resolve 528
+       (`L592`)** `fmt10 base720 → 132B0000 fmt7`.
+    2. `529` (`L594`): stencil/depth clear at `zbase=0`, then **`530–537`
+       (`L595–602`)**: 8 distortion/mask draws write **`fmt0 base720`**
+       (`k_8_8_8_8`) → **Resolve 538 (`L603`)** `fmt0 base720 → 12F18000 fmt6`.
+    3. **`539` (`L604`)**: fullscreen distortion composite (`VS 6B5CBFD17F02A042`
+       / `PS 9A0368DBA7E43E73`), **`rt0: fmt2 base720`** (`k_2_10_10_10`),
+       **stencil-gated `depth=00700571` (`stencilfunc=kNotEqual`)**, reading
+       `t0=132B0000 fmt54` + `t1=12F18000 fmt6`.
+    4. `540–554` (`L605–619`): 15 translucent/additive `fmt12 base720` draws →
+       **Resolve 555 (`L620`)** `fmt10 base720 → 132B0000 fmt7` →
+       **Resolve 631 (`L716`)** `fmt2 base720 → 132B0000 fmt7` (consumed by
+       `draw 676` `L785`).
+  - **Verification note:** Corrected one subagent nuance — `fmt12` draws
+    `315–448` and `540–554` are additive/alpha-blended (`01000101`/`01000706`),
+    not an opaque overwrite; the real suspect is either (a) `base 720`'s
+    `fmt3 → fmt0 (530–537) → fmt2 (539) → fmt12 (540–554)` format-switch
+    losing/zeroing EDRAM contents before Resolves 555/631 overwrite
+    `132B0000`, or (b) `Resolve 528` itself already being empty.
+  - **Next (Milestone 16):** Check what `VulkanRenderTargetCache` does on the
+    `base 720` format transition `fmt3 → fmt0 → fmt2 → fmt12` (offline code
+    audit of `render_target_cache.cpp`) and/or log per-resolve `nzu32` for all
+    3 `132B0000` resolves (`528`, `555`, `631`) in a single frame to see
+    whether `528` already has the vista and `555`/`631` wipe it.
+- **Milestone 16 — Offline `VulkanRenderTargetCache` format-switch & resolve
+  audit (analyzed by `deepseek-v4.1-flash` subagent and verified against
+  `render_target_cache.cpp:3165-3249`, `:4035-4067`):**
+  - **Format mapping (`render_target_cache.cpp:4035-4067`, `xenos.h:353-362`):**
+    `fmt3` (`k_2_10_10_10_FLOAT`) and `fmt12` (`k_2_10_10_10_FLOAT_AS_16_16_16_16`)
+    fold to the **same** host `RenderTarget` (`VK_FORMAT_R16G16B16A16_SFLOAT`);
+    `fmt0` is `VK_FORMAT_R8G8B8A8_UNORM`; `fmt2`/`fmt10` fold to a separate RT
+    using `VK_FORMAT_A8B8G8R8_UNORM_PACK32` (8-bit precision loss vs. 10-bit,
+    but not zeroing).
+  - **Ownership transfers (`cache.cpp:1326-1487`, `render_target_cache.cpp:5840-6195`):**
+    `fmt3 → fmt0 → fmt2 → fmt12` runs `TransferMode::kColorToColor` bit-reinterpretation
+    shaders that preserve the guest 32-bit word (only ~2-bit precision loss
+    through `fmt2`); **transfers do not zero `base 720`**.
+  - **BREAKTHROUGH (`render_target_cache.cpp:3169-3239`):**
+    - Comment at `:3169-3173`: *"Direct RT->shared bypass for the proven 32-bit
+      1x frontbuffer case. **The generated dump shader's sampled fetch returns
+      zero on Turnip while `CopyImageToBuffer` from the same `VkImage` is
+      nonzero** (proven by constant/raw/source probes)."*
+    - That bypass is gated **exclusively** to `copy_dest_base == 0x1F5F8000`
+      (`k_8_8_8_8 → fmt6`, `:3182,3202,3208`).
+    - **Every non-frontbuffer resolve** (`132B0000` HDR scene `fmt3 → fmt7`,
+      `12F18000`, `139EE000` depth, `12C10000`/`12E7C000` bloom) still goes
+      through the **broken `DumpRenderTargets` compute shader** that returns
+      zero on Turnip!
+    - This single finding explains why 2D UI (`base720 → 1F5F8000` via bypass)
+      renders crisply while the 3D HDR vista (`base720 → 132B0000` via broken
+      `DumpRenderTargets`) came back 96.12% exact zero in M14 even when all
+      `fmt3` draws were painted solid magenta in M12!
+  - **Next (Milestone 17, offline audit):** Inspect `GetDumpPipeline` and
+    `DumpRenderTargets` (`render_target_cache.cpp:8000-8880`) to find **why**
+    the generated dump compute shader's sampled fetch returns zero on Turnip
+    (SPIR-V `OpImageFetch`/descriptor/layout/barrier bug) so we can fix
+    `DumpRenderTargets` for **all** resolves (HDR scene, depth, bloom,
+    refraction) at once instead of per-address bypasses.
+- **Milestone 17 — Parallel offline audit of `GetDumpPipeline` SPIR-V &
+  `DumpRenderTargets` Vulkan state (2× `deepseek-v4.1-flash` subagents,
+  verified against `render_target_cache.cpp:8035-8059`, `:8725-8864` &
+  `command_processor.cpp:3465-3494`):**
+  - **SPIR-V (`GetDumpPipeline`, `:7847-8421`) is spec-clean:** `OpTypeImage`,
+    `OpImageFetch` (`ivec2`, `Lod=0` / `Sample`), descriptor sets/bindings,
+    push-constant layout, and EDRAM SSBO store all match `GetTransferShader`
+    and the working GLSL `atalho_conversao.cs.glsl`. (Minor real edge-case
+    defects noted: missing `& (kEdramTileCount-1)` wrap mask on
+    `source_tile_index` at `:8040-8044`; 64bpp overwrites
+    `gpu_probe_dump_constant` at `:8376-8381`.)
+  - **REAL VULKAN SPEC BUG FOUND in `DumpRenderTargets` (`:8782-8839`) and
+    `Resolve` (`:3518-3546`):**
+    - `DumpRenderTargets` queues `UseEdramBuffer(kComputeWrite)` and per-RT
+      image barriers (`:8734-8759`), then records
+      `BindExternalComputePipeline` (`:8782`), `CmdVkBindDescriptorSets(COMPUTE)`
+      (`:8791,8799`), and `CmdVkPushConstants(COMPUTE)` (`:8813,8831`)
+      **while the graphics render pass is still active**!
+    - `command_processor_.SubmitBarriers(true)` (which calls `EndRenderPass()`
+      at `command_processor.cpp:3478` and emits `vkCmdPipelineBarrier`) is not
+      called until **`:8835`**, *after* all compute pipeline/descriptor/push-constant
+      binds and right before `CmdVkDispatch` (`:8839`)!
+    - The exact same ordering bug exists in `Resolve` (`:3520-3542`), whereas
+      the working `direct_frontbuffer_copy` (`CopyImageToBuffer`, `:3317`)
+      calls `SubmitBarriers(true)` **first**, before any compute binds.
+    - On Mesa Turnip (tiled GMEM/binning Adreno 660), `vkCmdEndRenderPass`
+      runs internal GMEM→SYSMEM store blits after those illegal in-render-pass
+      compute binds, which can clobber compute texture/descriptor state before
+      `vkCmdDispatch` executes.
+  - **Next (Milestone 18):** Hoist `command_processor_.SubmitBarriers(true);`
+    above the compute bind loops in `DumpRenderTargets` (after `:8759`, before
+    `:8772`) and `Resolve` (before `:3520`), build Build 12, and test on
+    `nosteal_off` + `execute_unclipped_draw_vs_on_cpu = true`!
+- **Milestone 18 — BREAKTHROUGH: Build 12 (`721d828e…` / lib `cb4b2a13…`,
+  hoisted `SubmitBarriers(true)` above compute binds in `DumpRenderTargets`
+  and `Resolve`, PID `29919`, `m18_hoist_barriers.png`):**
+  - **Code change (`render_target_cache.cpp:3519`, `:8768`):** Hoisted
+    `command_processor_.SubmitBarriers(true);` before
+    `BindExternalComputePipeline` / `CmdVkBindDescriptorSets` /
+    `CmdVkPushConstants` in both `DumpRenderTargets` and `Resolve`, ending the
+    graphics render pass *before* recording compute binds (backup in
+    `/tmp/opencode/menu-capture-20261119/pre_m18_barriers/`).
+  - **Result (`m18_hoist_barriers.png`, 11.8 fps, 0 crashes):** **THE 3D
+    BORDERLANDS 2 MENU VISTA IS NOW RENDERING FOR THE FIRST TIME!** Full 3D
+    cel-shaded cliffs with black ink outlines (left), distant mountain peaks,
+    Claptrap's shack/building & power lines (bottom-right), and crisp MAIN
+    MENU UI (`NEW GAME`, `FIND GAMES`, `OPTIONS`, `EXTRAS`, `DOWNLOADABLE
+    CONTENT`, `My First Gun 1/4`).
+  - **Remaining visual defects in `m18_hoist_barriers.png` (now clean,
+    isolated rendering bugs rather than blank black):**
+    1. **Magenta/pink color cast** over the 3D vista (likely 7e3 / `fmt54`
+       texture decode, `k_2_10_10_10 → A8B8G8R8_UNORM_PACK32` at
+       `render_target_cache.cpp:4043-4045`, or `draw 676` LUT/tonemap/channel
+       swizzle).
+    2. **Black top strip (~22% of screen)** with faint diagonal dotted lines
+       (skybox/Helios area — check `depth_float24_convert_in_pixel_shader=true`
+       and/or `direct_frontbuffer_copy` vs `DumpRenderTargets` now that dumps
+       work!).
+  - **Next (Milestone 19):** Test `depth_float24_convert_in_pixel_shader=true`
+    on Build 12 (zero rebuild) and inspect the `132B0000` (`fmt54`) texture
+    load/decode + `k_2_10_10_10` Vulkan format (`A8B8G8R8` vs `A2B10G10R10`) to
+    fix the magenta tint and top black strip.
+- **Milestone 19 — Parallel float24 A/B (`m19_float24.png`, PID `29920`) &
+  offline magenta/strip audit (`deepseek-v4.1-flash`, verified against
+  `texture_cache.cpp:1735-1864`):**
+  - **Track 1 (`m19_float24.png`, Build 12 + `depth_float24_convert_in_pixel_shader=true`,
+    9.4 fps, 0 crashes):** Visually identical to `m18_hoist_barriers.png` —
+    rules out float24 depth conversion as the cause of the magenta tint or top
+    black strip.
+  - **Track 2 (verified root-cause audit):**
+    1. **SAME `SubmitBarriers(true)`-after-compute-bind Vulkan spec bug found
+       in `texture_cache.cpp` (`LoadTextureData`, `:1746-1850` & `:1877-1953`):**
+       `BindExternalComputePipeline`, `CmdVkBindDescriptorSets(COMPUTE)`, and
+       `CmdVkPushConstants(COMPUTE)` are recorded *before* `SubmitBarriers(true)`
+       (`:1846`, `:1949`) while the graphics render pass is still active —
+       clobbering mid-frame texture uploads on Turnip (including `draw 676`'s
+       `12F00000` 16×16×16 stacked color-grading LUT, `16ADD000` LUT,
+       `12C10000`/`12E7C000` bloom, and scene textures).
+    2. **4 remaining sites in `render_target_cache.cpp`** have the exact same
+       pattern: atalho resolve (`:3078-3095`), `[directo]` tiling (`:3385-3407`),
+       FSI resolve clear (`:3638-3674`), and host depth store (`:6979-7033`).
+    3. **Exonerated:** `k_2_10_10_10_FLOAT` (`7e3`) dump/load (`fmt7`/`fmt54`
+       uses bit-exact `kLoadShaderIndex32bpb` into `A2B10G10R10_UNORM_PACK32`,
+       no channel swap). Secondary candidates to revisit if needed after fixing
+       all `SubmitBarriers` sites: `fmt5 → fmt26` `exp_bias = -5` bloom resolve
+       and `k_2_10_10_10 → A8B8G8R8_UNORM_PACK32` (`render_target_cache.cpp:4043-4045`).
+  - **Next (Milestone 20):** Hoist `SubmitBarriers(true)` above compute binds
+    in `texture_cache.cpp` (`LoadTextureData`, both passes) and the remaining 4
+    sites in `render_target_cache.cpp`, build Build 13, and test on
+    `nosteal_off` + `execute_unclipped_draw_vs_on_cpu = true`.
+- **Milestone 20 — VICTORY: Build 13 (`82b6f7a4…` / lib `60f5252e…`, hoisted
+  `SubmitBarriers(true)` in `texture_cache.cpp` `LoadTextureData` both passes
+  + remaining 4 sites in `render_target_cache.cpp`, PID `1836`,
+  `m20_all_barriers.png`):**
+  - **Code changes (backups in `/tmp/opencode/menu-capture-20261119/pre_m20_barriers/`):**
+    - `texture_cache.cpp:1743`, `:1877`: hoisted `SubmitBarriers(true)` before
+      compute pipeline/descriptor/push-constant binds in both passes of
+      `LoadTextureData`.
+    - `render_target_cache.cpp:3076`, `:3384`, `:3638`, `:6995`: hoisted
+      `SubmitBarriers(true)` before compute binds in atalho resolve, `[directo]`
+      tiling, FSI resolve clear, and host depth store.
+  - **Result (`m20_all_barriers.png`, 11.5 fps, 0 crashes):** **FULL 3D
+    BORDERLANDS 2 MAIN MENU VISTA RESTORED!**
+    - **Magenta tint: 100% GONE** (natural brown cel-shaded Pandora cliffs,
+      ink outlines, Claptrap standing center-frame, Claptrap's shack, waterfalls
+      on right and center-back, power lines).
+    - **Black top strip: 100% GONE** (full 1280×720 frame rendered top to
+      bottom).
+    - **Zero cyan/black bands, zero UI ghosts, 2.2× faster than `control-v2`**
+      (11.5 fps vs. 5.3 fps).
+  - **Remaining minor polish items visible in `m20_all_barriers.png`:**
+    1. Faint vertical warm-white bands in the bright sky dome (likely `fmt5 →
+       fmt26` `exp_bias=-5` bloom or skybox).
+    2. Cyan/stippled appearance on the snow patches around Claptrap.
+  - **Next (Milestone 21 — optional polish or persist defaults):** Either (a)
+    investigate the sky vertical bands + stippled snow patches, or (b) make
+    `gpu_depth_no_color_steal = false` and `execute_unclipped_draw_vs_on_cpu = true`
+    the default config / remove temporary Build 9–10 diagnostic cvars and run a
+    clean verification pass.
+- **Milestone 21 — Parallel offline audit of sky bands & cyan stippled snow
+  (2× `deepseek-v4.1-flash` subagents, verified against
+  `render_target_cache.cpp:370-399,8130-8219`, `draw.cpp:1155-1209`):**
+  - **Sky vertical bands / over-exposure — REAL FORK BUG FOUND:**
+    - When a mobile GPU lacks `VK_FORMAT_R16G16B16A16_SNORM` color-attachment
+      support (`render_target_cache.cpp:379-389`), `color_rgba16_draw_format_fallback_to_float_`
+      stores `k_16_16_16_16` (`fmt5`, used by all bloom passes `656–675`) as
+      `VK_FORMAT_R16G16B16A16_SFLOAT`.
+    - However, `GetColorOwnershipTransferVulkanFormat` (`:4103-4106`) still
+      returns `R16G16B16A16_UINT`, so `GetDumpPipeline` (`:8182-8183`) dumps
+      **raw IEEE float16 bits** into `edram_buffer_`, and `ResolveInfo::GetCopyShader`
+      (`draw.cpp:1158-1208`) has no float-fallback flag — so `kFull64bpp`
+      decodes float16 bit patterns (`1.0 = 0x3C00`) as signed 16-bit fixed-point
+      (`15360/32767 × 32 ≈ 15.0` → blown-out cream/white bloom + mantissa
+      banding!).
+  - **Cyan stippled snow & Vulkan barrier audit:**
+    - **All** remaining `SubmitBarriers` / `CopyBufferToImage` sites across
+      `src/graphics/vulkan/` are now verified clean.
+    - Snow overlay is the additive `rt0:fmt12` pass (`315–448`, `blend0=01000101`)
+      with tiled NPOT `fmt2` (`k_8` `R8_UNORM`) masks (`96×116`, `140×172`).
+    - `k_2_10_10_10 → VK_FORMAT_A8B8G8R8_UNORM_PACK32` (`render_target_cache.cpp:4046-4048`)
+      is an undocumented fork deviation (D3D12 uses `R10G10B10A2_UNORM`); safe
+      to switch to `VK_FORMAT_A2B10G10R10_UNORM_PACK32` for 10-bit precision.
+  - **Next (Milestone 22):** Confirm via boot logcat whether
+    `falling back to R16G16B16A16_SFLOAT for k_16_16_16_16` fires on Adreno
+    660; if so, fix `GetDumpPipeline` / `GetColorOwnershipTransferVulkanFormat`
+    for `color_rgba16_draw_format_fallback_to_float_` to convert `SFLOAT` →
+    `SNORM16` when dumping to EDRAM (and switch `k_2_10_10_10` to
+    `VK_FORMAT_A2B10G10R10_UNORM_PACK32`), build Build 14, and test.
+- **Milestone 22 — Adreno 660 `R16G16B16A16_SNORM` check (PID `5594`) & Build 14
+  (`2ba4cca0…` / lib `508c87ff…`, `k_2_10_10_10 → VK_FORMAT_A2B10G10R10_UNORM_PACK32`,
+  PID `5595`, `m22_a2b10.png`):**
+  - **Init logcat check:** `R16G16B16A16_SNORM` is natively supported on
+    Adreno 660 / Turnip (no `falling back to R16G16B16A16_SFLOAT` warning;
+    rules out the float-fallback hypothesis for the sky bands).
+  - **Build 14 (`render_target_cache.cpp:4048`, backup in
+    `/tmp/opencode/menu-capture-20261119/pre_m22_a2b10/`):** Switched
+    `k_2_10_10_10` / `k_2_10_10_10_AS_10_10_10_10` from `A8B8G8R8_UNORM_PACK32`
+    to `VK_FORMAT_A2B10G10R10_UNORM_PACK32`. Runs cleanly at **11.7 fps** (0
+    crashes, full 10-bit precision restored); visually identical to
+    `m20_all_barriers.png` — confirms neither the sky stripes nor the cyan
+    snow stippling is caused by `A8B8G8R8`.
+  - **Key visual observation from `m22_a2b10.png`:** The sky stripes **curve in
+    3D perspective** with a horizontal dome-ring seam halfway up — pointing to
+    a **3D-mapped sky/material shader or texture-sampling/tiling issue** rather
+    than screen-space bloom.
+  - **Next (Milestone 23):** (1) Zero-rebuild A/B disabling `gpu_sin_msaa` and
+    `gpu_dedupe_resolve` on Build 14; (2) parallel `explore` subagent auditing
+    3D texture/shader causes of the perspective-curved sky stripes and cyan
+    stippled snow (e.g. `fmt2` R8 tiled load, `spirv_translator_fetch.cpp`
+    swizzle/LOD/sign, and `LoadTextureData` mip/slice offsets).
+- **Milestone 23 — `gpu_sin_msaa=false` + `gpu_dedupe_resolve=false` A/B
+  (`m23_clean_cvars.png`, PID `5596`, Build 14) & offline 3D texture/shader
+  audit (`deepseek-v4.1-flash`):**
+  - **Track 1 (`m23_clean_cvars.png`, 11.4 fps, 0 crashes):** Identical to
+    `m22_a2b10.png` — rules out both `gpu_sin_msaa` and `gpu_dedupe_resolve`.
+  - **Track 2 (offline audit):**
+    - Ruled out cubemaps/3D textures (all 1,332 fetches in `run2/traco-live.txt`
+      have `dimension=1` 2D/stacked), `exp_adjust` (`71275d34` already present),
+      `PR #577` (`fctid`/`srad`/`vcmpbfp` already present locally), and
+      `texture_load_*` compute shader drift (byte-identical to upstream
+      `v0.11.0`).
+    - Top remaining leads: (1) `k_8` tiled NPOT snow masks (`96×116`,
+      `140×172`) in additive `rt0:fmt12` draws `315–448` (snow stipple);
+      (2) BC1 packed-mip tail / sampler LOD on the curved sky dome (note: sky
+      stripes were already present in M18 before `texture_cache.cpp` was
+      touched).
+  - **Next (Milestone 24):** Either (a) persist our verified fixes
+    (`execute_unclipped_draw_vs_on_cpu=true`, `gpu_depth_no_color_steal=false`,
+    `SubmitBarriers` hoists, `11539bc`, `cf75b896`, `A2B10G10R10`), remove
+    temporary M5–M10 probe cvars, and test clean boot + `NEW GAME`, or (b)
+    capture a fresh Build 14 `132B0000` + `traco` dump to isolate the sky
+    stripes and cyan snow stippling.
+- **Milestone 24 — Build 14 `132B0000` (`fmt7`) + `m24_traco.txt` capture
+  (PID `5598`, `m24_menu.png`, `m24_n0_7e3_be.png`, `m24_traco.txt` 1,050 lines):**
+  - `m24_n0_guest132B0000.bin` is **99.92% nonzero** (`941,298 / 942,080` u32,
+    vs. 3.88% in M14 before the `SubmitBarriers` fix!).
+  - **Decisive localization (`m24_n0_7e3_be.png`):** Both the **curved vertical
+    sky stripes** (with the Hyperion Helios H-station visible top-left) AND the
+    **cyan/dotted glacier-snow pattern** are already present in a scene-color
+    snapshot of `132B0000`. They are not introduced by the final bloom/LUT
+    composite; see M25 below for the corrected draw numbers and capture limits.
+  - **Clue in `m24_menu.png`:** Camera panned onto the glacier wall (right side),
+    exposing a **regular 2D grid of dark dots** across the glacier surface while
+    the distant brown mountains (left/center) and water splash (bottom-right)
+    are completely smooth and clean — strongly pointing to a texture-format,
+    endianness, tiling, or shader-math bug affecting a specific subset of
+    scene textures/materials (e.g. `fmt2` `k_8`, `fmt20` `DXT5`, or `fmt18`
+    mip/swizzle/sign).
+   - **Next (Milestone 25, offline):** Analyze `m24_traco.txt` (1,050 lines) to
+     diff the exact 6-word texture fetch constants (`format`, `endianness`,
+     `tiled`, `pitch`, `packed_mips`, `sign`, `swizzle`) of the sky/glacier/snow
+     draws against the clean mountain draws, and audit the matching loader/shader
+     path.
+
+- **Milestone 25 — Offline fetch census and draw comparison (Build 14 trace):**
+  - **Decoded all captured fetches:** `m24_traco.txt` has 885 `DRAW` records;
+    358 print six-word pixel-shader fetches (1,547 occurrences, 128 distinct
+    tuples, 119 base addresses). All 128 are texture fetch type 2; 127 are
+    tiled and 127 have the packed-mip bit set. Endian counts are 102 `8in16`,
+    14 `8in32`, 12 `none`;
+    there are 126 plain 2D textures, one cube and one 2D array. BC1 (`fmt18`,
+    84 tuples), BC3 (`fmt20`, 14), and `k_8` (`fmt2`, 12) are the largest format
+    groups. `exp_adjust` is zero throughout. In
+    `/tmp/opencode/menu-capture-20261119/`, `m25_fetch_constants.tsv` has the raw
+    tuples and decoded fields (including stored mip limits and texel pitch);
+    `m25_fetch_uses.tsv` joins each occurrence to its trace line, draw, shader
+    pair and slot by `fetch_id`. `m25_decode_fetch.py` regenerates both from the
+    trace and SDK `include/rex/graphics/xenos.h:1168–1266`; format, base address,
+    and the logger's size extraction were cross-checked for every occurrence.
+    The host-only `m25_check_fetch.cpp` compiled against that header and
+    matched the requested decoded fields for all 128 distinct tuples.
+  - **Corrected frame numbering:** `m24_traco.txt:758` (draw 676) uses PS
+    `D0A529588D940AE5`, depth `139EE000` and BC1 `19FAE000`; it is *not* the
+    tonemap draw in this trace. The earliest `fmt54` scene-color sample of
+    `132B0000` is draw 688 (`:770`, PS `9A0368DBA7E43E73`). Draw 846 (`:976`,
+    PS `1CDA5BF50F70C0AD`) is the scene/bloom/LUT composite. Color resolves to
+    `132B0000` are 647, 725 and 801 (`:728`, `:811`, `:907`); the earlier
+    depth resolve aliases the address (`:26`, sampled as `fmt22` at `:228`).
+    `fmt54` maps to base `fmt7` (`pipeline/texture/info.h:39–40`), so those
+    format numbers do not indicate a resolve/fetch mismatch.
+    M24's raw image still establishes that the stripes and snow artifacts are
+    present in resolved scene color, not introduced by the final composite.
+    The periodic probe (`render_target_cache.cpp:3567–3582`) lacks a trace draw
+    ID, so the image is not pinned to one of those three resolves.
+  - **Sky candidate — draw 367 (`m24_traco.txt:406`):** VS
+    `9FD47A474252F757` / PS `AC349462453BA428`, 1,440 indices. The 1024×256
+    aspect and U-wrap/V-clamp are consistent with a dome texture, not proof of
+    its identity. All three inputs are tiled, RGB gamma / alpha unsigned,
+    `packed_mips=1`, but have `mip_min/max=0/0` and no mip address:
+
+    | Slot / base | Format / endian | Size / pitch (px) | Swizzle | Clamp XYZ |
+    | --- | --- | --- | --- | --- |
+    | `t0 181FC000` | BC1 / `8in16` | 1024×256 / 1024 | `XYZW` | repeat, edge, repeat |
+    | `t1 1827C000` | RGBA8 / `8in32` | 256×256 / 256 | `ZYXW` | repeat, edge, repeat |
+    | `t2 18254000` | BC1 / `8in16` | 256×256 / 256 | `XYZW` | repeat, repeat, repeat |
+
+    The two BC1 tuples occur only at 367; `1827C000` also appears at draw 721
+    (`:807`, PS `1AAE79D4E8AF215E`), between resolves 647 and 725. If 367 is the
+    stripe producer, its bound textures have no non-base mip to sample; test
+    base-level texels, swizzle and UV/sampler behavior before packed-mip LOD.
+    Draw 518 (`:561`, PS `C476B701617B3912`) is an alternative wide-strip
+    candidate: `18DDC000` is 1024×256 tiled BC3, pitch 1024, `8in16`, gamma RGB
+    / unsigned alpha, `XYZW`, repeat/edge/repeat, with a packed 0–10 mip chain.
+    Draw 189 (`:200`) uses the identical tuple, VS and index count with a
+    different PS. Aspect ratio and clamp alone do not identify either surface.
+  - **Terrain comparison — draws 372/373 vs. 411/419**
+    (`m24_traco.txt:411–412`, `:454`, `:462`): same 1,614 index count and same
+    four raw BC1 tuples per pair, but different VS/PS and fetch slots. The
+    BC1-only PS `21E15B96E119CF5A` is a useful baseline candidate, *not* verified
+    as the clean brown mountains. The BC1 fetches are tiled, `8in16`, `XYZW`,
+    all repeat, with packed chains: two 1024² (pitch 1024, mips 0–10) and two
+    256×128 (pitch 256, mips 0–8). Only `193B7000` is unsigned RGBA; the others
+    are gamma RGB / unsigned alpha. PS `FF04C3D66E1AE3CD` adds feedback
+    `t0 12F18000` and unsigned R8 `t3 1A2DA000` / `1A2CE000`: 256×128,
+    pitch 256, tiled, endian `none`, packed mips 0–8, `XXX1`, all repeat.
+    The same PS also binds `1A2E6000` (512², mips 0–9; e.g. draw 465 at
+    `:508`). The four shared tuples have no BC1 fetch-field differences; this
+    does not establish identical sampled values or UVs across the two passes.
+  - **Snow/glacier overlay candidate — draws 532–556 except 553**
+    (`m24_traco.txt:579–603`): 24 triangle-strip draws use `rt0:fmt12 base720`
+    and `blend0=01000101` (RGB one-plus-one) with PSs `FDAE3AFF1E59174A`,
+    `B7122547302D3DA1`, `C1F52B27CD15A67A`, and `34F94EBD99EB04A1`. They add
+    a `t1` R8 texture from `17F35000`, `17F3D000`, `17F45000`, or `17F4D000`
+    to inputs that include the shared 1024² R8 `17DBF000`. These four `t1`
+    fetches are 140×172, pitch 160, tiled, endian `none`, all unsigned,
+    `XXX1`, all repeat, `packed_mips=1`, but mip range 0–0 and no mip page.
+    Unlike the shared 1024² texture, they exercise an NPOT base level with
+    padded rows, not a mip tail. This trace contains no 96×116 fetch; the
+    315–448 range and 96×116 texture mentioned in M23 are not M24 draw data.
+  - **Loader/sampler read and limits:** Vulkan maps `k_8` to the 8-bit-block
+    loader / `R8_UNORM` for these unsigned inputs, and BC1/BC3 to separate
+    64-/128-bit-block loader paths (native format or fallback;
+    `vulkan/texture_cache.cpp:139–142`, `:219–233`, `:2711–2739`). The layout
+    code uses the programmed base pitch and treats mip-page zero as base-only
+    (`pipeline/texture/util.cpp:71–94`, `:297–328`). The upload sends the tiled
+    pitch in blocks separately from the level extent
+    (`vulkan/texture_cache.cpp:1786–1817`), so 160 vs. 140 is expected padding,
+    not itself evidence of a bad stride. The trace does not report
+    effective sampler overrides (`vulkan/texture_cache.cpp:702–785`), texels or
+    draw coverage. It logs PS bindings before translation in `IssueDraw`
+    (`vulkan/command_processor.cpp:4157–4172`, `:4411–4419`); an empty fetch
+    list is not proof of an untextured draw. The surface-to-draw association,
+    a clean brown-mountain draw ID, and the root causes of both artifacts
+    remain unverified. Tiled/packed flags alone do not distinguish them, and
+    base-only textures are not unique to these candidates (e.g. draw 366's
+    `1640C000` has no mip page despite a stored max of 4). The one cube,
+    `17AD5000` (BC1, 128², six faces), appears in draws 557 and 560
+    (`m24_traco.txt:604`, `:607`); M23's no-cube finding applies to run2 only.
+    Draw 557 is worth including in a coverage check, but its cube binding
+    and 16,089 indices do not establish that it draws the sky.
+  - **Next, pending approval:** Pin the frame/resolve and use bounded
+    before/after color captures or a draw-scoped A/B to identify the producer
+    of each pattern. Start with 367 for the sky and the four NPOT `t1` inputs
+    for the overlays; compare guest base texels against uploaded texels only
+    after establishing coverage. No SDK, APK, config, or device changes in M25.
+
+- **Milestone 26 — Build 14 sky draw bypass (device A/B):**
+  - **Result:** Skipping PS `AC349462453BA428` reproducibly removes the entire
+    bright striped sky dome, revealing a brown background. The cliffs, shack,
+    waterfalls, UI and cyan foreground stipple remain visible. This ties the
+    striped sky surface to the shader pair at M24 draw 367 (`m24_traco.txt:406`,
+    VS `9FD47A474252F757`, 1,440 indices); it does not identify which texture,
+    UVs, shader math, or subsequent use of the draw's output causes the stripes.
+    Skipping a whole draw is not a rendering fix. Draws 518/557 and the
+    snow/glacier overlay candidates were not tested.
+  - **Control:** `30c1f958` (`M2102K1AC` / `mars`), Rutabaga Adreno 660; installed
+    APK SHA-256 `2ba4cca0…7803` and packaged `librexgpu-xenos.so` `508c87ff…72a9`.
+    No rebuild or reinstall. Two cold boots each for the clean-EDRAM baseline
+    (`m10_cpu_vs`: PIDs 8289/8290) and the same settings with only
+    `gpu_probe_skip_ps = "AC349462453BA428"` added (PIDs 8291/8292). The app was
+    stopped before each config push. Launch → 26 s → START swipe → 8 s →
+    capture; baseline2 and both skip runs also captured a second frame. PID
+    checks after the launch wait, after START, after captures and before
+    force-stop all agreed within each run; no `FATAL`, `VK_ERROR_DEVICE_LOST` or
+    `MISSING_FUNC` in the PID-filtered logs. The first live PID sample was after
+    the 26 s wait, not immediately after launch.
+  - **Evidence:** `/tmp/opencode/menu-capture-20261119/m26_20261119_skip_ps/`
+    contains the captures, per-run timelines and PID logs. `baseline2.frame2.png`,
+    `skip367.frame2.png` and `skip367b.frame2.png` all visibly read MAIN MENU and
+    show the same terrain/landmarks. In the upper crop (x 30–85%, y 0–30%),
+    90.7% of pixels differ by more than 24 in at least one RGB channel between
+    baseline and first skip, versus 0.0% between the two skip runs. Both skip
+    processes logged eight matches with the expected VS/PS and count; both
+    baselines logged zero. The eight lines were consumed before START, so
+    menu-time attribution rests on the repeatable visual change and the
+    process-wide exact PS match, not a menu-frame skip log. The hook suppresses
+    the Vulkan draw command, including its depth/color writes, not just the PS
+    (`vulkan/command_processor.cpp:4995–5005`, `:5020–5037`, `:5068–5077`).
+    Texture requests and render-target updates still run (`:4499–4509`);
+    the bypass does not test whether the sky textures upload correctly.
+  - **Cleanup:** Every run restored `borderlands.toml.control-v2`, verified the
+    config hash, then force-stopped the package. A final read-only device check
+    confirmed `4849b8d8…ea87` on both host and device and no app PID.
+  - **Next, pending approval:** Keep draw 367 enabled. Compare its three
+    base-level guest textures with the uploaded Vulkan texels and inspect the
+    shader's UVs and effective sampler state. Only then use a slot-scoped A/B
+    to separate bad input texels from sampling or shader output. The cyan
+    snow/glacier investigation remains separate.
+
+- **Milestone 27 — Sky texture readback at draw 367 (device):**
+  - **Result:** The stripes are already visible in the bound Vulkan image
+    for `t0 181FC000`, before the sky shader samples it. The CPU guest bytes
+    for the same address decode to a coherent red cloud panorama. The other
+    two bound images match their CPU guest sources byte-for-byte. This narrows
+    the sky investigation to `t0`'s device source and upload path; it does not
+    yet say which operation corrupted or selected the wrong data. The menu
+    still shows the stripes and cyan foreground stipple; no rendering fix was
+    applied.
+
+    | Slot / base | Vulkan level 0 | CPU guest → host-layout comparison |
+    | --- | --- | --- |
+    | `t0 181FC000` | BC1 RGBA UNORM, 1024×256 | 16,380 of 16,384 corresponding BC1 blocks differ after detile + `8in16`; uploaded image has black/white vertical stripes |
+    | `t1 1827C000` | RGBA8 UNORM, 256×256 | All 262,144 bytes match after detile + `8in32`; comparison is before the `ZYXW` view swizzle |
+    | `t2 18254000` | BC1 RGBA UNORM, 256×256 | All 32,768 bytes match after detile + `8in16` |
+
+  - **Capture and verification:** `/tmp/opencode/menu-capture-20261119/m27_20261119_texread/`
+    contains `run3_sync.focused.txt:1–11` (trace draw 367, three image copies
+    in submission 2432) and `run3_sync.direto_sonda/` (raw CPU and Vulkan
+    buffers). Recomputed the comparison with `../m27_compare_sky.py` against
+    logical rows, not decoded colors; `tools/textura_png.py --selftest` and
+    synthetic padded-row/mismatch tests passed. `run3_sync.menu.png` and
+    `run3_sync.probe.png` bracket the +37.4 s capture and visibly show MAIN
+    MENU. Serial `30c1f958`, model `M2102K1AC` / `mars`, PID 14982 unchanged
+    from the first live sample at +0.41 s through cleanup. The trace gate
+    was 36 s, draw 367 enabled, and the clean-EDRAM `m10_cpu_vs` settings kept.
+  - **Probe and build history:** The opt-in SDK probe reads the actual
+    `VkImage` after requesting textures, restores its sampled layout, and
+    consumes the mapped buffer after its submission completes
+    (`vulkan/command_processor.cpp:4502–4506`,
+    `vulkan/texture_cache.cpp:852–924`). The first serial build truncated the
+    shader hash and captured nothing. The second captured the pattern but
+    lacked a buffer transfer-write → host-read dependency, so only the third
+    build's synchronized replay is conclusive. The corrected probe adds the
+    dependency at `vulkan/texture_cache.cpp:891–894`, as required by the
+    [Vulkan synchronization spec](https://docs.vulkan.org/spec/latest/chapters/synchronization.html).
+    Local SDK originals, correction backup, and diffs are in the artifact
+    folder. No texture processing, sampling, or shader math was changed.
+  - **Source and shader limits:** The CPU dump is not the loader input. The
+    unscaled load binds device shared memory
+    (`vulkan/texture_cache.cpp:1993–2013`); a GPU write, stale bytes, or the
+    upload itself could account for the mismatch. `gpu_sonda_texbase` was
+    not enabled. The pulled `5454087C.xsh` contains both target shaders:
+    verified their XXH3 payloads (VS 123 words at record offset 3344, PS 150
+    words at offset 3848). Independently decoded the scheduled fetches using
+    `include/rex/graphics/format/ucode.h:217–237`, `:515–523`, `:772–862`:
+    the VS has six vertex fetches and no texture fetches. The PS has twelve
+    normalized 2D fetches with computed LOD and no instruction-level filter,
+    anisotropy, LOD, gradient, or offset overrides. It samples `t0` three
+    times (instructions 28–30, `r7.xz`, `r7.xy`, `r6.xy`), `t1` four times,
+    and `t2` five times. All three raw fetches request anisotropy enum 2;
+    the mip-chain-only `anisotropic_override` does not apply here. The SDK
+    can still change filtering based on device capabilities
+    (`vulkan/texture_cache.cpp:1052–1114`). Numeric UVs and the created
+    `VkSampler` were not recorded.
+  - **Cleanup:** Independently checked `control-v2` SHA-256 `4849b8d8…ea87`
+    on host and device and no app PID. Installed APK is the diagnostic
+    `e551c7b2…114c` (packaged lib `2d21a654…35a3`); Build 14 is backed up as
+    `build14_borderlands.apk` in the artifact folder.
+  - **Next, pending approval:** Follow `181FC000` at the actual load:
+    compare the CPU reference against the exact device-buffer slice bound as
+    input, the compute output, and the uploaded image. Use the existing
+    `gpu_sonda_texbase` decision log to identify uploads or invalidations;
+    avoid changing sampler or shader behavior until the bad boundary is known.
+
+- **Milestone 28 — First wrong bytes are in the BC1 load scratch (device):**
+  - **Result:** For the 1024×256 `t0 181FC000` sky texture, the captured device
+    source bytes match the CPU guest texture. The expected detiled/`8in16`
+    BC1 blocks already differ in the compute scratch, and the Vulkan image
+    exactly matches that scratch. The buffer-to-image copy reproduces the
+    bad data; the first observed divergence is between the source capture
+    and the loader's output buffer, not in image sampling or the final
+    composite. This is a localization, not a sky or snow fix.
+
+    | Run 3 stage comparison (16,384 BC1 blocks) | Upload 1 | Upload 2 |
+    | --- | ---: | ---: |
+    | CPU tiled vs. device tiled | 0 different | 0 different |
+    | Device detile + `8in16` vs. scratch | 16,384 different | 16,380 different |
+    | Scratch vs. `VkImage` level 0 | 0 different | 0 different |
+
+  - **Matched to the menu draw:** `run3.timeline.txt:27–42` reports two
+    base uploads in submissions 8 and 477 (+14.7 s and +18.1 s, before
+    START), with identical source bytes and one native BC1 loader variant
+    (16×2 dispatch, 2,048 B scratch row pitch, 64 block rows, no padding).
+    `run3.timeline.txt:68` links draw 367 to sequence 2 on the same texture
+    object. Independently compared the raw files: upload 2's image equals
+    both the run 3 draw-time readback and M27's synchronized menu readback,
+    SHA-256 `38cc00b7…7aee`. Both M28 screenshots around the draw visibly show
+    MAIN MENU and the striped sky. Texture watch found no CPU invalidation
+    in the watched range; it does not log all GPU writes or identify why the
+    second load was requested.
+  - **Repeatability versus interpretation:** All three instrumented runs had
+    343 nonzero scratch blocks in upload 1 and **none matched** the expected
+    source block at the same position. Run 1's upload 2 differs from runs 2/3
+    at exactly those 343 positions; runs 2/3 agree throughout. Scratch reuse,
+    incomplete dispatch writes, or stale descriptor/source visibility are
+    leads, not proven causes. The source copy was recorded after the dispatch,
+    with no intervening write to that slice and the shared-buffer read barrier
+    covering compute and transfer; this shows the captured buffer contains
+    the expected bytes, not what the compute lanes actually read. No
+    pre-dispatch scratch snapshot was taken. The load already records a
+    scratch-to-transfer barrier (`vulkan/texture_cache.cpp:2501–2525`).
+  - **Artifacts and validation:** `/tmp/opencode/menu-capture-20261119/m28_20261119_texload/`
+    contains `M28_REPORT.md`, the SDK diff and backup provenance, both uploads
+    under `run3.direto_sonda/`, the draw readback under `run3.m27/`, and run
+    timelines. Recomputed all six stage pairs from the raw bytes; the table
+    uses `../m28_compare_stages.py` with the recorded row pitch. The probe
+    reads the descriptor-bound slice, scratch and image before releasing
+    scratch, with explicit transfer-write → host-read dependencies
+    (`vulkan/texture_cache.cpp:2573–2730`). It remains opt-in; the final
+    image-usage gate supports M28 alone, but the device runs set both the
+    M27 and M28 probe cvars. The pre-probe `base0` run is not byte evidence.
+  - **Build and cleanup:** Five serial build invocations (two compile
+    failures, three diagnostic APKs); no render behavior was intentionally
+    changed. Run 3 used serial `30c1f958` (`M2102K1AC` / `mars`, Rutabaga
+    Adreno 660), PID 18596 stable from the +0.41 s sample through capture and
+    pull; no `FATAL`, `VK_ERROR_DEVICE_LOST` or `MISSING_FUNC`. Independently
+    checked `control-v2` hash `4849b8d8…ea87`, no app PID, and installed APK
+    `27b79c95…6f9d` with verified packaged lib `bcc06e45…dc09`.
+  - **Next, pending approval:** Separate incomplete writes from stale reads
+    with a pre-dispatch scratch/source capture or a scoped scratch-sentinel
+    A/B. Audit the swapped initial stage/access assignments in
+    `vulkan/command_processor.cpp:3920–3921` against the scratch acquisition
+    and release path before attributing the sky fault to them. Do not change
+    the sky material to conceal the artifact.
+
+- **Milestone 29 — BC1 scratch sentinel A/B (device):**
+  - **Result:** Neither fill arm showed any loader writes to the expected
+    `t0 181FC000` scratch range. Both uploads retained all 32,768 words
+    (16,384 BC1 blocks) of their respective sentinel: `A558B16B` in arm A,
+    `5A82CB9C` in arm B. The two arms differ in every word, with zero
+    differences not accounted for by their respective marks. The Vulkan
+    image and draw-367 readback both match upload 2, byte-for-byte. The
+    no-fill arm reproduces the striped baseline. The fills are a diagnostic,
+    not a sky fix; cyan foreground stipple is still visible in all arms.
+
+    | Arm (both uploads) | Differing bytes, expected detile vs. scratch (1 / 2) | Differing bytes, scratch vs. image (1 / 2) |
+    | --- | ---: | ---: |
+    | No fill | 113,518 / 121,277 | 0 / 0 |
+    | `A558B16B` | 131,012 / 131,012 | 0 / 0 |
+    | `5A82CB9C` | 130,933 / 130,933 | 0 / 0 |
+
+  - **What this proves:** In the fill-enabled path the transfer observes
+    none of the loader's expected stores in the captured 128 KiB. It is not
+    a fully overwritten but wrongly decoded BC1 result. The test does not
+    prove that the no-fill dispatch wrote nothing, or distinguish a skipped
+    dispatch, misdirected stores, or a driver/visibility failure. The device
+    source equals the CPU reference in all six uploads, but the source
+    snapshot is still after dispatch, not a record of what compute read.
+  - **Scratch and dispatch audit:** The swapped first-allocation assignments
+    are real (`vulkan/command_processor.cpp:3923–3924`), but that path emits
+    no barrier and passes correctly ordered masks into the acquisition.
+    The compute→transfer barrier uses those local masks, which the destructor
+    publishes before reuse (`vulkan/command_processor.h:75–80`, `:110–135`;
+    `vulkan/texture_cache.cpp:2529–2553`). The swap was left unchanged and
+    is not implicated by this trace. The native BC1 shader has local size
+    4×32×1 and two 16-byte stores per in-range lane
+    (`vulkan_spirv/texture_load_64bpb_cs.h:12`, `:267–336`); the recorded
+    16×2×1 dispatch should cover all 131,072 bytes. The M28 upload-1 nonzero
+    blocks occupy two block rows (256 + 87), spanning all X workgroups at
+    row 0, not a whole-workgroup cutoff.
+  - **Verification and cleanup:** `/tmp/opencode/m29-20261119-1795135487/`
+    contains the one diagnostic build (`bd7fa4c7…4a8b`, lib
+    `911af920…2b84`), SDK originals and `m29-sdk.diff`, raw captures,
+    `compare.txt`, and `timeline.log`. The opt-in fill adds scratch transfer
+    destination usage and records transfer-write→compute-write and
+    transfer-read dependencies before compute binds
+    (`vulkan/texture_cache.cpp:2144–2154`, `:2299–2315`); the existing
+    compute→transfer and transfer→host dependencies remain. Independently
+    verified both sentinels at every word, source and image equivalence,
+    exact config parity aside from the marker, and MAIN MENU captures. PIDs
+    18597, 18598, and 21015 stayed stable from first live sample through
+    capture and pull; no `FATAL`, `VK_ERROR_DEVICE_LOST`, or `MISSING_FUNC`
+    in any arm. Device `30c1f958` (`M2102K1AC` / `mars`) was restored to M28
+    APK `27b79c95…6f9d` and `control-v2` `4849b8d8…ea87`; independently
+    checked both hashes and no app PID. The opt-in diagnostic remains in
+    the local SDK source, not in the installed M28 APK.
+  - **Next, pending approval:** Trace the actual deferred compute replay
+    for this upload (pipeline, descriptor buffers/ranges, push constants,
+    and dispatch tuple). If those commands are correct at replay, test
+    the same fill with an isolated dispatch and subsequent synchronized
+    readback before changing any material or format.
+
+- **Milestone 30 — Actual Vulkan replay of the sky BC1 upload (device):**
+  - **Result:** The deferred stream did emit both `vkCmdDispatch(16, 2, 1)`
+    calls for `181FC000`, outside a render pass, with the intended native BC1
+    pipeline, descriptor sets, push bytes and copy arguments. Both scratch
+    captures still contain `A558B16B` in all 32,768 words, and draw 367 reads
+    those same bytes. There is no omission or argument corruption visible
+    at replay for these dispatches. This does not prove what Turnip executed
+    or distinguish missing, misdirected or non-visible shader writes.
+  - **Verified replay:** `/tmp/opencode/m30-20261119/replay.focused.txt` maps
+    to `a/logcat.txt:2560–2591` (submission 8) and `:2915–2943` (477).
+    Both recordings used the same Vulkan command-buffer handle, with the
+    intended compute pipeline previously bound in each recording. Compared
+    the actual set handles to their descriptor updates: set 0 binding 0
+    scratch offset 0, set 1 binding 0 shared memory offset `0x181FC000`,
+    each with range 131,072 B and no dynamic offsets. `vkCmdPushConstants`
+    issued 40 bytes at offset 0 for compute: LE words
+    `[0x95, 0, 256, 64, 256, 64, 1, 0, 2048, 256]`, matching
+    `include/rex/graphics/pipeline/texture/cache.h:371–393`. Verified the
+    input and scratch barriers, fill, binds, push, dispatch, scratch
+    compute-write→transfer-read barrier, and the mip-0 `1024×256×1` image
+    copy in order. Independently validated the embedded native BC1 SPIR-V
+    with `spirv-val --target-env vulkan1.0`; its workgroup is 4×32×1 and it
+    contains the two expected stores. This is static validation, not an
+    execution test on Turnip.
+  - **Verified raw result:** In each upload, device source equals the CPU
+    guest reference; the detiled/byte-swapped reference differs from scratch
+    in 131,012 of 131,072 bytes. Scratch, uploaded image and the menu's
+    sequence-2 image match where paired (`a/logcat.txt:4468–4470` links the
+    menu to upload 2). The source readback is still post-dispatch, and M30
+    tested the sentinel arm only. No extra GPU commands or queue submissions
+    were added by the replay probe itself. An isolated repeat was deferred:
+    an inline duplicate would share the same state, while reusing live
+    descriptors and scratch outside their submission risks invalid lifetimes.
+  - **Validation and cleanup:** One diagnostic build (`f653c89e…4b04`,
+    packaged lib `160f878f…a49d`), one run on `30c1f958` (`M2102K1AC` / `mars`,
+    Rutabaga Adreno 660). Both screenshots visibly show MAIN MENU under the
+    diagnostic fill; no sky fix was applied. PID 21020 stayed stable from
+    the first live sample at +0.40 s through capture and pull. No `FATAL`,
+    `VK_ERROR_DEVICE_LOST` or `MISSING_FUNC` in the PID log. The opt-in replay
+    instrumentation and backups are documented in the artifact directory.
+    Independently rechecked restored M28 APK `27b79c95…6f9d`, `control-v2`
+    `4849b8d8…ea87`, and no app PID (`timeline.log:42–52`).
+  - **Next, pending approval:** Use an isolated compute test on the same
+    Turnip device with separately owned source/scratch/descriptors, the
+    captured `t0` bytes and the exact shader/push payload above. Compare to
+    the known linear BC1 output, with a minimal known-writing compute
+    control if needed. Do not split the live loader submission to approximate
+    isolation or change the sky material to hide the problem.
+
+- **Milestone 31 — Exact BC1 shader passes in isolated Turnip compute:**
+  - **Result:** The isolated `texture_load_64bpb_cs` dispatch produced all
+    131,072 expected bytes (`89ca2416…3577`, zero mismatches, zero retained
+    `A558B16B` words). The separate linear-copy compute control and both
+    source readbacks matched the tiled input (`fadca0b2…9455`) byte-for-byte.
+    Both fences signaled. The shader, captured input and push constants
+    can work together on the matching Turnip revision; this is not a fix
+    for the live M30 failure or proof that the app's driver path is sound.
+  - **Isolation and identity:** `/tmp/opencode/m31/` contains the temporary
+    arm64 executable, source, build/run scripts and bytecode proof. The
+    game was stopped during compute (`timeline.log:10–33`). The probe
+    opens the extracted device ZIP's Vulkan HAL directly and gates on the
+    selected physical device, not successful loader open alone
+    (`probe.cpp:23–35`). It reported Rutabaga Adreno 660, `MesaTurnip`,
+    Mesa `26.3.0-devel (git-b00479181d)`, no fragment shader interlock.
+    The device ZIP and driver-member hashes match the local ZIP/member.
+    The app's private cached driver binary was not independently hashed;
+    standalone bypasses the app's adrenotools loader and device setup.
+  - **Verified bytecode and bytes:** The exact 5,816-byte SPIR-V in the
+    test matches the SDK header and appears once in each saved M28 and M30
+    packaged library (`bytecode-proof.txt`). Both modules passed
+    `spirv-val`; no runtime validation layer. Independently detiled the
+    captured M30 source and applied `8in16`, then compared every byte to
+    `exact.bin`. The test uses the M30 40-byte push payload and 16×2×1
+    dispatch, and the control shares its buffer layout, dimensions and
+    readback path (`probe.cpp:55–58`, `compare.txt:1–11`). Private buffers,
+    descriptors and command/fence ownership avoid live renderer state.
+    The memory selected was host coherent; conditional noncoherent flush
+    and invalidate handling was not exercised. Both storage-buffer
+    descriptors are at offset zero, unlike the live source slice.
+  - **Menu check and cleanup:** No SDK or APK changes. The first 26 s / START
+    / 8 s baseline reached the title card only. The menu-only retry used
+    the title-signature watcher after the timed swipe; PID 24907 stayed
+    stable and `title-watch/final_candidate.png` visibly shows MAIN MENU.
+    This was a menu-reach check under restored `control-v2`, **not** a
+    clean-EDRAM visual comparison or evidence of a new regression. No
+    `FATAL`, `VK_ERROR_DEVICE_LOST`, or `MISSING_FUNC` in the retry log.
+    Independently checked device `30c1f958` (`M2102K1AC` / `mars`), unchanged
+    M28 APK `27b79c95…6f9d`, `control-v2` `4849b8d8…ea87`, and no app PID.
+  - **Next, pending approval:** Reintroduce one live condition at a time
+    with the exact shader and byte oracle. Start with an isolated source
+    descriptor at the real nonzero offset `0x181FC000`, keeping a zero-offset
+    control, before moving to an app-context comparison. Do not treat the
+    isolated pass as exonerating descriptor placement, allocation, producer
+    ordering, or the surrounding command stream.
+
+- **Milestone 32 — The live source descriptor offset passes in isolation:**
+  - **Result:** Both source descriptor offsets (`0` and `0x181FC000`, range
+    `0x20000`) yielded all 131,072 expected bytes (`89ca2416…3577`) with
+    zero retained `A558B16B` words. The copy controls and all four source
+    readbacks match the captured tiled input (`fadca0b2…9455`). The offset
+    alone did not reproduce the live failure in this private buffer. The
+    sky and cyan stipple are unchanged in the separate in-game smoke test.
+  - **Controls and verification:** `/tmp/opencode/m32/` holds the standalone
+    probe, build/run scripts, logs and raw buffers. The same private source
+    buffer holds identical data at both offsets; the scratch binding and
+    push `guest_offset` stay at zero (`probe.cpp:55–70`). Each pass uses
+    the same queue family/index (0/0), 16×2×1 dispatch and exact 40-byte
+    payload, and waits for its fence before updating descriptors or reusing
+    buffers. Independently verified both exact outputs against the CPU
+    detile + `8in16` oracle, both controls, four source readbacks, device
+    offsets and the M31 SPIR-V bytes (`timeline.log:20–37`, `compare.txt`).
+    The probe selected Rutabaga Adreno 660, Mesa Turnip 26.3.0-devel
+    `git-b00479181d`, without interlock. The game stayed stopped throughout
+    compute; no SDK/APK build or renderer changes were required.
+  - **Live-layout limits:** The non-sparse, exclusive source allocation was
+    `0x1821C000` bytes (the minimum for both slices), bound at memory offset
+    0, device-local/host-visible/coherent flags `0x7`, with transfer and
+    storage usage (`timeline.log:25`). The live buffer is 512 MiB, has
+    additional `INDEX_BUFFER` usage, and uses dedicated allocation
+    (`vulkan/shared_memory.cpp:57–68`, `:108–160`; M30 `a/logcat.txt:290`).
+    M32 did not match those allocation details, adrenotools/app device
+    configuration, live producers, or preceding commands. Neither the
+    live nor standalone descriptor exceeds the logged 128 MiB range limit:
+    the descriptor covers only 128 KiB, not the entire backing buffer.
+  - **Menu check and cleanup:** A separate `m10_cpu_vs` launch used the
+    26 s / START / 8 s sequence. `menu.png` visibly shows MAIN MENU without
+    fallback input; PID 24908 was stable from its first live sample through
+    capture and log read (`timeline.log:66–85`). Independently checked serial
+    `30c1f958` (`M2102K1AC` / `mars`), unchanged M28 APK `27b79c95…6f9d`,
+    `control-v2` `4849b8d8…ea87`, and no app PID after force-stop.
+  - **Next, pending approval:** Compare the exact shader in the app's Vulkan
+    context using owned diagnostic resources and a controlled command buffer
+    before recreating live producer or scratch reuse history. Keep the
+    byte oracle and a known-writing control; match the live buffer's
+    allocation where safe and record any remaining differences.
+
+- **Milestone 33 — Exact BC1 shader passes on the app's logical device:**
+  - **Result:** The exact shader produced all 131,072 expected bytes
+    (`89ca2416…3577`) on the app's actual Turnip device, at the live source
+    descriptor offset and with a matching 512 MiB private allocation. The
+    copy control and both source readbacks matched the tiled CPU reference
+    (`fadca0b2…9455`); zero output words retained `A558B16B`. This rules out
+    the tested shader, device configuration, and source buffer placement
+    being sufficient to reproduce M30's failure. The live menu still has
+    the striped sky and cyan stipple; no fix was applied.
+  - **Context and allocation:** `/tmp/opencode/m33/immediate.log:230–251`
+    shows MesaTurnip 26.3.0-devel `git-b00479181d`, Rutabaga Adreno 660,
+    no interlock extension or enabled interlock. The diagnostic uses the
+    real adrenotools-selected logical device and graphics/compute queue
+    0/0, synchronously after provider device/UI-sampler setup but before
+    provider return and presenter or guest command submission
+    (`vulkan_provider.cpp.m33:161–163`; `graphics/graphics_system.cpp:87–117`).
+    It owns its source, scratch, descriptors, commands and fences, takes
+    the SDK queue lock only for submit, and waits for the private fence
+    without queue/device idle (`probe.inc:71–79`). Private source is
+    512 MiB, dedicated, non-sparse, exclusive, usage `0x63`, memory type 0
+    flags `0x7`, bind offset 0; descriptor offset `0x181FC000`, range
+    `0x20000`, scratch offset 0. No allocation fallback. Coherent memory
+    was selected; conditional noncoherent handling was not exercised.
+  - **Verification and limits:** Recomputed the live-exact result from
+    M30's captured source and checked it against every output byte in
+    `/tmp/opencode/m33/live-exact.bin`. Independently verified both source
+    readbacks, the copy control and the exact 5,816-byte SPIR-V against
+    M31. Dispatch is 16×2×1 with the M30 push payload. Unlike the failing
+    live path this probe runs at startup with a private destination, no
+    live guest producer, no scratch or transient descriptor reuse, and no
+    preceding renderer commands. This was the real-offset case, not a new
+    offset A/B. Artifacts include the temporary source, build and proof
+    files, `compare.txt`, `immediate.log`, and `timeline.log`.
+  - **Menu and cleanup:** One diagnostic APK (`136514d8…59f7`) and one
+    `m10_cpu_vs` device run on `30c1f958` (`M2102K1AC` / `mars`). `menu.png`
+    visibly shows MAIN MENU after the timed swipe without fallback; PID
+    24910 stayed stable through screenshot and pull, no `FATAL`,
+    `VK_ERROR_DEVICE_LOST` or `MISSING_FUNC`. Independently confirmed
+    restored M28 APK `27b79c95…6f9d`, `control-v2` `4849b8d8…ea87`, no app
+    PID, and that the SDK provider source matches its pre-edit backup
+    byte-for-byte. The temporary device input and outputs were removed.
+  - **Next, pending approval:** At the real `181FC000` upload, compare the
+    reused scratch destination with a private destination while retaining
+    the live source, dispatch, descriptors' contents apart from the
+    destination handle, and command order. Use the same sentinel/readback
+    controls and retain private buffers through submission completion. This
+    isolates destination reuse before changing producer or shader behavior.
+
+- **Milestone 34 — Fresh private scratch does not recover the live BC1 upload:**
+  - **Result:** Both uploads in both arms retained all 32,768 `A558B16B`
+    words. Scratch, uploaded image and the draw-367 fetch-0 image match
+    byte-for-byte (`c1de62e6…29b91`); each captured scratch differs from
+    the independent oracle in 131,012 bytes. Both CPU and device-source
+    captures match `fadca0b2…9455`. Existing destination-object reuse is
+    **not required** for the observed failure under the matched prefill.
+    This doesn't test the no-fill path or identify the remaining cause.
+  - **Matched arms:** `/tmp/opencode/m34/` holds the results, build, source
+    diff, config and timelines. Both runs used diagnostic APK
+    `901461af…8da7`, clean-EDRAM `m10_cpu_vs`, the same seed and replay/readback
+    probes; only `gpu_probe_texload_private_scratch` differed. The normal
+    arm reused one 16 MiB `VkBuffer`; the private arm used a separate 16 MiB
+    buffer/allocation for each upload and left global scratch unchanged
+    (`private/focused.log:7`, `:39`; `m34-sdk.diff:55–87`). A private buffer
+    has no prior-use transition and is retired against its submission;
+    later shared-scratch users do not receive it. This isolates buffer
+    identity/history, not physical page reuse. Replay verified the expected
+    destination in the fill, descriptor and copy, the unchanged source
+    range and 16×2×1 dispatch, and upload 2 feeding draw 367
+    (`replay-check.txt:1–8`). Rechecked configs, raw input/output bytes,
+    replay destination handles and the draw image independently.
+  - **Menu and cleanup:** On `30c1f958` (`M2102K1AC` / `mars`, Turnip
+    `git-b00479181d`), both completed arms visibly reached MAIN MENU with
+    unchanged cyan foreground stipple and a diagnostic sky. PIDs 24911
+    (reuse) and 28161 (private) stayed stable through capture and pull;
+    no `FATAL`, `VK_ERROR_DEVICE_LOST` or `MISSING_FUNC`. The first private
+    launch was discarded after a PID-sampling race; ActivityManager tied
+    PID 28160 to the diagnostic launch before cleanup, and the retry used
+    the same APK without a rebuild (`timeline.log:55–70`, `:89–125`).
+    Independently verified restored M28 APK `27b79c95…6f9d`, `control-v2`
+    `4849b8d8…ea87`, empty PID, and all three SDK files back to their
+    recorded hashes (`sdk-restored.sha256`). No rendering fix was applied.
+  - **Next, pending approval:** A/B an explicit rebind of the **same**
+    native BC1 compute pipeline immediately before the watched descriptor
+    binds, push and dispatch (after the barriers). M30/M34 show the intended
+    handle at replay, but the actual bind was hundreds of stream elements
+    earlier (`private/focused.log:29`, `:61`); M33 binds immediately before
+    dispatch. Keep the live source, normal scratch, sentinel and byte oracle
+    unchanged. A rebind is Vulkan-state redundant; a changed result would
+    implicate how the driver carries pipeline state, not prove that the
+    previous Vulkan command stream omitted the bind.
+
+- **Milestone 35 — Immediate compute-pipeline rebind clears the sky stripes:**
+  - **Result:** Reissuing the **same** native BC1 pipeline bind after the
+    barriers, immediately before the descriptor binds/push/dispatch,
+    recovers the live `181FC000` texture. Both uploads and draw 367's `t0`
+    image match all 131,072 expected bytes (`89ca2416…3577`). The no-fill
+    confirmation visibly replaces the stripes with clouds. **Cyan foreground
+    stipple remains**; the experiment did not settle the glacier-wall dots.
+
+    | Arm | Both scratch uploads, both images and draw 367's `t0` image |
+    | --- | --- |
+    | Cached bind + `A558B16B` fill | All 32,768 sentinel words retained; 131,012 bytes differ from the CPU oracle |
+    | Immediate rebind + same fill | All bytes match the CPU oracle; zero sentinel words retained |
+    | Immediate rebind, no fill | All bytes match the CPU oracle; MAIN MENU shows clouds |
+
+  - **Matched A/B and replay:** `/tmp/opencode/m35/` contains one diagnostic
+    APK (`e7984bd1…51f4`), the temporary SDK diff, and the `cached/`,
+    `forced/`, and `no-poison/` logs, raw readbacks and menu captures. The
+    first two arms used identical clean-EDRAM settings, reusable scratch,
+    prefill and probes apart from `gpu_probe_texload_rebind`. The opt-in
+    flag bypassed only the helper's equal-handle early return at the two
+    watched uploads (`m35-sdk.diff:14–40`); it changed no shader, sampler,
+    descriptor, or barrier. Actual replay `bind_at` values move from
+    311/1281 (outside the watched ranges) to 1060/2598 (after the last
+    pre-dispatch barrier, before descriptor binds). The normalized logged
+    operations apart from the bind match, including push bytes and the
+    16×2×1 dispatch (`replay-check.txt:1–10`). Both runs link menu draw 367
+    to upload 2; all CPU and device-source dumps match `fadca0b2…9455`.
+  - **Independent verification and interpretation:** Rechecked all source,
+    scratch, and image bytes, the replay bind position and exact push
+    payload, draw linkage, and config parity. `no-poison/menu.png` and
+    `no-poison/trace.png` visibly show MAIN MENU with the cloudy sky and
+    cyan stipple. The third run kept the rebind and disabled only the fill;
+    it is a confirmation, not a second matched no-fill A/B. The rebind is
+    sufficient on the tested Turnip build and upload. M30 already showed
+    the intended pipeline was previously bound; this result does not
+    prove an invalid Vulkan stream or a specific driver mechanism, and
+    does not generalize to other formats or drivers without testing.
+  - **Device and rollback:** One diagnostic build, three runs on `30c1f958`
+    (`M2102K1AC` / `mars`, Rutabaga Adreno 660, Mesa Turnip `git-b00479181d`).
+    PIDs 28163, 32337 and 32338 stayed stable through capture and pull;
+    no `FATAL`, `VK_ERROR_DEVICE_LOST` or `MISSING_FUNC`. Independently
+    confirmed restored M28 APK `27b79c95…6f9d`, `control-v2`
+    `4849b8d8…ea87`, no app PID and all three pre-edit SDK hashes
+    (`rollback.txt`, `sdk-restored.sha256`). The workaround is **not**
+    left installed or present in the restored SDK source.
+  - **Next, pending approval:** Persist a small driver-gated workaround at
+    the validated native BC1 texture-upload bind point, without the watched
+    guest address, replay window, or sentinel. Verify the normal no-probe
+    menu and byte oracle before broadening to other load formats; pursue
+    the remaining cyan snow/glacier artifacts separately unless a scoped
+    test ties them to the same cause.
+
+- **Milestone 36 — Durable Mesa Turnip native BC1 rebind verified:**
+  - **Result:** The driver-gated workaround restored the cloudy sky in both
+    a byte-oracle run and a no-probe MAIN MENU run. Cyan foreground stipple
+    remains, and the glacier-wall dots were not checked at the matching wall
+    angle. No claim that the backdrop is entirely fixed.
+  - **Scope:** Unscaled native `VK_FORMAT_BC1_RGBA_UNORM_BLOCK` uploads using
+    `kLoadShaderIndex64bpb` get an explicit bind only when the selected
+    Vulkan device reports `VK_DRIVER_ID_MESA_TURNIP`
+    (`vulkan/texture_cache.cpp:2337–2347`). The bind follows existing barriers
+    and precedes the descriptor binds, push and dispatch. The normal helper
+    still updates the cached pipeline; other drivers, formats, scaled
+    resolves, decode fallback and D3D12 keep their existing behavior. No
+    guest address, shader hash, warm-up counter, replay flag or fill is
+    needed. This is at most one extra bind per qualifying upload that would
+    otherwise skip it; broader Turnip versions and performance are untested.
+  - **Reproducibility:** The local Android SDK retains the change. The
+    [SDK patch](../android/patches/turnip-native-bc1-rebind.patch) preserves
+    it outside the ignored SDK tree. Independently checked forward and
+    reverse dry runs with no fuzz and that application to the three
+    pre-edit backups reproduces the built SDK files byte-for-byte. It does
+    not reproduce the other local Android fixes or apply on SDK fetch.
+  - **Byte and visual verification:** `/tmp/opencode/m36/` contains the
+    pre-edit SDK files, `m36-sdk.diff`, build and device timeline, `package.txt`,
+    and the `oracle/` and `clean/` captures. No sentinel was used. Recomputed
+    both uploads' scratch/image bytes and draw 367's fetch-0 bytes against
+    `89ca2416…3577`: all 131,072 bytes match for each captured output; source
+    matches `fadca0b2…9455`. Replay confirms both immediate binds and upload
+    2 reaching the draw (`oracle/focused.log:17–25`, `:45–53`, `:62`).
+    `clean/config.toml` is byte-identical to `m10_cpu_vs` with probes off;
+    `clean/menu.png` visibly shows MAIN MENU, clouds, and remaining cyan
+    stipple. No `FATAL`, `VK_ERROR_DEVICE_LOST` or `MISSING_FUNC` in either log.
+  - **Device:** `30c1f958` (`M2102K1AC` / `mars`, Rutabaga Adreno 660, Mesa
+    Turnip `git-b00479181d`). PIDs 32339 and 32340 stayed stable through
+    capture. Independently verified the installed durable APK
+    `39618171…dc06`, its packaged GPU library `9d458403…51a2` (BuildID
+    `f9017913f957a3c4dcbaeadfd99d99c643c9512a`), restored `control-v2`
+    `4849b8d8…ea87`, and no app PID. The durable APK remains installed;
+    M28 is preserved at `m30-20261119/installed-m28.apk` under `/tmp/opencode/`.
+  - **Like-for-like recheck:** The running MAIN MENU showed heavy blue/green
+    noise under on-device `control-v2` (`/tmp/opencode/bl2-current.mr9qKq/device.png`),
+    but the installed APK still matched M36. Restarted that same APK with
+    byte-identical `m10_cpu_vs` (`c73cefba…176b`): both screenshots in
+    `/tmp/opencode/bl2-m36-recheck.hSb6qs/` show the cloudy sky and the same
+    remaining cyan stipple as M36, with no full-scene noise. PID 4498 was
+    stable, Turnip revision matched, and the app was stopped with `control-v2`
+    restored after capture. No APK regression reproduced under the verified
+    M36 settings. Restoring the control file does not preserve the two
+    clean-EDRAM test settings for a later manual launch.
+  - **Next, pending approval:** Keep the verified sky workaround enabled
+    and isolate one foreground artifact, starting with the additive R8
+    overlay candidates from M25. Verify surface coverage before equating
+    cyan stipple and glacier dots or changing another upload path.
+
+### Android menu test baseline (device `30c1f958`)
+
+Leave the probe-free `m10_cpu_vs` config installed for manual launches on
+this device. It sets `gpu_depth_no_color_steal = false` and
+`execute_unclipped_draw_vs_on_cpu = true`. Replaced `control-v2` with the
+verified `m10_cpu_vs` file (`c73cefba…176b`); the installed M36 APK still
+matched `39618171…dc06` and no app PID was present before or after the change.
+No new menu launch was performed for this config-only change.
+
+After a diagnostic run, restore `m10_cpu_vs`, force-stop the app, and verify
+the config hash and that no app PID remains. Keep `control-v2` for explicit
+comparisons only. Ask the user before changing the test settings, procedure,
+or cleanup baseline; report verified results and pause before the next
+milestone.
+
+- **Milestone 37 (2026-11-20) — Single R8 overlay skip, inconclusive:**
+  - **Setup:** Fresh starts on `30c1f958` with M36 APK `39618171…dc06` and
+    Turnip `git-b00479181d`. The only config difference was root-level
+    `gpu_probe_skip_ps = "34F94EBD99EB04A1"` in B. The packaged GPU library
+    `9d458403…51a2` contains the existing hook; no rebuild or SDK edit.
+    M24 draws 546–552 and 556 (`m24_traco.txt:593–599`, `:603`) match that
+    PS and VS `CF668710C617BB50`. They are eight additive strips binding
+    R8 `t1 17F4D000` (140×172, pitch 160) and shared R8 `t6 17DBF000`.
+  - **Visual result:** Both captures show MAIN MENU with matching static
+    camera landmarks, cloudy sky, intact terrain/UI and prominent cyan
+    foreground stipple. Claptrap's pose differs. In two fixed foreground
+    crops away from Claptrap, counts of cyan-like pixels were 62,616 vs
+    63,544 and 7,430 vs 7,448 (A vs B; RGB `G > 55`, `G − R > 25`,
+    `B − R > 25`). This checks for broad loss of the visible pattern, not
+    exact pixel agreement or attribution of subtle changes. No visibly
+    cleared foreground patch; the glacier-wall grid was not assessed.
+  - **Phase limit:** All eight `[PROBE][skipdraw]` records in B match the
+    intended VS/PS and precede START (07:20:24 vs 07:20:36, device time).
+    The hook then stops logging matches for that process, so the capture
+    does not establish whether the shader ran during the measured MAIN MENU
+    frame. The skip was active, but this result neither identifies nor rules
+    out this draw family as a stipple contributor. No upload change justified.
+  - **Evidence and cleanup:** `menu.png`, `focused.log` and `timeline.log`
+    are in `/tmp/opencode/bl2-m37-baseline.ypvflg/` (A, PID 9749) and
+    `/tmp/opencode/bl2-m37-skip.i1Oxhs/` (B, PID 9750). PIDs stayed stable
+    through capture; no `FATAL`, `VK_ERROR_DEVICE_LOST` or `MISSING_FUNC` in
+    either focused log. After each arm restored `m10_cpu_vs` and force-stopped;
+    independently rechecked config `c73cefba…176b`, the unchanged APK, and
+    no app PID. No skip remains enabled.
+  - **Next, pending approval:** Confirm candidate draw activity in the
+    captured menu phase before interpreting another skip or comparing R8
+    upload bytes. Keep the glacier-wall grid a separate test.
+
+## 2026-11-17: all-sync A/B (dedupe off)
+
+- Evidence: `gpu_dedupe_resolve=true` skips back-to-back identical resolve
+  copies; if the vista depends on a re-issued copy, dedupe could starve it.
+- Change: `borderlands.toml.nodedupe` = bis1 (seed+refresh on, menu_init off,
+  partial-skip off, probes on) + `gpu_dedupe_resolve=false`. No rebuild.
+  APK `ed14c6a7...`, lib `53cec69a...`.
+- Checks: fast boot (PID 5786), 3x START. All screenshots fully black —
+  root-caused as TEST ERROR: device screen was off (`user` report), not game
+  output. Logcat silent (buffer rotated by probe spam), no `direto_sonda`.
+- Verdict: INCONCLUSIVE. Retry with screen on.
+- Not checked: `direct_host_resolve=false`, `readback_resolve="none"` variants.
+
+## 2026-11-17: cull-off test (in flight, then blocked by thermals)
+
+- Evidence: all-3D-black + UI-crisp fits inverted face-culling (silent,
+  no errors); depth already exonerated.
+- Change: new `gpu_teste_sem_cull` cvar (forces `VK_CULL_MODE_NONE`);
+  `borderlands.toml.nocull` = lean + cull off. APK `31e2a2c8...`.
+- Checks: install ok, but boot crashed (device lost in GPU thread ~40s in).
+  Battery temp 40.0C and climbing all day (29 -> 34 -> 40C) on charger;
+  crash latency shrank 150s -> 40s across the day. Verdict: THERMAL, not
+  config. Device parked to cool. Retry cull test cold before any other run.
+- Device config note: `svc power stayon true` left set (screen must stay on
+  for screenshots; reverts with `false`).
+
+## 2026-11-17: composite bypass (skip PS A882) — composite exonerated
+
+- Evidence: bands could be painted by the DOF composite itself.
+- Change: new `gpu_probe_skip_ps` cvar (skips draw command by PS hash,
+  post-draw handling intact); `borderlands.toml.nocomp` = lean + skip
+  `A8823050F2DB3C74`. APK `70404d61`, lib `70404d61...`.
+- Checks: 8 skipdraw hits in log; menu UI crisp, background identical
+  black/teal bands (`nocomp2-20261117-191758.png`). No vista.
+- Read: composite consumes black; skipping it changes nothing.
+- Not checked: nothing further here; composite dropped as suspect.
+
+## 2026-11-17: scene bypass (skip VS 4EAE) — scene paints nothing
+
+- Evidence: if the scene batch paints the bands, skipping it changes them.
+- Change: `borderlands.toml.noscene` = lean + `gpu_probe_skip_vs`
+  `4EAE3C6EE362AEB8` (existing cvar). No rebuild.
+- Checks: 8 skipdraw hits (verts up to 3174, so primitive processing works);
+  screenshot `noscene-20261117-195400.png` pixel-identical bands + crisp UI.
+- Read: scene output == scene input (bands). The batch is inert: its inputs
+  (feedback + detail textures) contain no vista, and its geometry adds
+  nothing visible. Upstream suspects remaining: texture-content failure
+  (vista textures sample black despite resident guest bytes) or vertex-data
+  failure. DXT1 offline decode attempt inconclusive (tiling math unverified).
+- Not checked: DXT1-vs-DXT5 load comparison on device; vertex-buffer capture.
+
+## 2026-11-17: probe saga — process failures recorded honestly
+
+- Pre-composite snapshot hook (`precomp0/3`) fired (A882 reaches it) but
+  recorded zero RTs: at composite time the in-frame scene batch hasn't run
+  yet (composite runs BEFORE scene in every traced frame), so the fmt3/fmt0
+  filter matched nothing of interest.
+- Post-scene arm/consume built but never validated: its `sonda>0` gate
+  mismatched the lean (`sonda=0`) tomls used in every run after it landed.
+  Lesson: verify cvar gates and in-frame order BEFORE building probes, and
+  confirm a new probe fires in its first run (log line + file), not later.
+- `[xfer]` per-transfer INFO removed after serving its purpose (transfers
+  confirmed); it also polluted logcat into rotation. Flow `[12F18000flow]`
+  logs `#if 0`'d for the same reason. Diagnostic logging now needs a
+  volume budget: capped lines only on hot paths.
+
+## 2026-11-17: control re-run (bis1) crashed — device health
+
+- Bis1 (known-good, survived multiple runs) crashed at +90s with the known
+  `VK_ERROR_DEVICE_LOST` signature (KGSL timestamp wait, SIGABRT). Screenshot
+  shows the Android home screen; app gone.
+- Read: 4 device-lost aborts in ~1 h after a full day of runs, battery 37%.
+  Suspect thermal/driver degradation, not config. Backing off device runs to
+  let it cool; retry control first before any new verdict.
+
+## 2026-11-17: lean stability run (probes/traco off) — STABLE
+
+- Evidence: crash cluster (4x device-lost) coincided with heavy
+  instrumentation (9 alias slots, per-transfer INFO, traco dumps).
+- Change: `borderlands.toml.lean` = bis1 + `gpu_sonda_direto_apos_s=0`
+  (traco already 0). APK `643679b5`, lib `162c107a`.
+- Checks: menu reached, app alive at +100s, no crash. Menu UI crisp over
+  teal/black diagonal bands — vista still missing (fail, as before).
+- Read: stability restored by removing instrumentation load. All future
+  probe/trace runs stay LEAN (probes XOR traco, short windows <90 s) and
+  every crash gets a stability-control first. Process lesson recorded.
+
+## 2026-11-17: static audit (no device) — missing-func clear; post-scene probe never fired
+
+- Evidence: greps over all 11-16/11-17 logcats (include filter sanity-checked
+  with a known-present signature): zero `MISSING_FUNC`/`unregistered` hits
+  (all MISSING_FUNC spam is 11-08-era bring-up), zero pipeline
+  create/fail/reject lines. Owner flip read from the logs themselves: the
+  1280x720 fmt6 resolve to `12F18000` sourced a depth owner
+  (`rtbase=0 rtmsaa=2 rtdepth=1 rtfmt=1`, logcat-20261116-155624.txt:734-736)
+  vs a color owner (`rtbase=720 rtmsaa=0 rtdepth=0 rtfmt=0`,
+  logcat-20261116-164251.txt:242-244); the current no-steal family picks the
+  fmt0 base720 color owner ([PROBE][alias] `self`,
+  logcat-20261117-150155-alias.txt:656). Every `139EE000` fmt23 resolve
+  sources `rt_fmt 1` — the never-painted fmt1 base0 RT: the resolve executes
+  each frame, its source has no content.
+- Change: no game/config change. SDK diagnostic only:
+  `ResolveProbeConsumePostScene` now warns (capped 4 lines) when a consumed
+  arm finds no fmt3 base720 1X color RT, instead of a silent no-op; applied
+  to the live tree and the /tmp preserved delta copy, kept byte-identical
+  (sha `ed31dc53…` verified before the edit). Live SDK tree verified equal to
+  the preserved probe delta; `sha256.txt` records an older state
+  (`2be825fb…`), not the current tree.
+- Checks: `[PROBE][scene]` (guest 12F18000 + scene color, slots 2/6) fired in
+  the sonda-armed 15-16h runs (e.g. logcat-20261117-151315-scene.txt:1380);
+  `[PROBE][postscene]` in ZERO logs and no `postscene3` bins exist — never
+  exercised. Gate audit: arm = VS `4EAE3C6EE362AEB8` draws
+  (command_processor.cpp:4764), consume at the next copy-resolve
+  (render_target_cache.cpp:3080), gate `gpu_sonda_direto_apos_s>0`, cap 2
+  records. The first post-scene validation run must show
+  `[PROBE][postscene] rec` (or the new no-candidate warn) plus
+  `direto_sonda/direto_n*_postscene3.bin`.
+- Read: a missing guest call is unlikely to explain the absent fmt1-base0
+  producer on current APKs; alias/owner routing and content production stay
+  the live suspects. Control-v2 toml staged
+  (`borderlands.toml.control2` = lean + seed/refresh off) for the next cold
+  control run.
+- Not checked: on-device firing of the post-scene probe (needs a sonda>0
+  run); 155624/164251 flag attribution is taken from the plan (those logs
+  record no cvar dump).
+
+## 2026-11-17: reference mining ports — textura_png.py + S3TC log (no device)
+
+- Evidence: rePOP (FulGerNet) and ff13-lr-recomp (Lazaer-YZY, upstream
+  ReXGlue SDK on Adreno 740/Turnip) hold working answers for our open
+  suspects. Ruled out for this tree via their bug lists: fetch-constant
+  `exp_adjust` word-3 (their near-black-world bug) — already fixed here
+  (`spirv_translator_fetch.cpp:2044`); `kComputeWrite` read-only access mask —
+  already fixed here (`shared_memory.cpp:354`); async placeholder pipelines —
+  moot (`async_shader_compilation = false` in every toml).
+- Change: new local tool `tools/textura_png.py` — Xenos-tiled guest-texture
+  dumps (DXT1/3/5, DXN, DXT5A, 8/16/32/64-bit formats) to PNG; untile/DXT
+  math ported from ff13 `tools/lr_gui_tex.py`, FNV-1a-64 matching
+  `ResolveProbeFnv1a64`, stats printed in the `[PROBE]` log format. SDK: one
+  boot line logging native-vs-decompressed per S3TC/DXN format
+  (`texture_cache.cpp`, ff13 patch 0052 idea); pristine copy + diff preserved
+  in /tmp/opencode/direto-probe-20261117/ (`texture_cache.cpp.pristine`,
+  `texture_cache.cpp.patch`). Plan §4 records the full mined set, incl.
+  probe-authoring rules and the ff13 title-frame anatomy reference.
+- Checks: `textura_png.py --selftest` passes (FNV vectors, tiling round-trip +
+  cross-check against despejo_png's formula, DXT1/3/5 both endpoint orders +
+  every selector, BC4, tiled end-to-end, 16bpp). Real-data smoke:
+  `direto_n0_tiled.bin` as fmt 6 1280x720 gives hash=75CD4D71AA72EDAD
+  nzbyte=2352615 nzu32=770794 — exactly the probe's own values from
+  FINDINGS. Extent formula cross-validated against a `[quadro]` resolve
+  extent (328x184 fmt 26 -> 540672).
+- Read: the offline half of the texture-content check is ready and verified;
+  the inconclusive DXT1 offline decode from the scene-bypass entry is
+  superseded (tiling math now self-tested). TEXCHECK-style GPU-vs-CPU upload
+  comparison remains the designed next SDK probe.
+- Not checked: the new S3TC log on device (needs rebuild + run); texture
+  sign specialization and resolve-feed diagnostics deferred until the
+  offline decode implicates or exonerates texture content.
+
+## 2026-11-17: draw-state probe + pipeline-reject audit (no device)
+
+- Evidence: plan §2's standing gap — draw counts and the `[traco]` guest
+  registers cannot prove fragments wrote; the host-side actuals (bound render
+  pass key, normalized write mask, dynamic viewport/scissor, alpha test,
+  placeholder status) were never on the record. Fallback path audited first:
+  vkCreateGraphicsPipelines failure logs + returns false (pipeline_cache.cpp),
+  ConfigurePipeline false → `draw_fail` logs + returns false
+  (command_processor.cpp), IssueDraw false → the PM4 handler logs "Failed in
+  backend" and continues (graphics/command_processor.cpp) — graceful
+  end-to-end, no abort anywhere; zero such lines in all menu logcats, so no
+  pipeline has ever been rejected in our runs.
+- Change: new cvar `gpu_sonda_estado_shaders` (comma-separated 16-hex VS/PS
+  hashes, default off): one capped `[PROBE][estado]` block per matching draw
+  (8 per hash per boot) in IssueDraw right after the dynamic state is issued —
+  render pass key, raw + normalized color mask, RB_DEPTHCONTROL /
+  RB_BLENDCONTROL0 / RB_COLORCONTROL / RB_ALPHA_REF, host + dynamic
+  viewport/scissor, window/screen scissors, placeholder flag, pipeline
+  handle. Pipeline-creation failure log capped to once per failing
+  description (8 distinct); behaviour unchanged (still skip + false).
+- Checks: both TUs compile clean in the Android tree (single-object ninja
+  builds, warnings only); pristine copies + diffs preserved in
+  /tmp/opencode/direto-probe-20261117/ (command_processor, pipeline_cache).
+- Read: the next probe run should set
+  `gpu_sonda_estado_shaders="4EAE3C6EE362AEB8,A8823050F2DB3C74"` (scene VS +
+  composite PS) — the first `[PROBE][estado]` block answers §2's "did the
+  scene batch carry write-suppressing state": a suppressed write mask, a zero
+  scissor or stencil/blend suppression shows immediately.
+- Not checked: on-device firing (needs the next probe rebuild + run); estado
+  coverage of tessellation/geometry draws (not menu-relevant).
+
+## 2026-11-17: offline decode of scene textures + writer census (no device)
+
+- Evidence: menu-phase traco census (logcat-20261117-144406-traco.txt): the
+  scene batch (VS 4EAE) samples t0 fmt6 12F18000 (feedback) plus DXT1/DXT5/k_8
+  textures at 19E69000 / 19C33000 / 1AA1E000 / 1AA56000 / 181D7000 /
+  17FC2000 / 1AC29000 / 199D0000; across 1743 traced draws ZERO bind fmt1
+  base0 (base0 bindings are all fmt0, incl. a 24-draw 4-target MRT pass), so
+  139EE000's resolve source (gamma-8888 base0) is bound by no draw. The
+  title-phase texsnap trace (28 s) samples the same texture set.
+- Change: decoded the existing 28 s texsnap dumps with `tools/textura_png.py`
+  (tiling taken from fetch dword_0 bit 31, not guessed: 1AA1E000 tiled,
+  19E69000 linear pitch 256). `borderlands.toml.texsnap2` staged: the same
+  trace at menu time (~100 s) dumping the full scene texture list, to settle
+  whether the textures are materialized when the menu needs them. Vertex probe
+  `gpu_sonda_verts_shaders` authored (cap 2 dumps per hash, guest bytes only,
+  no GPU work) — arm with `4EAE3C6EE362AEB8`.
+- Checks: 1AA1E000 (DXT1 512²) decodes ~black — 67540/131072 raw bytes
+  nonzero but endpoints/selectors decode to ~0. 19E69000 (DXT1 256²) decodes
+  to a 100%-opaque, 99%-blue-dominant flat block-mosaic, mean RGB (62,50,199)
+  — real content, plausibly a sky/tint asset. PNGs + metrics in
+  /tmp/opencode/direto-probe-20261117/texsnap/; hashes/nz from the tool match
+  the raw files.
+- Read: a scene-sampled texture being ~black in guest memory while the broken
+  backdrop paints is consistent with the guest asset layer never materializing
+  it — a streaming/materialization suspect upstream of the GPU, matching the
+  [streamtick] activity already being logged. Not a conviction: the dumps are
+  title-phase; menu-time texsnap2 settles it. If menu-time 1AA1E000 is still
+  ~black, the vista hunt moves to guest-side asset streaming; if it decodes to
+  art, the hunt stays on the load/deswizzle/sample path.
+- Not checked: menu-time content of the full texture set (texsnap2 run);
+  the other five scene textures were never dumped; the 24-draw fmt0-base0 MRT
+  pass's role.
+
+## 2026-11-17: control-v2 cold run on the diagnostics build — FAIL (bands); flow lessons
+
+- Evidence: rebuilt APK 8e74e4fb…, lib b1172c40…, BuildID 6aa70e32…, control-v2
+  toml (all three depth experiments OFF). Cold boot PID 15780 → menu reached.
+  Entry screens animate and read content-like (variety 38-49, top2cov 25-34%)
+  but within ~4 min the menu is the classic failure: user verdict "totally
+  broken"; broken_now.png metrics match the recorded band failures (meanRGB
+  94,162,147, top2cov 87.6%, variety 12, vs bands 84-91%/7-12). Same PID alive
+  throughout, no crash. The base failure persists on a clean-flags build; the
+  early animated phase is the corruption forming, matching the original
+  feedback-loop account — early menu captures are NOT evidence of a fix.
+- Change: none (diagnostic build; all four probes log-gated, off in the toml).
+- Checks: `[texcache] S3TC/DXN loads: DXT1/2_3/4_5/DXN/DXT5A = native` — DXT
+  loads take the native block-compressed path on this Turnip driver. Flow
+  lessons for every future run: START within the first ~10 s skips the intro
+  videos (fast path, menu ~80 s); ENTER (keyevent 66) advances title→menu;
+  keys pressed once the attract is already playing do nothing; wait out the
+  attract (~2-3 min) if the window is missed.
+- Read: seed/refresh OFF did not restore the vista (consistent with the 14:33
+  probe dump showing bands under clean flags). Live suspects: guest texture
+  materialization (texsnap2 in flight), vertex data, draw state (probe2 next).
+- Not checked: menu-time texture dumps (in flight), verts/estado/postscene
+  (probe2 run queued).
+
+## 2026-11-17: runs C+D — scene textures hold real art; ONE slot is poison
+
+- Evidence: run C (texsnap2, trace at 120 s, menu phase): the scene batch's
+  guest textures contain REAL content at menu time — 181D7000 / 17FC2000 warm
+  sandy detailed art, 1AA56000 / 1AC29000 / 199D0000 dark detail/mask maps,
+  19C33000 a bright lined asset, 19E69000 the blue field (hash identical to
+  the 28 s title-phase dumps). ONE exception: 1AA1E000 (512² DXT1, t4 of
+  every scene draw variant) decodes ~black — and its 131072 bytes are
+  0xAAAAAAAA ×10921 + 0x55555555 ×4131 with zero endpoints: the
+  uninitialized-memory poison fill. The game NEVER wrote this texture.
+- Change (run D, probe2): estado blocks show the scene draws' host state is
+  completely clean — rpk=fmt3 base720, colmask/normmask=0000000F, full
+  viewport/scissor 1280x720, placeholder=false, depthctl 00708767 (ALWAYS),
+  blend0=00010001 (additive-style: a black scene contribution is invisible —
+  exactly the noscene-skip invariance). Composite (A882): rpk=fmt0 base720,
+  full masks, blend 000A0008. Verts dumps: vf0 positions are a real landscape
+  mesh (823 + 432 verts, x −196..241, y −262..156, z −30..35, 100% finite
+  big-endian floats); vf1 is structured packed data. postscene did NOT fire —
+  its consume hook sits in the copy-resolve path, not reached in this phase,
+  and the no-candidate warn only logs on a consumed arm; needs a placement
+  fix if still wanted.
+- Checks: texture PNGs + word histograms under
+  /tmp/opencode/direto-probe-20261117/texsnap2/; vertex decode verified with
+  bit reinterpretation (a first attempt used astype — value conversion —
+  and was wrong); estado/verts lines in logcat-runD.txt; [texvalid]/[movietex]
+  lines are bink-related, unrelated to the scene textures.
+- Read: every layer is now clean except ONE guest texture slot. The vista
+  fails because every scene draw samples a never-materialized texture.
+  Prime suspect: the game's asset materialization for 1AA1E000
+  ([io]/[streamtick] active at boot; streaming threads spawn at ~8 s).
+  Run E (gpu_probe_troca_tex 1AA1E000→181D7000, APK 3efd16b7) is the causal
+  test: warm art appearing behind the menu proves the chain and moves the
+  fix to the game's asset materialization path.
+- Not checked: run E verdict (in flight); whether 1AA1E000 is ever written
+  in a longer session; which game asset is destined for 1AA1E000.
+
+## 2026-11-17/18: run E — the texture swap flips the backdrop from bands to content
+
+- Evidence: run E (APK 3efd16b7, lib 13f05e11; `gpu_probe_troca_tex =
+  "1AA1E000:181D7000"`, control-v2 flags otherwise): the swap fired on
+  fetches 1/3/4/8 across six pixel shaders (1AA1E000 is a widely-shared
+  slot, not just the scene's t4). Menu at 21:50:19; at +1 min variety 48; at
+  +4 min the backdrop is STILL rich and animated (top2cov 35.3%, variety 40,
+  69.7% of pixels moved 1→4 min) where control at the same age was fully
+  banded (top2cov 87.6%, variety 12, broken_now.png). ASCII structure: the
+  swap run shows organic gradients, a bright mid feature and a large bright
+  shape bottom-center; control is a flat two-tone wall. Server restart cut
+  off the human eyeball verdict; the metric-level causal result stands:
+  replacing the poisoned slot's samples converts the backdrop from the band
+  failure to live structured content.
+- Change: one new diagnostic cvar `gpu_probe_troca_tex` (fetch-base rewrite
+  before texture-cache load, idempotent, log-capped; registered in
+  command_processor.cpp before the texture cache request). Preserved:
+  command_processor.cpp.pristine/.patch in /tmp (204-line delta).
+- Read: causal chain established at evidence level — the vista is missing
+  because every scene draw samples the never-materialized 1AA1E000 slot,
+  and the additive-style blend (00010001) makes the black contribution
+  invisible. streamtick mining of run D's log: 76 streaming objects with
+  evolving states — the streaming state machine is active, so the poison
+  slot is never queued/filled, not stuck mid-decompress. Remaining verdict
+  gate: the user's eyeball on a fresh run E boot (recognizable content,
+  even size-mismatched), then the acceptance protocol.
+- Not checked: device disconnected overnight (adb lost); eyeball verdict;
+  late 1AA1E000 dump (5+ min menu — still poison = never queued); the
+  guest-side probe for who should write 1AA1E000 (the load_fail_probe.cpp
+  sentinel methodology is the template).
+
+## 2026-11-18: KB mining → three actions; texwatch probe authored (no device)
+
+- Evidence (action 1 — locale/VFS grep over runD logcat): NO `xx-yy` locale
+  segments anywhere (KB pattern absent). Better lead instead: the game
+  requests `English(US)\Audio_Banks.xxx` → fail, then `Audio_Banks.xxx`
+  (root) → fail, while the dump holds `English(US)\Audio_Banks.pck` — wrong
+  directory level AND wrong extension compounded (audio, not our gate, but
+  the same VFS-gap class). Decisive timing: `CharTextures.xxx` fails at
+  21:45:57.467 and `Textures.xxx` at 21:45:57.671 — the SAME second the scene
+  draws start (estado subs 20) — while the dump holds `Textures.tfc` /
+  `CharTextures.tfc` / `Lighting.tfc` (normal UE3: bulk texture data lives
+  in .tfc, metadata in .xxx). Zero `.tfc` mentions in the whole log and zero
+  successful NtCreateFile lines (only FAILED is logged) — so the .tfc bulk
+  path is unobserved: either silent-success or never taken. loadfail
+  formatter fired 50+ times in the menu window (throttled log shows n=1..6,
+  n=50) with empty message strings — dozens of load-failure events while the
+  menu assembles, consistent with package opens failing around the poison
+  slot. Sibling textures still materialize, so streaming works in general;
+  the question narrows to what fills 1AA1E000 specifically.
+- Change: `gpu_sonda_texbase` probe in pipeline/texture/cache.cpp
+  (PrepareTextureLoad): per-decision `[PROBE][texwatch]` for one configured
+  hex base — fmt/dims/guest size/outdated mask/skip-vs-upload — cap 24,
+  off when empty. Compiles clean (single-TU ninja, warnings pre-existing).
+  Preserved: pipeline_texture_cache.cpp(.pristine/.patch, 94 lines).
+  `borderlands.toml.texwatch` staged (`gpu_sonda_texbase = "1AA1E000"`).
+  Readout map: no lines = fetch never reaches the cache (chase
+  RequestTextures/key path); call#1 upload=1 from poison = creation upload
+  served the never-written slot (hypothesis (a) confirmed at cache level);
+  repeat skip = stale-skip shape (KB settle-recheck applies); repeat upload
+  = invalidation storm (different bug).
+- Not checked (action 2 — BLOCKED, device offline): 5+ min menu dump of
+  1AA1E000 (poison persistence) + fresh run-E eyeball screenshot. Action 3
+  (texwatch run) also needs the device; rebuild carrying texwatch is queued
+  with the next session (APK 3efd16b7 predates it).
+
+## 2026-11-18: texwatch readout — creation upload served poison; never touched again
+
+- Evidence (run W3, APK 36587313, early logcat pull at menu+45s): EXACTLY ONE
+  `[PROBE][texwatch]` line in the window:
+  `n=1 base=1AA1E000 call=1 fmt=18 512x512 guest=131072B mask=00000003
+  decision=upload base_out=1 mips_out=1` at 16:30:15 (~menu entry). The string
+  `1AA1E000` appears once in the entire early log. Pipeline-creation lines
+  confirm scene VS 4EAE + composite PS A882 pipelines built 4–7 s after boot
+  and scene draws execute throughout — yet the cache is asked about this
+  texture once and never again (normal static-texture fast path: resident +
+  valid → PrepareTextureLoad short-circuits; the k_8 frontbuffer only
+  re-triggers via forced invalidation).
+- Read: the ONLY upload ever performed for this slot is the CREATION upload,
+  served straight from poison guest bytes (mask 0x3 = base+mips outdated),
+  and no write/invalidation touches it in ~100 s of menu. Hypothesis (a)
+  confirmed at cache level: the game never writes 1AA1E000 — not a stale
+  skip (guest bytes would then show art), not a mid-copy race (dumps at 28 s
+  and ~145 s identical poison), not a fetch-resolution failure (the cache
+  derived fmt=18 512x512 exactly as the fetch declares). Remaining falsifier:
+  a write landing much later (5+ min idle) — late dump still queued.
+- Not checked: late 1AA1E000 dump (queued next); run-E eyeball re-verdict
+  (user: still broken on clean build 2026-11-18); the guest-side fix hunt —
+  next: (a) write-watch sentinel on the range (catches a write the cache
+  never re-uploads), (b) streaming-queue/object-name inspection for the asset
+  destined for 1AA1E000 (load_fail_probe.cpp [f1bad] methodology), (c) the
+  decompress reject-path bytes under the custom-setjmp lens if (b) shows a
+  failed materialization.
+
+## 2026-11-18: fill-path mechanism sourced in stock UE3 (no device needed)
+
+- Evidence (CodeRedModding/UnrealEngine3, full UE3 source):
+  - `FTexture2DResource::InitRHI` (`Texture2D.cpp` ~2637): uploads ONLY mips
+    with `MipData[MipIndex] != NULL`; missing mips are silently SKIPPED — the
+    RHI allocation keeps uninitialized memory. `MipData` is NULL when bulk
+    `!IsAvailableForUse()` (ctor ~2430). This is the exact poison shape: no
+    crash, no log, sampler works, bytes never land.
+  - Streaming membership gate (`UnContentStreaming.cpp:293`): only
+    `bIsStreamable && !NeverStream && Mips.Num() > GMinTextureResidentMipCount`
+    textures stream; the rest must arrive resident via package load.
+  - UDK ContentCooking doc: with .tfc, content packages are NOT shipped —
+    only seekfree packages + .tfc. Our dump (no Textures/CharTextures/
+    Lighting.xxx, only .tfc: 432/49/118 MB) matches a .tfc cook exactly — so
+    the 21:45:57 `Textures.xxx`/`CharTextures.xxx` open failures are BENIGN
+    probes, not the bug. Branch closed.
+- Read: the object exists (metadata resident — fetch resolves, cache key
+  derives fmt18 512 exactly), but its bulk never reached Xenon memory.
+  Three live hypotheses: (a) non-streamable texture whose package bulk is
+  missing; (b) streamable but never requested (streaming visibility/
+  priority/forced-resident gates); (c) corrupt TFC offset metadata in the
+  owning package (Gildor's documented "incorrect data pointers" failure
+  mode — texture points at TFC offsets holding other data).
+- Next (queued): G1 read the texture's streaming flags from guest memory
+  (NeverStream/bIsStreamable/Mips/LODGroup/Requested vs ResidentMips);
+  G2 validate the owning package's TFC offset/size against the real
+  Textures.tfc bounds (umodel/UEViewer on the menu package, host-side);
+  G3 late 1AA1E000 dump at 5+ min menu (device cooling — 39.0C at
+  force-stop); G4 write-watch sentinel on the range (probe authored next,
+  uses the existing MemoryInvalidationCallback tap point in
+  shared_memory.cpp:579).
+
+## 2026-11-18: run L FAILED procedurally (title-idle device-lost, no data)
+
+- Evidence: APK f8c585dd (texwatch + invalidation sentinel). Run L rebooted
+  16:38:10, but this boot was slow — the +28 s capture still showed the title
+  (22.6,36.0,53.1), so the single ENTER landed in the transition and the game
+  sat at the title. Zero 4EAE pipeline creations and zero texwatch lines in
+  the log are therefore EXPECTED (no scene draws at title), not rotation.
+  At 16:42:09 (~4 min title idle) the app died: KGSL timestamp-wait warning
+  then SIGABRT tombstone — the known Turnip device-lost class, at 35 C, with
+  no scene load. Title-idle device-losts confirm the flakiness is
+  environmental, not probe- or scene-caused. The 360 s traco never fired;
+  the on-device extra_1AA1E000_131072.bin is still run C's 21:44 file
+  (hash 93DC75B73D3DC251 re-verified on pull — poison, unchanged).
+- Lesson: gate the long idle on a VERIFIED menu capture (screenshot metrics
+  != title signature, ENTER again if title), don't assume menu by +28 s;
+  cold-boot timing varies run to run.
+- Not checked (still queued): late 1AA1E000 dump + INVALIDATE sentinel
+  readout — rerun with the menu gate once the device cools.
+
+## 2026-11-18: process correction — view every screenshot, touch overlay map
+
+- Evidence (viewed with read, not metrics): the touch overlay shows START
+  bottom-left (~93,727 in 1560x720 screencap pixels) + A next to it
+  (~300,727; skips videos to title). Metrics alone misled repeatedly:
+  variety/top2cov cannot separate attract video from menu content. VOIDED
+  claims: (a) run-E troca screen verdict — the +1/+4 min captures are the
+  attract cinematic (billboard/psycho/vehicle), the run NEVER reached the
+  menu; log-level facts stand (swap fired on fetch 1/3/4/8 across 6 PS
+  hashes) but the visual causal proof was never obtained; (b) "menu-time"
+  attributions for texsnap2 (120 s dump = splash/legal phase) and runW3 —
+  phase labels soften to pre-menu/title-phase, but the poison conclusion is
+  unaffected (identical hash at two boot phases + cache creation-upload
+  from poison); (c) run A control FAIL STANDS — broken_now.png visually
+  confirmed: crisp MAIN MENU / NEW GAME / FIND GAMES / OPTIONS / EXTRAS /
+  DOWNLOADABLE CONTENT text over flat teal + black corruption bands, user
+  also confirmed "totally broken".
+- What survives at log/byte level (phase-independent): poison guest bytes
+  (identical hashes), cache creation-upload from poison (texwatch call#1
+  mask 0x3), estado clean draw state, verts real landscape mesh, zero
+  fmt1-base0 bindings at 1743-draw scale, S3TC all-native, .xxx fails benign
+  (no such packages in a .tfc cook), 50+ loadfail events at scene start.
+- Rules going forward: every screenshot VIEWED before any verdict; menu
+  arrival = MAIN MENU text on screen, nothing else; touch START at display
+  coords center (194,1230) (uiautomator bounds [84,1104][305,1356] — the old
+  (93,727) was half-res shot px and missed); Enter key (66) now ALSO drives
+  START via dispatchKeyEvent mapping (2026-11-19 build); keyevent 108
+  (gamepad) keeps its own path. A advances videos to title, START at title
+  advances (verify, don't assume).
+
+## Menu-navigation flow (recorded 2026-11-18, user-prescribed)
+
+1. Cold boot -> intro videos (Gearbox logo, legal, Unreal/Wwise cards,
+   attract cinematic). Whenever ANYTHING looking like the intro video is
+   on screen, press the touch START button (display center (194,1230)) to
+   skip the segment — keyevent 66 (Enter) now does the same via the
+   dispatchKeyEvent->START mapping.
+2. The BL2 logo title card (static Borderlands 2 logo) is the interactive
+   title. Press touch START there -> the menu (MAIN MENU / NEW GAME /
+   FIND GAMES / OPTIONS / EXTRAS / DOWNLOADABLE CONTENT over the vista).
+3. Caveats learned the hard way: the title times out back to attract if
+   slow — press promptly on seeing the logo; metric-only screen
+   classification lies (attract video scores "content-like"), so VIEW
+   every screenshot; menu = text, vista-only without text is NOT the menu
+   (attract or un-composited backdrop — 3 s diff decides: ~50%+ changed =
+   video, ~0-5% = static vista).
+
+## 2026-11-18: MENU VERIFIED (eyeball, m8.png) + poison at 3rd time point
+
+- Evidence: touch START (93,727) + A (300,727) flow mapped from the overlay
+  source; A advances videos to title, START at title advances. m8.png shows
+  the menu VERIFIED by eye: crisp MAIN MENU / NEW GAME / FIND GAMES / OPTIONS
+  / EXTRAS / DOWNLOADABLE CONTENT over flat teal + black corruption bands —
+  same signature as run A (broken_now.png), now on APK f8c585dd. Menu FAIL
+  stands, twice confirmed (user + self).
+- Late dump: traco at 360 s fired (file dated 16:55); pulled guest bytes
+  hash=93DC75B73D3DC251 nzbyte=67540 nzu32=17702 — IDENTICAL poison at the
+  third time point (28 s title, ~145 s, 360 s/menu). Persistence settled:
+  1AA1E000 is never written in any observed phase.
+- Sentinel: zero INVALIDATE lines in the menu-phase window — no guest write
+  touched [1AA1E000,+128K) while the broken menu rendered. Combined with
+  runW3's single call#1 creation-upload (mask 0x3, from poison): the ONLY
+  upload ever performed for this slot is the creation upload from poison
+  bytes; nothing ever invalidates or re-requests it. Zero 4EAE lines in the
+  same window = creation happened pre-window (consistent: scene pipelines
+  build 4–7 s post-boot), not absence of scene draws.
+- Chain complete: nice (UE3 InitRHI skips NULL mips, no error) → creation
+  upload serves poison (texwatch) → bytes stay poison at 28/145/360 s
+  (dumps) → no write ever lands (sentinel) → scene batch paints with a
+  black t4, additively invisible → bands win (verified menu).
+- Not checked: G1 streaming flags from guest mem; G2 owning-package TFC
+  offset validation (umodel host-side); the actual FIX (guest-side fill
+  path). Device parked at 38 C after force-stop.
+
+## 2026-11-18: input-path split — touch taps inert, keyevents work (unverified)
+
+- Evidence: ~15 touch START/A taps across title/attract phases produced NO
+  verifiable state change (every advance coincides with natural timeouts;
+  3 s motion tests stay at video-level ~50-60% after taps; title taps loop
+  back to attract). Keyevent 108 (gamepad START via OS key path) visibly
+  skips video segments (2K card jump-cut right after the press; progression
+  through cards). Run A (menu reached) used keyevents exclusively. Touch
+  overlay buttons may not reach the game at all (nativeSetTouchState path
+  suspect) — file separately from the vista bug if confirmed.
+- Caveat: taps were never tested with a clean jump-cut protocol (screenshot
+  immediately before/after a single tap mid-segment). The "inert" verdict
+  is strong but not yet airtight.
+- Device parked at 38 C after force-stop. Next session: cold boot, keyevent
+  flow only (108 to skip, 66 at title), screenshots VIEWED each step,
+  menu gate before any idle/dump run. A menu-phase traco dump of 1AA1E000
+  is still open (all three poison dumps so far are pre-menu phases).
+
+## 2026-11-19: swap-active menu reach RETRY (troca 1AA1E000:181D7000)
+
+- Setup: APK f8c585dd / lib 7d69e282 (disk = installed, no reinstall needed;
+  troca + texbase probes both compiled in, single variable = toml cvar only).
+  Device 33 C, game dead. Pushed borderlands.toml.troca, verified on-device
+  (`gpu_probe_troca_tex = "1AA1E000:181D7000"`). Run-E lesson applied: no
+  metric verdicts, menu gate = MAIN MENU text NOTHING else, every shot VIEWED.
+- Flow (user-prescribed): cold boot -> ANY intro-video-looking screen = touch
+  START (93,727) -> BL2 logo title card = touch START -> menu. Keyevent
+  108/66 fallback ONLY if touch proves inert again (record which input did it).
+- Tried: [filling in as run proceeds]
+  - 17:37 boot, 12 s black -> 27 s BL2 logo video. Touch START x1 -> same
+    logo (swap3, no visible effect). 3 s diff 77.4% = video, NOT title.
+  - Touch START x2 -> attract billboard/skag cinematic (swap5). Advance
+    coincides with tap but natural timeout not excluded.
+  - Keyevent 108 x2 -> still attract (skag corpse, swap6). 108 x6 mash ->
+    still attract (psycho/vehicle, swap7, 35 C). Skips NOT landing this run;
+    video progressing naturally through segments. Continuing mash.
+  - 108 x8 -> train/BORDERLANDS 2 end card (swap8). 20 s wait -> vault
+    interior (swap9). Touch START -> Lilith (swap10). Touch START ->
+    Salvador (swap11). All attract; no skip confirmed all session. Title
+    still not reached (~5 min in).
+  - Rapid touch START x3 (no waiting, per user) -> BL2 logo card (swap13).
+    Touch START x1 -> SAME logo (swap14, inert again). Touch START x6 mash
+    -> looped back to attract billboard (swap15): the logo was an intro
+    segment, taps cycle the reel, none skip.
+  - Billboard (swap16) -> START -> hunters vehicle (swap17) -> START ->
+    vehicle rear (swap18) -> START -> Hyperion H (swap19) -> START(120,1330)
+    -> train interior (swap20) -> START -> Roland (swap21).
+- Button ground truth (2026-11-19, uiautomator): START bounds
+  [84,1104][305,1356] in 1440x3200 portrait display coords, center
+  (194,1230). Code source: BorderlandsActivity.addTouchOverlay — bottom+start
+  anchored, left/bottom margins dp(24)=84px, height dp(72)=252px @560dpi.
+  Old (93,727) coords were HALF-RES screenshot pixels (1560x720 shots): x ok
+  but y=727 sat mid-screen, OFF the button (1104-1356 full-res) — every
+  early tap missed; (120,1330)/(193,1221) are inside. Screenshot px != input
+  coords (landscape shot vs portrait display) — uiautomator is the authority.
+- Fix (user-ordered): Enter -> START mapping in dispatchKeyEvent
+  (BorderlandsActivity.java): KEYCODE_ENTER/NUMPAD_ENTER/DPAD_CENTER now
+  drive setTouchButton(XINPUT_START) through the overlay path. Rationale in
+  code: taps/keyevents never reach guest XamInput (SDL consumes
+  GAMEPAD/STICK only), UE3 menu listens to gamepad — same reason gamepad
+  keyevent 108 works. APK b0d099eb installed (incremental, native untouched).
+- Proof (new build, troca still staged on device): boot 17:45, save-icon ->
+  BL2 logo card; keyevent 66 x1 -> billboard attract (enter3). FIRST
+  confirmed 66 effect: 66 previously did nothing, now it drives START.
+  66 x1 more -> same billboard later frame (enter4). 66 x4 mash ->
+  *** MENU REACHED WITH SWAP ACTIVE (enter5) ***: MAIN MENU / NEW GAME
+  (highlighted) / FIND GAMES / OPTIONS / EXTRAS / DOWNLOADABLE CONTENT
+  over teal + black bands. The vista is STILL bands with the swap live —
+  causal hypothesis (black t4 poisons the composite) takes a HARD hit:
+  either the swap didn't fire this session or t4 is not the vista path.
+  Stabilization shot (swap_menu2) + troca-line log check pending. NO menu
+  input from here — NEW GAME highlighted, must not confirm.
+- Script proof-run rm_proof (2026-11-19, reach_menu.sh): troca FIRED — 8/8
+  cap lines, fetches 4/3/8/1 across 6 PS hashes @17:49:41 (~27 s post-boot,
+  scene build). BUT the game CRASHED @17:50:04 before the menu shot:
+  WATCHDOG + "Failed to await submission completion Vulkan fences" ->
+  tombstone, process died, launcher in rm_menu/rm_menu_stable. Caveats: (a)
+  device 39 C after back-to-back runs (thermal?); (b) the known-flaky
+  Turnip fence-hang class seen before; (c) SUSPECT: the swap itself —
+  512x512 fetch on 256x256 art reads OOB guest, could hang the GPU (run E
+  survived it, but never reached menu). So: NO single boot yet pairs a
+  proven-live swap with the menu shot. enter5 menu + rm_proof troca are
+  different boots. Next: cool down, rerun reach_menu.sh (it now captures
+  troca-live so one good boot closes it); if crash repeats at the same
+  spot, the swap becomes the prime suspect and gets its own A/B.
+- CLOSED (rm_proof3, same boot): troca 8/8 live @18:02:55 (fetches 4/3/8/1,
+  6 PS hashes) + rm_menu AND rm_menu_stable both show MAIN MENU text over
+  teal/black bands, game alive, no crash (36 C). Swap 1AA1E000->181D7000
+  does NOT restore vista. CAVEAT: 181D7000 is 256x256 under a 512x512
+  fetch — rows below 256 may also be black (path weakened, not disproven).
+  (Superseded same session: bright-donor run below kills the caveat too —
+  t4 content provably doesn't reach the backdrop.)
+- rm_proof4 (bright donor 1AA1E000:19E69000, fired 8/8 @18:05:38): script
+  landed on logo card again (slow boot); close-double-66 (1 s) -> attract
+  billboard; 3 s-gap double -> attract billboard; 6x mash -> logo card
+  again. No-press 10 s test: 69% motion, reel RUNNING on its own (skag
+  chase) — presses are not skipping segments at all this session, scenes
+  advance with and without input. New rule: after the logo, HANDS OFF and
+  let the reel play to the title; poll sparsely.
+  CORRECTION: the very next 66 press DID advance to the menu (rm_e1) —
+  presses advance erratically, not never. CLOSED bright-donor verdict:
+  swap live 8/8 same boot, rm_e1 + 10 s-later rm_menu2 both MAIN MENU over
+  teal/black bands, game alive — the blue field changes NOTHING. T4 content
+  provably doesn't reach the menu backdrop: poison-t4 hypothesis DEAD as
+  the vista cause. Bands come from elsewhere. Next: G1/G2 guest-side hunt
+  for the real band source. Device force-stopped, parked at 39 C.
+- Script canonical home (user-ordered): tools/reach_menu.sh (allow-listed
+  in .gitignore, usage in tools/README.md). Probe-dir copy is the scratch
+  original; rm_proof2/3/4 use the script unmodified.
+
+## 2026-11-19 session close-out — swap causality settled, t4 exonerated
+
+- Objective: menu vista with swap active (troca 1AA1E000->donor), one
+  variable per boot, every screenshot VIEWED, menu = MAIN MENU text only.
+- Setup: APK b0d099eb (Enter->START mapping, java-only; native untouched,
+  ninja no-op) / lib 7d69e282. Device Redmi 30c1f958, temps 32-39 C across
+  runs. Troca + texbase probes compiled in; single variable = toml cvar.
+- Input ground truth: START button display bounds [84,1104][305,1356]
+  (uiautomator), center (194,1230); old (93,727) was half-res shot px and
+  missed (y off-button) — explains all "inert tap" sessions. Enter (66)
+  now drives XINPUT_START via dispatchKeyEvent; gamepad 108 path untouched.
+- Navigation fact: reel auto-advances (69% motion, no input); 66 presses
+  advance segments erratically (logo->billboard proven once, billboard->
+  menu across mashes). Script timing: 66/8s/66/6s/66x4@2s; logo landing
+  needs +1 manual 66 (3 s gap worked, 1 s gap overshot).
+- Run record: swap run (menU enter5, bands, swap staged-but-unproven due
+  to buffer rotation) -> script rm_proof (troca 8/8 BUT native crash
+  pre-menu: VK fence hang @39 C, tombstone) -> rm_proof3 (troca 8/8
+  @18:02:55 + stable menu bands, NO crash) -> rm_proof4 bright donor
+  (troca 8/8 @18:05:38 + menu bands, stable, game alive).
+- VERDICTS: (1) swap fires every boot (fetches 4/3/8/1, 6 PS hashes, scene
+  build ~25 s). (2) Neither dim (256) nor bright-blue (19E69000) donor
+  changes one pixel of the bands — t4 content provably never reaches the
+  menu backdrop. Poison-t4 hypothesis DEAD as vista cause (poison bytes
+  real, cache upload-from-poison real, InitRHI mechanism real — but
+  irrelevant to the bands). (3) rm_proof crash: thermal XOR flaky Turnip
+  XOR swap-OOB — single occurrence, not reproduced on next two boots.
+- Code changed: BorderlandsActivity.dispatchKeyEvent (Enter->START);
+  tools/reach_menu.sh (new, allow-listed, README'd); .gitignore +1 line.
+  No SDK/native changes this session. Swap tomls live in
+  /tmp/opencode/direto-probe-20261117/ (troca + swapb); shots
+  swap*/enter*/rm_proof*/rm_proof2/3/4 + troca-live.txt alongside.
+- Open: G1 streaming flags / G2 TFC offset for the REAL band source;
+  matched A/B acceptance still queued. Device parked dead at 39 C.
+
+## 2026-11-19: verified-menu draw census — 4EAE runs; composite inputs are depth resolves
+
+- Setup: APK b0d099eb / lib 7d69e282 (native untouched; java-only Enter->START
+  build). Control-v2 + `gpu_traco_quadro_s=170`, `gpu_traco_quadros=1`.
+  Boot 18:35:37; menu screenshot at 18:37:41 (VIEWED: MAIN MENU / NEW GAME /
+  FIND GAMES / OPTIONS / EXTRAS / DOWNLOADABLE CONTENT over teal+black bands),
+  stable at 18:37:49. Trace fired 18:38:28; screenshot 19 s later still the
+  menu with no input in between -> phase verified. 700 draws parsed
+  (`/tmp/opencode/menu-census-20261118/run2/`).
+- Census: `4EAE3C6EE362AEB8` IS PRESENT at the menu — 3 draws (1362/2457/2028
+  verts), rt0 fmt3 base720 (k_2_10_10_10_FLOAT), sampling t0 fmt6 12F18000
+  (k_8_8_8_8 1280x720), t3 fmt18 1AA1E000, t2 fmt2 199D0000, t4 fmt18
+  1AA56000. Candidate "scene batch may not execute at the menu" is FALSE.
+- Frame anatomy: 131 draws -> fmt3 base720, 112 -> fmt12 base720, 49 -> fmt0
+  base720, 22 depth-only rect passes (PS 0), 205 PS-0 point-list draws. Menu UI
+  is the tail of the frame (draws 700+): fmt0 base720, font atlases
+  18606000/172F9000. Composite PS `A8823050F2DB3C74` = 3 draws (146/156/169),
+  writing fmt0 base720, fetching t0 fmt23 139EE000 (k_24_8_FLOAT, depth) and
+  t1 fmt22 132B0000 or 12F18000 (k_24_8, depth), 1344x1344 / 864x864. The
+  composite's actual inputs are DEPTH textures, not scene RGB.
+- Resolve aliasing (`[PROBE][vdswapcov]`, same boot, live-captured): during the
+  menu, 12F18000 receives per frame a full 1280x720 fmt6 color copy
+  (0x398000, source EDRAM base720) plus partial fmt26 (0x84000) and fmt31
+  (0xF0000) copies and a fmt22 depth copy (0x2D9000, 3 rects) from EDRAM
+  base1624. The scene's t0 wants the fmt6 1280x720 color view; the composite's
+  t1 wants the fmt22 864x864 depth view — same guest address, different
+  resources/views. This is the already-staged (never-run) mosaic diagnostic
+  `gpu_sonda_pula_12F18000_parcial` and the depth-copy path that
+  `gpu_menu_depth_init` was written for.
+- Not the cause (checked this session): a second traced UI frame (794 draws,
+  49x 4EAE, dumps of 1F5F8000/132B0000/12F18000/139EE000) produced striped raw
+  dumps, but they are the documented "two swaps later" fast-readback captures
+  and no screenshot at trace time exists (a post-trace START landed on
+  attract) -> phase-unverified, not used for a verdict.
+- G2 partial (host-side): the 1AA1E000 dump's 64-byte prefix occurs in
+  `Textures.tfc` at 252680703, but the full 131072-byte block does NOT match
+  (725/131072 bytes equal); the hit is the file's `00000000aaaaaaaa` padding
+  pattern. No TFC-content origin for the "poison" bytes.
+- Next: A/B `gpu_sonda_pula_12F18000_parcial=true` on control-v2 at a verified
+  menu; if unchanged, A/B `gpu_dedupe_resolve=false` (never actually run —
+  the 11-17 attempt was the screen-off test error). Then decide whether the
+  depth-resolve initialization (gpu_menu_depth_init path) is the band source
+  and fix it without the known device-lost abort.
+- Not checked: whether the partial 12F18000 resolves are guest-legitimate
+  (different guest allocations aliasing one address) or SDK address routing;
+  menu-time dump of the depth buffers with a verified screenshot at trace time.
+
+## 2026-11-19: menu-reach trigger tool; depth-init A/B died before the menu
+
+- Tool: `tools/title_watch.py` (allow-listed; documented in `tools/README.md`
+  and `AGENTS.md`). Watches `adb exec-out screencap` and sends Enter (66 ->
+  XINPUT_START) only on the title-card signature calibrated on today's shots:
+  center cyan fraction > 0.05 AND outer cyan < 0.01 (title 0.093/0.000; broken
+  menu bands 0.030-0.092/0.031-0.075; attract <=0.030/0.006-0.036). Two
+  presses 3 s apart (user-prescribed); it never presses on the menu, so it
+  cannot confirm NEW GAME. A stable non-title pair after a press writes
+  `final_candidate.png`; that file still needs the eyeball MAIN MENU gate.
+- Depth-init A/B (APK b0d099eb / lib 7d69e282, control-v2 +
+  `gpu_menu_depth_init=true`). Run4: the cvar fired at +11 s (`[force139]` for
+  132B0000/139EE000/12F18000, guest `rb_depth_clear=0x00000000`), no
+  device-lost or tombstone, but at +350 s, still on the attract, the presenter
+  logged "swapchain 3200x1440 sale desactualizada" (vkAcquireNextImageKHR
+  -1000000000) and the system removed the task; no menu, no verdict.
+  Run6 retry with the watcher: the intro skip puts the interactive title up
+  ~8 s after boot, so the watcher reached the menu at ~14 s (four STARTs; the
+  title signature reappeared once). `[force139]` fired 3/3 at 19:13:57.
+  `final_candidate.png` and a +95 s stable shot both VIEWED: MAIN MENU text
+  over teal/black corruption — bands PERSIST. The pattern changed (right half
+  becomes a terrain-like teal silhouette, left half horizontal streaks) vs the
+  control's ghost-text bands, so the depth copies do feed the composite, but
+  they are not the sole band source. App alive throughout.
+- Process: with the intro skip, the game boots straight to the interactive
+  title card (~8 s) instead of the attract reel. `title_watch.py` catches that
+  first title window and lands the menu in ~14 s; no need to wait out the reel.
+- Partial-skip A/B (run7, control-v2 + `gpu_sonda_pula_12F18000_parcial=true`):
+  the skip fired 6/6 logged (`640x360 fmt31 ext 12F18000+000F0000`,
+  `328x184 fmt26 ext 12F18000+00084000`). Menu reached ~29 s and VIEWED: bands
+  persist, now a dense teal/black streak field with scene-like structure, not
+  the control's ghost-text bands. Negative for the vista; the partials are not
+  the sole corruptor either.
+- Color path identified (census draw 676): the final fmt0 base720 composite
+  samples `132B0000` as **fmt54 (k_2_10_10_10_AS_16_16_16_16, 32bpp HDR
+  color) 1280x720**, plus fmt26 bloom buffers (12E7C000 322x182, 12C10000
+  640x360), an fmt2 LUT (16ADD000) and fmt6 noise (12F00000); draw 539 does the
+  same into fmt2 base720. So the scene HDR color texture is 132B0000 and the
+  color composite exists. The 132B0000 dump decoded as fmt7 looked like
+  garbage, but it was a "two swaps later" capture and the address is aliased
+  with a fmt22 depth copy (0x6E4000, 2 rects) in the same frame. A verdict
+  needs an in-frame snapshot right after the full-frame fmt7 color copy, before
+  the depth copy/reuse — extend `gpu_sonda_resolve_apos_s` to 132B0000 (it is
+  currently frontbuffer-only) and rebuild.
+- Watcher note: the menu bands animate (2 s pixel change 0.2-0.5), so the
+  motion-based "stable" exit never fires on the real menu. The tool still
+  stops pressing (no title signature) and is safe; its candidate exit needs
+  either a static screen or the band signature.
+- Tool proof (control-v2, run5): title detected at +166.6 s (center 0.175 /
+  outer 0.000), two STARTs 3 s apart; the title signature returned at +171.8 s
+  (0.093/0.000), two more STARTs; stopped at +177.0 s on `stable`
+  (0.054/0.020 -> 0.042/0.015). `final_candidate.png` VIEWED: MAIN MENU /
+  NEW GAME / FIND GAMES / OPTIONS / EXTRAS / DOWNLOADABLE CONTENT over
+  teal/black bands. Menu reached hands-free, no input after the menu. The
+  attract reel never matched (center <=0.06 when cyan appeared, outer
+  0.02-0.12) — the outer-ring gate did its job.
+- Memory-trigger candidate for a future automatic skip: the guest movie object
+  (`0x406024C0` in run4) with Bink handle at `+88` and playlist index at
+  `+148`; `[introskip]` already reads it. Current logging is too sparse and the
+  attract entry name reads empty. `src/movies_intro_skip.cpp` deliberately
+  never matches Attract.
+
+- [x] SPIR-V hygiene audit (clean, see above).
+- [x] Validation log with run records (this file).
+- [x] DOF-bypass switch (skip composite via `gpu_probe_skip_ps` — done;
+  composite exonerated).
+- [x] Transfer verification (`[xfer]` log + alias3 UI legibility — done;
+  bridge works).
+- [ ] Resident on-device pattern test through each GPU path (dump / copy /
+  transfer / texture deswizzle) — settles path blame in one run.
+- [x] Texture-content check (hash guest texture ranges vs CPU decode).
+  DONE 2026-11-19, verdict recorded above: 1AA1E000 poison confirmed BUT
+  exonerated as the band cause — live troca swaps (dim AND bright-blue
+  donors, same-boot proven) change nothing on the stable menu. The bands
+  come from elsewhere; G1/G2 guest-side hunt is the open thread.
+- [x] Rejected-pipeline fallback audit — already graceful end-to-end: creation
+  failure logs + returns false (pipeline_cache.cpp), ConfigurePipeline false →
+  `draw_fail` logs + returns false (command_processor.cpp), IssueDraw false →
+  the PM4 handler logs "Failed in backend" and continues. No abort anywhere;
+  zero occurrences in any menu logcat. Failure log now capped once per
+  failing description.
+- [ ] In-app log export (speed up non-adb testing). Low priority.

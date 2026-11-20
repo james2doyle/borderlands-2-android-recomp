@@ -13,9 +13,22 @@ include(generated/rexglue.cmake)
 # Sources
 set(BORDERLANDS_SOURCES
     src/main.cpp
+    src/borderlands_cvars.cpp
+    src/hook_registry.cpp
     src/xam_input_lock.cpp
     src/crash_dump.cpp
     src/xam_content_guard.cpp
+    src/movies_empty_basename_guard.cpp
+    src/movies_intro_skip.cpp
+    src/load_fail_probe.cpp
+    src/xam_dirtydisc_stub.cpp
+    src/xam_loader_stub.cpp
+    src/xam_media_stub.cpp
+    src/xam_voice_micarray.cpp
+    src/xam_device_stub.cpp
+    src/xam_mount_shadow.cpp
+    src/xex_privilege_guard.cpp
+    src/thread_affinity.cpp
 )
 
 if(WIN32)

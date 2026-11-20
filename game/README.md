@@ -1,9 +1,12 @@
-# game\ — put YOUR game files here (never committed)
+# game\ — extracted Borderlands 2 files (never committed)
 
-This repository contains **no game code or data**. To play you need your own copy of
-*Borderlands* (Xbox 360), dumped from a disc/console you own.
+This repository distributes **no game code or data**. Use your own copy of
+*Borderlands 2* (Xbox 360), dumped from a disc/console you own.
 
-Copy the contents of the game's root folder here so that this layout exists:
+The current development tree already contains a local `game.iso` at the repository
+root and its extracted files in `game\`; no extraction is needed unless replacing
+those inputs. For a fresh setup, extract the full contents of your ISO into this
+directory so that this layout exists:
 
 ```
 game\
@@ -14,10 +17,18 @@ game\
     Movies\
 ```
 
-Tested version: `default.xex` SHA-256
-`740B985BC81204419C0967AAFD965EFA483521E4AA0A7FC0F78F7FA0F11CA943`.
-Other versions (title updates, other regions, GOTY) may need different
-`functions_gaps.toml` entries. Run the gap scripts in `tools\gaps` (see the playbook).
+ReXGlue reads `game\default.xex`; it does not read `game.iso` directly.
 
-Everything in this folder except this README is ignored by git and blocked by
-`scripts\check-publish.ps1`.
+Current local Borderlands 2 `default.xex` SHA-256:
+`0C30B8D4B842D5CC4ADCE35826129B9E1EFE1055A7DDCF28194511B45898AF16`.
+`build.bat` still compares against the legacy Borderlands 1 hash and therefore
+prints a non-fatal tested-version warning for this input.
+
+Other versions, title updates, or regions may need different manifest and
+`functions_gaps.toml` entries. Do not reuse historical Borderlands 1 function
+addresses without revalidating them; run the gap scripts in `tools\gaps` (see the
+playbook).
+
+Everything in this folder except this README is ignored by Git and blocked by
+`scripts\check-publish.ps1`. The root `game.iso` is also local-only and must not
+be committed.

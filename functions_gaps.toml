@@ -149,8 +149,6 @@ name = "sub_82AD2298"
 name = "sub_82AE56E8"
 
 # after sub_82B36350, 19 insns; ptr in data @82214AFC (1 refs)
-[functions.0x82B36360]
-name = "sub_82B36360"
 
 # after sub_82B48940, 7 insns; ptr in data @82224C28 (1 refs)
 [functions.0x82B489F0]

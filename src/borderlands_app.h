@@ -6,6 +6,9 @@
 
 #include <rex/rex_app.h>
 
+#include "hook_registry.h"
+#include "thread_affinity.h"
+
 class BorderlandsApp : public rex::ReXApp {
  public:
   using rex::ReXApp::ReXApp;
@@ -14,6 +17,13 @@ class BorderlandsApp : public rex::ReXApp {
       rex::ui::WindowedAppContext& ctx) {
     return std::unique_ptr<BorderlandsApp>(new BorderlandsApp(ctx, "borderlands",
         PPCImageConfig));
+  }
+
+  // Registry overrides must run after logging is live and after the SDK's
+  // static registrars have populated the PPC function registry.
+  void OnPostInitLogging() override {
+    borderlands::hooks::RegisterPPCOverrides();
+    borderlands::ApplyThreadAffinity();
   }
 
   // Override virtual hooks for customization:

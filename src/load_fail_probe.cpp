@@ -1,0 +1,672 @@
+// borderlands - NEW GAME load-failure probe.
+//
+// Logs the arguments of guest sub_82399A08 (the load-failure fatal formatter
+// reached before the deliberate `stw r4,3(0)` traps, error codes 118/1423).
+// Pure logging: always calls through to the original. Fail-open on any
+// unreadable guest memory.
+#include <atomic>
+#include <cstdint>
+#include <string>
+
+#include <rex/hook.h>
+#include <rex/logging.h>
+#include <rex/ppc/func.h>
+#include <rex/system/xthread.h>
+#include <rex/types.h>
+
+#include "hook_utils.h"
+
+// Original entry (always-original body; our REX_HOOK_RAW overrides the weak
+// alias at link time).
+REX_EXTERN(__imp__sub_82399A08);
+
+// sub_82399918 receives the assembled fatal (r4 = heap message). Dump it so the
+// load-failure names its object without guessing from error codes.
+REX_EXTERN(__imp__sub_82399918);
+
+// Movie-end feeder activity (BL2 Bink triage): the consumer (sub_8318EAE0)
+// only tears down on queue content or the [r31+188]/[r31+196] EOF flags;
+// releases of its sem ([r31+52]) come via sub_83187428 (NtReleaseSemaphore,
+// 6 call sites) and the wakeup-assist via sub_831871F0 (NtSetEvent on
+// [r31+208]!=0). Log both, throttled, to see whether the feeder is dead
+// at the freeze (no releases, no assist) or releasing into a stuck queue.
+REX_EXTERN(__imp__sub_83187428);
+REX_EXTERN(__imp__sub_831871F0);
+// Feeder-tail object dump (BL2 movie-end triage): sub_8356CD08 receives the
+// feeder object in r3 ([r3+60]->[+0] = released sem). Two live callers:
+// 182.cpp:37815 (lr 83560C68, ring-gated) and 204.cpp:37012 (lr 8355D5F8,
+// needs [obj+280]!=0 AND global [-27960]!=0 — trial 7 set the global).
+// Logging the object words per path shows which side is starved at EOS.
+REX_EXTERN(__imp__sub_8356CD08);
+
+namespace {
+
+using borderlands::hooks::ReadGuestCString;
+using borderlands::hooks::ReadGuestU32;
+using borderlands::hooks::ReadGuestU8;
+using borderlands::hooks::WriteGuestU32;
+
+std::string HexGuestBytes(uint32_t start, uint32_t len) {
+  static constexpr char kHex[] = "0123456789ABCDEF";
+  std::string out;
+  out.reserve(static_cast<size_t>(len) * 2);
+  for (uint32_t i = 0; i < len; ++i) {
+    const uint32_t b = ReadGuestU8(start + i);
+    if (b == 0xFFFFFFFFu) {
+      out += "??";
+    } else {
+      out.push_back(kHex[(b >> 4) & 0xF]);
+      out.push_back(kHex[b & 0xF]);
+    }
+  }
+  return out;
+}
+
+std::string PrintableGuestString(uint32_t address, uint32_t max_len) {
+  std::string out;
+  out.reserve(max_len);
+  for (uint32_t i = 0; i < max_len; ++i) {
+    const uint32_t b = ReadGuestU8(address + i);
+    if (b == 0 || b == 0xFFFFFFFFu) {
+      break;
+    }
+    out.push_back((b >= 0x20u && b < 0x7Fu) ? static_cast<char>(b) : '.');
+  }
+  return out;
+}
+
+}  // namespace
+
+REX_HOOK_RAW(sub_82399A08) {
+  const uint32_t r3 = static_cast<uint32_t>(ctx.r3.u64);
+  const uint32_t r4 = static_cast<uint32_t>(ctx.r4.u64);
+  const uint32_t r5 = static_cast<uint32_t>(ctx.r5.u64);
+  const uint32_t r6 = static_cast<uint32_t>(ctx.r6.u64);
+  const uint32_t r7 = static_cast<uint32_t>(ctx.r7.u64);
+  const uint32_t r8 = static_cast<uint32_t>(ctx.r8.u64);
+  const uint32_t r9 = static_cast<uint32_t>(ctx.r9.u64);
+  const uint32_t r10 = static_cast<uint32_t>(ctx.r10.u64);
+  uint32_t st0 = 0xFFFFFFFFu, st1 = 0xFFFFFFFFu, st2 = 0xFFFFFFFFu, st3 = 0xFFFFFFFFu;
+  if (ctx.r1.u32 >= borderlands::hooks::kMinGuestAddress) {
+    st0 = ReadGuestU32(ctx.r1.u32 + 0x8);
+    st1 = ReadGuestU32(ctx.r1.u32 + 0xC);
+    st2 = ReadGuestU32(ctx.r1.u32 + 0x10);
+    st3 = ReadGuestU32(ctx.r1.u32 + 0x14);
+  }
+
+  static std::atomic<uint32_t> s_logged{0};
+  const uint32_t n = s_logged.fetch_add(1, std::memory_order_relaxed) + 1;
+  // Load-failure path is rare; keep the first few and then throttle hard.
+  if (n <= 6 || n % 50 == 0) {
+    std::string s3, s4, s6, s8, s9;
+    if (r3 >= borderlands::hooks::kMinGuestAddress) {
+      s3 = ReadGuestCString(r3, 128);
+    }
+    if (r4 >= borderlands::hooks::kMinGuestAddress) {
+      s4 = ReadGuestCString(r4, 128);
+    }
+    if (r6 >= borderlands::hooks::kMinGuestAddress) {
+      s6 = ReadGuestCString(r6, 128);
+    }
+    if (r8 >= borderlands::hooks::kMinGuestAddress) {
+      s8 = PrintableGuestString(r8, 96);
+    }
+    if (r9 >= borderlands::hooks::kMinGuestAddress) {
+      s9 = PrintableGuestString(r9, 96);
+    }
+    REXKRNL_INFO(
+        "[borderlands][loadfail] n={} r3={:08X} r4={:08X} code={} r6={:08X} r7={:08X} "
+        "r8={:08X} r9={:08X} r10={:08X} st8={:08X} stC={:08X} st10={:08X} st14={:08X} "
+        "s3='{}' s4='{}' s6='{}' s8='{}' s9='{}'",
+        n, r3, r4, r5, r6, r7, r8, r9, r10, st0, st1, st2, st3, s3, s4, s6, s8, s9);
+  }
+
+  __imp__sub_82399A08(ctx, base);
+}
+
+REX_HOOK_RAW(sub_82399918) {
+  const uint32_t r3 = static_cast<uint32_t>(ctx.r3.u64);
+  const uint32_t r4 = static_cast<uint32_t>(ctx.r4.u64);
+  const uint32_t r5 = static_cast<uint32_t>(ctx.r5.u64);
+  const uint32_t r6 = static_cast<uint32_t>(ctx.r6.u64);
+
+  static std::atomic<uint32_t> s_logged2{0};
+  const uint32_t n = s_logged2.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n <= 6 || n % 50 == 0) {
+    std::string s3, s4, s6;
+    if (r3 >= borderlands::hooks::kMinGuestAddress) {
+      s3 = ReadGuestCString(r3, 256);
+    }
+    if (r4 >= borderlands::hooks::kMinGuestAddress) {
+      s4 = ReadGuestCString(r4, 256);
+    }
+    if (r6 >= borderlands::hooks::kMinGuestAddress) {
+      s6 = ReadGuestCString(r6, 128);
+    }
+    REXKRNL_INFO(
+        "[borderlands][loadfail] msg n={} r3={:08X} r4={:08X} code={} r6={:08X} "
+        "s3='{}' s4='{}' s6='{}'",
+        n, r3, r4, r5, r6, s3, s4, s6);
+  }
+
+  __imp__sub_82399918(ctx, base);
+}
+
+REX_HOOK_RAW(sub_83187428) {
+  // r3 = sem handle (guest), r4 = release count per NtReleaseSemaphore ABI.
+  const uint32_t h = static_cast<uint32_t>(ctx.r3.u64);
+  const uint32_t inc = static_cast<uint32_t>(ctx.r4.u64);
+  static std::atomic<uint32_t> s_rel{0};
+  const uint32_t n = s_rel.fetch_add(1, std::memory_order_relaxed) + 1;
+  // First few + every 200th: per-frame releases are hot during playback.
+  // lr identifies which of the 6 sub_83187428 call sites feeds the Bink
+  // consumer (vs other sems) — the EOS fix must target that caller.
+  if (n <= 4 || n % 200 == 0) {
+    auto* th = rex::system::XThread::GetCurrentThread();
+    const uint32_t tid = th ? th->thread_id() : 0;
+    const uint32_t lr = static_cast<uint32_t>(ctx.lr);
+    REXKRNL_INFO("[borderlands][feedrel] n={} tid={} sem={:08X} inc={} lr={:08X}", n, tid,
+                 h, inc, lr);
+  }
+  __imp__sub_83187428(ctx, base);
+}
+
+REX_HOOK_RAW(sub_831871F0) {
+  // Wakeup-assist path: fires only on the [r31+208]!=0 branch. Any hit here
+  // means the game itself tried to kick the consumer.
+  const uint32_t h = static_cast<uint32_t>(ctx.r3.u64);
+  static std::atomic<uint32_t> s_ev{0};
+  const uint32_t n = s_ev.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n <= 8) {
+    REXKRNL_INFO("[borderlands][feedev] n={} ev={:08X}", n, h);
+  }
+  __imp__sub_831871F0(ctx, base);
+}
+
+REX_HOOK_RAW(sub_8356CD08) {
+  // r3 = feeder object; [r3+60]->[+0] = sem handle released downstream.
+  // Dump the EOS-relevant words per caller path (lr tells them apart).
+  const uint32_t obj = static_cast<uint32_t>(ctx.r3.u64);
+  static std::atomic<uint32_t> s_tail{0};
+  const uint32_t n = s_tail.fetch_add(1, std::memory_order_relaxed) + 1;
+  // Releases are hot (~32k/movie): first few + every 500th.
+  if (n <= 4 || n % 500 == 0) {
+    const uint32_t lr = static_cast<uint32_t>(ctx.lr);
+    auto* th = rex::system::XThread::GetCurrentThread();
+    const uint32_t tid = th ? th->thread_id() : 0;
+    const uint32_t p60 = ReadGuestU32(obj + 60);
+    const uint32_t w280 = ReadGuestU32(obj + 280);
+    const uint32_t w200 = ReadGuestU32(obj + 200);
+    const uint32_t w196 = ReadGuestU32(obj + 196);
+    const uint32_t w12 = ReadGuestU32(obj + 12);
+    REXKRNL_INFO(
+        "[borderlands][feedtail] n={} tid={} obj={:08X} lr={:08X} [60]={:08X} "
+        "[280]={} [200]={} [196]={} [12]={}",
+        n, tid, obj, lr, p60, w280, w200, w196, w12);
+  }
+  __imp__sub_8356CD08(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_8355D4B8);
+namespace rex::kernel::xboxkrnl {
+void BinkNoteMovieObj(uint32_t o);
+void BinkQueueStopApc();
+}  // namespace rex::kernel::xboxkrnl
+REX_HOOK_RAW(sub_8355D4B8) {
+  // r3 = per-movie object (heap). Entry guard needs [r3+280]!=0; the body
+  // clears it per pass (36952). Last pre-silence values show what EOS took.
+  const uint32_t obj = static_cast<uint32_t>(ctx.r3.u64);
+  rex::kernel::xboxkrnl::BinkNoteMovieObj(obj);
+  static std::atomic<uint32_t> s_mov{0};
+  const uint32_t n = s_mov.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n <= 4 || n % 500 == 0) {
+    auto* th = rex::system::XThread::GetCurrentThread();
+    const uint32_t tid = th ? th->thread_id() : 0;
+    REXKRNL_INFO(
+        "[borderlands][feedmov] n={} tid={} obj={:08X} [280]={} [200]={} [196]={} "
+        "[12]={} [284]={} [1240]={}",
+        n, tid, obj, ReadGuestU32(obj + 280), ReadGuestU32(obj + 200),
+        ReadGuestU32(obj + 196), ReadGuestU32(obj + 12), ReadGuestU32(obj + 284),
+        ReadGuestU32(obj + 1240));
+  }
+  __imp__sub_8355D4B8(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_831CCE38);
+REX_HOOK_RAW(sub_831CCE38) {
+  // BinkClose-equivalent destructor. Logs which movie object closes (compare
+  // with the feedmov obj, e.g. 0x42FF06E0) and when relative to the freeze.
+  const uint32_t obj = static_cast<uint32_t>(ctx.r3.u64);
+  static std::atomic<uint32_t> s_close{0};
+  const uint32_t n = s_close.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n <= 8) {
+    auto* th = rex::system::XThread::GetCurrentThread();
+    const uint32_t tid = th ? th->thread_id() : 0;
+    const uint32_t lr = static_cast<uint32_t>(ctx.lr);
+    REXKRNL_INFO("[borderlands][movieclose] n={} tid={} obj={:08X} lr={:08X}", n, tid, obj,
+                 lr);
+  }
+  __imp__sub_831CCE38(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_8355F888);
+REX_HOOK_RAW(sub_8355F888) {
+  // One level above the movie feeder: the 8355F888 inner pump (FAA8 loop).
+  // If this still fires at the freeze, the pump is alive-but-gated (dump its
+  // [280]/[12]); if silent, the pump itself exited upstream.
+  const uint32_t obj = static_cast<uint32_t>(ctx.r3.u64);
+  static std::atomic<uint32_t> s_pump{0};
+  const uint32_t n = s_pump.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n <= 4 || n % 500 == 0) {
+    auto* th = rex::system::XThread::GetCurrentThread();
+    const uint32_t tid = th ? th->thread_id() : 0;
+    const uint32_t lr = static_cast<uint32_t>(ctx.lr);
+    REXKRNL_INFO("[borderlands][pumpup] n={} tid={} r3={:08X} lr={:08X} [280]={} [12]={} "
+                 "[1240]={} [28]={}",
+                 n, tid, obj, lr, ReadGuestU32(obj + 280), ReadGuestU32(obj + 12),
+                 ReadGuestU32(obj + 1240), ReadGuestU32(obj + 28));
+  }
+  __imp__sub_8355F888(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_82575A98);
+REX_HOOK_RAW(sub_82575A98) {
+  // Game-side streaming tick (calls the 8355F6C8->8355F020->8355D4B8 feeder
+  // chain with r3=[r30+72]). Entry log shows whether the game still ticks the
+  // movie feeder at the freeze; compare counts vs feedmov (8355D4B8).
+  static std::atomic<uint32_t> s_tick{0};
+  const uint32_t n = s_tick.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n <= 4 || n % 500 == 0) {
+    auto* th = rex::system::XThread::GetCurrentThread();
+    const uint32_t tid = th ? th->thread_id() : 0;
+    const uint32_t lr = static_cast<uint32_t>(ctx.lr);
+    const uint32_t r30 = static_cast<uint32_t>(ctx.r4.u64);
+    REXKRNL_INFO("[borderlands][movietick] n={} tid={} lr={:08X} r30={:08X} [r30+72]={:08X} "
+                 "[r30+84]={}",
+                 n, tid, lr, r30, ReadGuestU32(r30 + 72), ReadGuestU32(r30 + 84));
+  }
+  __imp__sub_82575A98(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_8355F388);
+REX_HOOK_RAW(sub_8355F388) {
+  // Mid-level feeder caller (calls sub_8355D4B8; called by sub_83559618).
+  // pumpup (8355F888) and movietick (82575A98) never fired all session, so
+  // this is the suspected live path. Throttled entry log + lr.
+  static std::atomic<uint32_t> s_mid{0};
+  const uint32_t n = s_mid.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n <= 4 || n % 500 == 0) {
+    auto* th = rex::system::XThread::GetCurrentThread();
+    const uint32_t tid = th ? th->thread_id() : 0;
+    const uint32_t lr = static_cast<uint32_t>(ctx.lr);
+    REXKRNL_INFO("[borderlands][feedmid] n={} tid={} lr={:08X} r3={:08X}", n, tid, lr,
+                 static_cast<uint32_t>(ctx.r3.u64));
+  }
+  __imp__sub_8355F388(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_8355D600);
+REX_HOOK_RAW(sub_8355D600) {
+  // Second direct caller of sub_8355D4B8 (multi-site in 54.cpp + callers in
+  // 141/241/69.cpp). Same throttled entry shape as feedmid.
+  static std::atomic<uint32_t> s_mid2{0};
+  const uint32_t n = s_mid2.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n <= 4 || n % 500 == 0) {
+    auto* th = rex::system::XThread::GetCurrentThread();
+    const uint32_t tid = th ? th->thread_id() : 0;
+    const uint32_t lr = static_cast<uint32_t>(ctx.lr);
+    REXKRNL_INFO("[borderlands][feedmid2] n={} tid={} lr={:08X} r3={:08X}", n, tid, lr,
+                 static_cast<uint32_t>(ctx.r3.u64));
+  }
+  __imp__sub_8355D600(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_8355F6D0);
+REX_HOOK_RAW(sub_8355F6D0) {
+  // Validation funnel -> sub_8355D600. Entry + lr identifies the live caller
+  // (51.cpp sites vs 241/274 cold paths) and whether IT goes silent first.
+  static std::atomic<uint32_t> s_mid3{0};
+  const uint32_t n = s_mid3.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n <= 4 || n % 500 == 0) {
+    auto* th = rex::system::XThread::GetCurrentThread();
+    const uint32_t tid = th ? th->thread_id() : 0;
+    const uint32_t lr = static_cast<uint32_t>(ctx.lr);
+    REXKRNL_INFO("[borderlands][feedmid3] n={} tid={} lr={:08X} r3={:08X}", n, tid, lr,
+                 static_cast<uint32_t>(ctx.r3.u64));
+  }
+  __imp__sub_8355F6D0(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_83559618);
+REX_HOOK_RAW(sub_83559618) {
+  // Caller of sub_8355F388 (single site, 169.cpp). Same entry+lr shape.
+  static std::atomic<uint32_t> s_mid4{0};
+  const uint32_t n = s_mid4.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n <= 4 || n % 500 == 0) {
+    auto* th = rex::system::XThread::GetCurrentThread();
+    const uint32_t tid = th ? th->thread_id() : 0;
+    const uint32_t lr = static_cast<uint32_t>(ctx.lr);
+    REXKRNL_INFO("[borderlands][feedmid4] n={} tid={} lr={:08X} r3={:08X}", n, tid, lr,
+                 static_cast<uint32_t>(ctx.r3.u64));
+  }
+  __imp__sub_83559618(ctx, base);
+}
+
+// TEMP PROBE (BL2 movie-stop handshake, REVERT before release): the movie
+// clock loop exits only when global 0x83A096F0 ([-26896] from lis -31839)
+// becomes zero. sub_824D85F8 is the only writer that clears it, after
+// sub_824D8E20; log entry/exit to see whether EOS ever reaches this stop.
+REX_EXTERN(__imp__sub_824D85F8);
+REX_HOOK_RAW(sub_824D85F8) {
+  constexpr uint32_t kMovieActive = 0x83A096F0u;
+  constexpr uint32_t kMovieStopObj = 0x83A0971Cu;
+  static std::atomic<uint32_t> s_stop{0};
+  const uint32_t n = s_stop.fetch_add(1, std::memory_order_relaxed) + 1;
+  auto* th = rex::system::XThread::GetCurrentThread();
+  const uint32_t tid = th ? th->thread_id() : 0;
+  const uint32_t lr = static_cast<uint32_t>(ctx.lr);
+  const uint32_t before = ReadGuestU32(kMovieActive);
+  if (n <= 8) {
+    REXKRNL_INFO("[borderlands][moviestop] n={} tid={} lr={:08X} enter flag={} obj={:08X}", n,
+                 tid, lr, before, ReadGuestU32(kMovieStopObj));
+  }
+  __imp__sub_824D85F8(ctx, base);
+  if (n <= 8) {
+    REXKRNL_INFO("[borderlands][moviestop] n={} tid={} exit flag={}", n, tid,
+                 ReadGuestU32(kMovieActive));
+  }
+}
+
+// TEMP REVIVAL (BL2 movie-stop call, REVERT before release): the game never
+// calls sub_824D85F8 at EOS. After the movie clock wrapper returns, invoke the
+// guest stop function from the movie thread and let it run the normal teardown
+// (sub_824D8E20 joins the already-terminated workers, then clears the flag and
+// destroys the player object). One hypothesis: the missing stop call is the
+// game-side LoadMap completion signal.
+REX_EXTERN(__imp__sub_831966C0);
+REX_HOOK_RAW(sub_831966C0) {
+  static std::atomic<uint32_t> s_wrap{0};
+  const uint32_t n = s_wrap.fetch_add(1, std::memory_order_relaxed) + 1;
+  const uint32_t w5 = static_cast<uint32_t>(ctx.r5.u64);
+  const uint32_t w6 = static_cast<uint32_t>(ctx.r6.u64);
+  const uint32_t w7 = static_cast<uint32_t>(ctx.r7.u64);
+  const uint32_t w8 = static_cast<uint32_t>(ctx.r8.u64);
+  const bool interesting =
+      w5 == 0x823CA508u || w6 == 0x823CA508u || w7 == 0x823CA508u || w8 == 0x823CA508u ||
+      w5 == 0x8356CD28u || w6 == 0x8356CD28u || w7 == 0x8356CD28u || w8 == 0x8356CD28u;
+  if (interesting || n <= 16 || n % 64 == 0) {
+    auto* th = rex::system::XThread::GetCurrentThread();
+    const uint32_t tid = th ? th->thread_id() : 0;
+    REXKRNL_INFO("[borderlands][threadwrap] n={} tid={} r3={:08X} r4={:08X} r5={:08X} r6={:08X} "
+                 "r7={:08X} r8={:08X} r9={:08X}",
+                 n, tid, static_cast<uint32_t>(ctx.r3.u64), static_cast<uint32_t>(ctx.r4.u64),
+                 w5, w6, w7, w8, static_cast<uint32_t>(ctx.r9.u64));
+  }
+  __imp__sub_831966C0(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_824D84E0);
+REX_HOOK_RAW(sub_824D84E0) {
+  static std::atomic<uint32_t> s_start{0};
+  const uint32_t n = s_start.fetch_add(1, std::memory_order_relaxed) + 1;
+  auto* th = rex::system::XThread::GetCurrentThread();
+  const uint32_t tid = th ? th->thread_id() : 0;
+  const uint32_t lr = static_cast<uint32_t>(ctx.lr);
+  if (n <= 16) {
+    REXKRNL_INFO("[borderlands][moviestart] n={} tid={} lr={:08X} flag={} obj={:08X}", n, tid, lr,
+                 ReadGuestU32(0x83A096F0u), ReadGuestU32(0x83A0971Cu));
+  }
+  __imp__sub_824D84E0(ctx, base);
+  if (n <= 16) {
+    REXKRNL_INFO("[borderlands][moviestart] n={} tid={} returned flag={} obj={:08X}", n, tid,
+                 ReadGuestU32(0x83A096F0u), ReadGuestU32(0x83A0971Cu));
+  }
+}
+
+REX_EXTERN(__imp__sub_82372C20);
+REX_HOOK_RAW(sub_82372C20) {
+  static std::atomic<uint32_t> s_prod{0};
+  const uint32_t n = s_prod.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n <= 8 || n % 100 == 0) {
+    auto* th = rex::system::XThread::GetCurrentThread();
+    const uint32_t tid = th ? th->thread_id() : 0;
+    REXKRNL_INFO("[borderlands][f1prod] n={} tid={} r3={:08X} r4={:08X} r5={:08X} g={:08X}", n,
+                 tid, static_cast<uint32_t>(ctx.r3.u64), static_cast<uint32_t>(ctx.r4.u64),
+                 static_cast<uint32_t>(ctx.r5.u64), ReadGuestU32(0x839F7714u));
+  }
+  __imp__sub_82372C20(ctx, base);
+}
+
+// TEMP A/B hook disabled: 0x82A29D08 is deliberately unregistered again in the
+// tracked manifest, so the generated symbol is not linked. Re-enable only with
+// the temporary manifest registration for a fatal-capture run.
+#if 0
+REX_EXTERN(__imp__sub_82A29D08);
+REX_HOOK_RAW(sub_82A29D08) {
+  // Virtual accessor called through [object+0x90] (return LR 0x824450D4).
+  // Body: [r4+0x18]++ ; [r5] = [r3+0x94]. Log whether the advanced Code and
+  // written value are valid at the post-movie script transition.
+  const uint32_t obj = static_cast<uint32_t>(ctx.r3.u64);
+  const uint32_t frame = static_cast<uint32_t>(ctx.r4.u64);
+  const uint32_t out = static_cast<uint32_t>(ctx.r5.u64);
+  static std::atomic<uint32_t> s_acc{0};
+  const uint32_t n = s_acc.fetch_add(1, std::memory_order_relaxed) + 1;
+  auto* th = rex::system::XThread::GetCurrentThread();
+  const uint32_t tid = th ? th->thread_id() : 0;
+  const uint32_t field94 = ReadGuestU32(obj + 0x94);
+  const uint32_t code = ReadGuestU32(frame + 0x18);
+  const bool interesting = n <= 8 || (code >= 0x416E9000u && code < 0x416EA000u) ||
+                           (field94 >= 0x416E9000u && field94 < 0x416EA000u);
+  if (interesting) {
+    REXKRNL_INFO("[borderlands][a29d08] n={} tid={} obj={:08X} frame={:08X} out={:08X} "
+                 "field94={:08X} code={:08X} outval={:08X}",
+                 n, tid, obj, frame, out, field94, code, ReadGuestU32(out));
+  }
+  __imp__sub_82A29D08(ctx, base);
+  if (interesting) {
+    REXKRNL_INFO("[borderlands][a29d08] after n={} code={:08X} outval={:08X}", n,
+                 ReadGuestU32(frame + 0x18), ReadGuestU32(out));
+    REXKRNL_INFO("[borderlands][a29d08] field94 +0={:08X} +4={:08X} +8={:08X} +C={:08X} "
+                 "+10={:08X} +14={:08X} +18={:08X} +1C={:08X} +20={:08X} +24={:08X} "
+                 "+28={:08X} +2C={:08X} +30={:08X} +34={:08X} +38={:08X} +3C={:08X}",
+                 ReadGuestU32(field94 + 0x00), ReadGuestU32(field94 + 0x04),
+                 ReadGuestU32(field94 + 0x08), ReadGuestU32(field94 + 0x0C),
+                 ReadGuestU32(field94 + 0x10), ReadGuestU32(field94 + 0x14),
+                 ReadGuestU32(field94 + 0x18), ReadGuestU32(field94 + 0x1C),
+                 ReadGuestU32(field94 + 0x20), ReadGuestU32(field94 + 0x24),
+                 ReadGuestU32(field94 + 0x28), ReadGuestU32(field94 + 0x2C),
+                 ReadGuestU32(field94 + 0x30), ReadGuestU32(field94 + 0x34),
+                 ReadGuestU32(field94 + 0x38), ReadGuestU32(field94 + 0x3C));
+    REXKRNL_INFO("[borderlands][a29d08] field94 +40={:08X} +44={:08X} +48={:08X} +4C={:08X} "
+                 "+50={:08X} +54={:08X} +58={:08X} +5C={:08X} +60={:08X} +64={:08X} "
+                 "+68={:08X} +6C={:08X} +70={:08X} +74={:08X} +78={:08X} +7C={:08X}",
+                 ReadGuestU32(field94 + 0x40), ReadGuestU32(field94 + 0x44),
+                 ReadGuestU32(field94 + 0x48), ReadGuestU32(field94 + 0x4C),
+                 ReadGuestU32(field94 + 0x50), ReadGuestU32(field94 + 0x54),
+                 ReadGuestU32(field94 + 0x58), ReadGuestU32(field94 + 0x5C),
+                 ReadGuestU32(field94 + 0x60), ReadGuestU32(field94 + 0x64),
+                 ReadGuestU32(field94 + 0x68), ReadGuestU32(field94 + 0x6C),
+                 ReadGuestU32(field94 + 0x70), ReadGuestU32(field94 + 0x74),
+                 ReadGuestU32(field94 + 0x78), ReadGuestU32(field94 + 0x7C));
+    REXKRNL_INFO("[borderlands][a29d08] owner +0={:08X} +4={:08X} +8={:08X} +C={:08X} "
+                 "+10={:08X} +14={:08X} +18={:08X} +1C={:08X} +20={:08X} +24={:08X} "
+                 "+28={:08X} +2C={:08X} +30={:08X} +34={:08X} +38={:08X} +3C={:08X}",
+                 ReadGuestU32(obj + 0x00), ReadGuestU32(obj + 0x04),
+                 ReadGuestU32(obj + 0x08), ReadGuestU32(obj + 0x0C),
+                 ReadGuestU32(obj + 0x10), ReadGuestU32(obj + 0x14),
+                 ReadGuestU32(obj + 0x18), ReadGuestU32(obj + 0x1C),
+                 ReadGuestU32(obj + 0x20), ReadGuestU32(obj + 0x24),
+                 ReadGuestU32(obj + 0x28), ReadGuestU32(obj + 0x2C),
+                 ReadGuestU32(obj + 0x30), ReadGuestU32(obj + 0x34),
+                 ReadGuestU32(obj + 0x38), ReadGuestU32(obj + 0x3C));
+    const uint32_t f94_4 = ReadGuestU32(field94 + 0x04);
+    const uint32_t f94_10 = ReadGuestU32(field94 + 0x10);
+    const uint32_t f94_28 = ReadGuestU32(field94 + 0x28);
+    const uint32_t f94_34 = ReadGuestU32(field94 + 0x34);
+    const uint32_t f94_38 = ReadGuestU32(field94 + 0x38);
+    const uint32_t own_4 = ReadGuestU32(obj + 0x04);
+    const uint32_t own_28 = ReadGuestU32(obj + 0x28);
+    const uint32_t own_3C = ReadGuestU32(obj + 0x3C);
+    REXKRNL_INFO("[borderlands][a29d08] names f94_4={:08X} '{}' f94_10={:08X} '{}' "
+                 "f94_28={:08X} '{}' f94_34={:08X} '{}' f94_38={:08X} '{}' own_4={:08X} '{}' "
+                 "own_28={:08X} '{}' own_3C={:08X} '{}'",
+                 f94_4, PrintableGuestString(f94_4, 96), f94_10,
+                 PrintableGuestString(f94_10, 96), f94_28, PrintableGuestString(f94_28, 96),
+                 f94_34, PrintableGuestString(f94_34, 96), f94_38,
+                 PrintableGuestString(f94_38, 96), own_4, PrintableGuestString(own_4, 96),
+                 own_28, PrintableGuestString(own_28, 96), own_3C,
+                 PrintableGuestString(own_3C, 96));
+    REXKRNL_INFO("[borderlands][a29d08] hex f94_4={} f94_10={} f94_28={} own_4={} own_3C={}",
+                 HexGuestBytes(f94_4, 32), HexGuestBytes(f94_10, 32),
+                 HexGuestBytes(f94_28, 32), HexGuestBytes(own_4, 32),
+                 HexGuestBytes(own_3C, 32));
+  }
+}
+#endif
+
+REX_EXTERN(__imp__sub_82371E98);
+REX_HOOK_RAW(sub_82371E98) {
+  // Bytecode dispatch table entry for opcode 4 (also 12/21/24). At entry the
+  // dispatcher passes r3=UObject, r4=FFrame, r6=opcode. The handler itself
+  // reads token=*(u8*)([FFrame+0x18]-1) and calls sub_82397C50(line 761,
+  // "Unknown code token %02X", token). Dump the frame and the bytes around the
+  // failing cursor so the owning script function/package can be identified.
+  const uint32_t fframe = static_cast<uint32_t>(ctx.r4.u64);
+  const uint32_t uobject = static_cast<uint32_t>(ctx.r3.u64);
+  const uint32_t cursor = ReadGuestU32(fframe + 0x18);
+  const uint32_t token = static_cast<uint32_t>(ctx.r6.u64) & 0xFFu;
+  const uint32_t start = cursor >= 24u ? cursor - 24u : 0u;
+  const uint32_t len = cursor >= 24u ? 56u : 32u;
+  static std::atomic<uint32_t> s_bad{0};
+  const uint32_t n = s_bad.fetch_add(1, std::memory_order_relaxed) + 1;
+  auto* th = rex::system::XThread::GetCurrentThread();
+  const uint32_t tid = th ? th->thread_id() : 0;
+  REXKRNL_INFO("[borderlands][f1bad] n={} tid={} fframe={:08X} uobject={:08X} cursor={:08X} "
+               "token={} line=761 fmt=820D2AAC bytes={}",
+               n, tid, fframe, uobject, cursor, token, HexGuestBytes(start, len));
+  REXKRNL_INFO("[borderlands][f1bad] frame +0={:08X} +4={:08X} +8={:08X} +C={:08X} +10={:08X} "
+               "+14={:08X} +18={:08X} +1C={:08X} +20={:08X} +24={:08X} +28={:08X} +2C={:08X} "
+               "+30={:08X} +34={:08X} +38={:08X} +3C={:08X}",
+               ReadGuestU32(fframe + 0x00), ReadGuestU32(fframe + 0x04),
+               ReadGuestU32(fframe + 0x08), ReadGuestU32(fframe + 0x0C),
+               ReadGuestU32(fframe + 0x10), ReadGuestU32(fframe + 0x14),
+               ReadGuestU32(fframe + 0x18), ReadGuestU32(fframe + 0x1C),
+               ReadGuestU32(fframe + 0x20), ReadGuestU32(fframe + 0x24),
+               ReadGuestU32(fframe + 0x28), ReadGuestU32(fframe + 0x2C),
+               ReadGuestU32(fframe + 0x30), ReadGuestU32(fframe + 0x34),
+               ReadGuestU32(fframe + 0x38), ReadGuestU32(fframe + 0x3C));
+  REXKRNL_INFO("[borderlands][f1bad] object +0={:08X} +4={:08X} +8={:08X} +C={:08X} +10={:08X} "
+               "+14={:08X} +18={:08X} +1C={:08X} +20={:08X} +24={:08X} +28={:08X} +2C={:08X} "
+               "+30={:08X} +34={:08X} +38={:08X} +3C={:08X}",
+               ReadGuestU32(uobject + 0x00), ReadGuestU32(uobject + 0x04),
+               ReadGuestU32(uobject + 0x08), ReadGuestU32(uobject + 0x0C),
+               ReadGuestU32(uobject + 0x10), ReadGuestU32(uobject + 0x14),
+               ReadGuestU32(uobject + 0x18), ReadGuestU32(uobject + 0x1C),
+               ReadGuestU32(uobject + 0x20), ReadGuestU32(uobject + 0x24),
+               ReadGuestU32(uobject + 0x28), ReadGuestU32(uobject + 0x2C),
+               ReadGuestU32(uobject + 0x30), ReadGuestU32(uobject + 0x34),
+               ReadGuestU32(uobject + 0x38), ReadGuestU32(uobject + 0x3C));
+  const uint32_t node = ReadGuestU32(fframe + 0x10);
+  const uint32_t obj4 = ReadGuestU32(uobject + 0x04);
+  const uint32_t obj10 = ReadGuestU32(uobject + 0x10);
+  const uint32_t obj14 = ReadGuestU32(uobject + 0x14);
+  const uint32_t obj28 = ReadGuestU32(uobject + 0x28);
+  const uint32_t obj34 = ReadGuestU32(uobject + 0x34);
+  const uint32_t obj38 = ReadGuestU32(uobject + 0x38);
+  REXKRNL_INFO("[borderlands][f1bad] node={:08X} node_str='{}' obj4={:08X} obj4_str='{}' "
+               "obj10={:08X} obj10_str='{}' obj14={:08X} obj14_str='{}' obj28={:08X} "
+               "obj28_str='{}' obj34={:08X} obj34_str='{}' obj38={:08X} obj38_str='{}'",
+               node, PrintableGuestString(node, 96), obj4, PrintableGuestString(obj4, 96),
+               obj10, PrintableGuestString(obj10, 96), obj14, PrintableGuestString(obj14, 96),
+               obj28, PrintableGuestString(obj28, 96), obj34, PrintableGuestString(obj34, 96),
+               obj38, PrintableGuestString(obj38, 96));
+  REXKRNL_INFO("[borderlands][f1bad] node +0={:08X} +4={:08X} +8={:08X} +C={:08X} +10={:08X} "
+               "+14={:08X} +18={:08X} +1C={:08X} +20={:08X} +24={:08X} +28={:08X} +2C={:08X} "
+               "+30={:08X} +34={:08X} +38={:08X} +3C={:08X}",
+               ReadGuestU32(node + 0x00), ReadGuestU32(node + 0x04),
+               ReadGuestU32(node + 0x08), ReadGuestU32(node + 0x0C),
+               ReadGuestU32(node + 0x10), ReadGuestU32(node + 0x14),
+               ReadGuestU32(node + 0x18), ReadGuestU32(node + 0x1C),
+               ReadGuestU32(node + 0x20), ReadGuestU32(node + 0x24),
+               ReadGuestU32(node + 0x28), ReadGuestU32(node + 0x2C),
+               ReadGuestU32(node + 0x30), ReadGuestU32(node + 0x34),
+               ReadGuestU32(node + 0x38), ReadGuestU32(node + 0x3C));
+  const uint32_t node4 = ReadGuestU32(node + 0x04);
+  const uint32_t nodeC = ReadGuestU32(node + 0x0C);
+  const uint32_t node3C = ReadGuestU32(node + 0x3C);
+  REXKRNL_INFO(
+      "[borderlands][f1bad] deref node4={:08X}->{:08X} '{}' nodeC={:08X}->{:08X} '{}' "
+      "node3C={:08X}->{:08X} '{}' obj4={:08X}->{:08X} '{}' obj10={:08X}->{:08X} '{}' "
+      "obj14={:08X}->{:08X} '{}' obj28={:08X}->{:08X} '{}'",
+      node4, ReadGuestU32(node4), PrintableGuestString(ReadGuestU32(node4), 96), nodeC,
+      ReadGuestU32(nodeC), PrintableGuestString(ReadGuestU32(nodeC), 96), node3C,
+      ReadGuestU32(node3C), PrintableGuestString(ReadGuestU32(node3C), 96), obj4,
+      ReadGuestU32(obj4), PrintableGuestString(ReadGuestU32(obj4), 96), obj10,
+      ReadGuestU32(obj10), PrintableGuestString(ReadGuestU32(obj10), 96), obj14,
+      ReadGuestU32(obj14), PrintableGuestString(ReadGuestU32(obj14), 96), obj28,
+      ReadGuestU32(obj28), PrintableGuestString(ReadGuestU32(obj28), 96));
+  __imp__sub_82371E98(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_82443F40);
+REX_HOOK_RAW(sub_82443F40) {
+  static std::atomic<uint32_t> s_tick{0};
+  const uint32_t n = s_tick.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n <= 8 || n % 500 == 0) {
+    auto* th = rex::system::XThread::GetCurrentThread();
+    const uint32_t tid = th ? th->thread_id() : 0;
+    const uint32_t obj = static_cast<uint32_t>(ctx.r3.u64);
+    const uint32_t state_ptr = (obj >= borderlands::hooks::kMinGuestAddress)
+                                   ? ReadGuestU32(obj + 24)
+                                   : 0xFFFFFFFFu;
+    const uint32_t state = (state_ptr >= borderlands::hooks::kMinGuestAddress &&
+                            state_ptr != 0xFFFFFFFFu)
+                               ? ReadGuestU32(state_ptr)
+                               : 0xFFFFFFFFu;
+    REXKRNL_INFO("[borderlands][streamtick] n={} tid={} obj={:08X} state_ptr={:08X} state={} "
+                 "byte={}",
+                 n, tid, obj, state_ptr, state, state >> 24);
+  }
+  __imp__sub_82443F40(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_824D84B8);
+REX_HOOK_RAW(sub_824D84B8) {
+  static std::atomic<uint32_t> s_stopcall{0};
+  const uint32_t n = s_stopcall.fetch_add(1, std::memory_order_relaxed) + 1;
+  auto* th = rex::system::XThread::GetCurrentThread();
+  const uint32_t tid = th ? th->thread_id() : 0;
+  WriteGuestU32(0x8397CB78u, 0x8BADF00Du);
+  if (n <= 8) {
+    REXKRNL_INFO("[borderlands][sentinel] producer slot armed at movie entry tid={}", tid);
+  }
+  __imp__sub_824D84B8(ctx, base);
+  // At boot the startup movie's stop object is null; calling stop there hangs
+  // inside sub_824D8E20. Only run the teardown for a real movie player object.
+  const uint32_t stop_obj = ReadGuestU32(0x83A0971Cu);
+  if (stop_obj == 0 || stop_obj == 0xFFFFFFFFu) {
+    if (n <= 8) {
+      REXKRNL_INFO("[borderlands][stopcall] n={} tid={} skip: no stop object", n, tid);
+    }
+    return;
+  }
+  // The diagnostic nudge clears 0x83A096F0 to let the clock loop exit; restore
+  // it so sub_824D85F8 takes the full teardown path instead of early-returning.
+  const uint32_t flag_after_clock = ReadGuestU32(0x83A096F0u);
+  if (flag_after_clock == 0) {
+    const bool restored = WriteGuestU32(0x83A096F0u, 1);
+    if (n <= 8) {
+      REXKRNL_INFO("[borderlands][stopcall] n={} tid={} restore flag 0->1 ok={}", n, tid,
+                   restored);
+    }
+  }
+  if (n <= 8) {
+    REXKRNL_INFO("[borderlands][stopcall] n={} tid={} queue game-thread APC flag={} obj={:08X}", n,
+                 tid, ReadGuestU32(0x83A096F0u), stop_obj);
+  }
+  rex::kernel::xboxkrnl::BinkQueueStopApc();
+  if (n <= 8) {
+    REXKRNL_INFO("[borderlands][stopcall] n={} tid={} APC queued flag={}", n, tid,
+                 ReadGuestU32(0x83A096F0u));
+  }
+}

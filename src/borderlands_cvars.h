@@ -1,0 +1,39 @@
+// borderlands - project-side compatibility toggles.
+//
+// These gate the bring-up workarounds in src/. Defaults preserve the behavior
+// that reached the current Windows/Android milestones; set one to false in
+// borderlands.toml or --<name>=false to A/B it without a rebuild.
+#pragma once
+
+#include <rex/cvar.h>
+
+// Startup/intro movie playlist skip (movies_intro_skip.cpp).
+REXCVAR_DECLARE(bool, bl_intro_skip);
+// Empty Movies\.bik -> Attract.bik rewrite (movies_empty_basename_guard.cpp).
+REXCVAR_DECLARE(bool, bl_movie_basename_rewrite);
+// MenuMap.umap -> CookedXbox360/Menumap.xxx rewrite.
+REXCVAR_DECLARE(bool, bl_menumap_rewrite);
+// Suppress XamShowDirtyDiscErrorUI (which exits in the SDK).
+REXCVAR_DECLARE(bool, bl_dirty_disc_suppress);
+// Suppress the noreturn XamLoaderLaunchTitle/TerminateTitle exits.
+REXCVAR_DECLARE(bool, bl_loader_exit_suppress);
+// Deterministic XamContent mount/package stubs.
+REXCVAR_DECLARE(bool, bl_package_mount_stub);
+// Deterministic XamMediaVerification* success.
+REXCVAR_DECLARE(bool, bl_media_verify_success);
+// Deterministic storage-device id (0x1) stubs.
+REXCVAR_DECLARE(bool, bl_device_id_stub);
+// Deterministic XamVoiceSetMicArrayIdleUsers success.
+REXCVAR_DECLARE(bool, bl_voice_micarray_stub);
+// Force XexCheckExecutablePrivilege 11/23 to 0.
+REXCVAR_DECLARE(bool, bl_xex_privilege_override);
+// Pre-signal the XamTaskSchedule mount gate event 0x8394D078.
+REXCVAR_DECLARE(bool, bl_mount_presignal);
+// Kick the TID11 work-queue wait on 0x400088CC.
+REXCVAR_DECLARE(bool, bl_workqueue_kick);
+// Serialize XamInput* calls around InputSystem::RefreshDevices().
+REXCVAR_DECLARE(bool, bl_input_lock);
+// Intern XamContentCreate* root names into process-lifetime storage.
+REXCVAR_DECLARE(bool, bl_content_root_intern);
+// Pin game threads to the middle CPU cluster (Android only). Default off.
+REXCVAR_DECLARE(bool, bl_thread_pin_middle);

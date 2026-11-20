@@ -1,0 +1,229 @@
+# Borderlands 2 — Android arm64
+
+An Android arm64 build of the Borderlands 2 ReXGlue recompilation: SDL3
+window/input/audio, the Xenos GPU plugin on Vulkan, and the recompiled game in
+`libmain.so`.
+
+The APK contains **no game code or data**. Build it against your own extracted
+copy of the game (`game/default.xex`, `game/nxeart`, `game/WillowGame/`). The
+current development tree already has `game.iso` and these extracted files; see
+[../game/README.md](../game/README.md). ReXGlue consumes the extracted XEX, not
+the ISO.
+
+The `goty` in manifest, gap-file, and script names is a legacy identifier; the
+current Android target is Borderlands 2.
+
+## 1. Get an Android-enabled ReXGlue SDK
+
+The Android platform layer is not in the upstream 0.10.0 release. The build
+uses the BSD-3-Clause `sdk/` tree from
+[Gabrick75/fh2-recompiled](https://github.com/Gabrick75/fh2-recompiled), which
+is ReXGlue v0.10.0 (commit `c94f5eb`) plus Android arm64 support (SDL shared
+library, `ASharedMemory` guest memory, arm64 fibers, ANativeWindow surface,
+signal-handler chaining, Android GPU driver loading) and ARM memory barriers in
+the code generator.
+
+```sh
+android/fetch_sdk.sh          # clones that tree into tools/rexglue-sdk-android
+```
+
+`REXSDK_DIR` overrides the location. This script replaces the destination, so
+back up local SDK work before running it.
+
+The [Turnip BC1 rebind patch](patches/turnip-native-bc1-rebind.patch) preserves
+the sky workaround outside the local SDK tree. To apply it to a compatible
+pre-workaround SDK, run the dry run first, then apply it from the repo root:
+
+```sh
+sdk=${REXSDK_DIR:-tools/rexglue-sdk-android}
+patch --dry-run --forward --fuzz=0 -d "$sdk" -p1 < android/patches/turnip-native-bc1-rebind.patch
+patch --forward --fuzz=0 -d "$sdk" -p1 < android/patches/turnip-native-bc1-rebind.patch
+```
+
+`fetch_sdk.sh` does not apply the patch. It was tested against the port's
+pre-M36 SDK and does not reproduce the other local rendering fixes.
+
+## 2. Generate the recompiled code (host)
+
+Codegen is a host x86-64 tool and is not cross-compiled. Use the **0.10.0**
+ReXGlue code generator that matches the SDK, then run the Borderlands 2 wrapper:
+
+```sh
+android/codegen_goty.sh
+```
+
+The legacy-named wrapper uses `borderlands_goty_manifest.toml` and defaults to
+`tools/rexglue-sdk-android/out/linux-amd64/rexglue`; set `REXGLUE` to override
+the host binary. It forces a full run, writes `generated/default/` (gitignored),
+splits the registry, applies required post-codegen branch fixes, and preserves
+unchanged timestamps for incremental builds.
+
+## 3. Build and install
+
+```sh
+ANDROID_HOME=/opt/android-sdk \
+ANDROID_NDK_HOME=/opt/android-sdk/ndk/29.0.14206865 \
+  android/build_apk.sh install
+```
+
+The script configures the NDK toolchain (arm64-v8a, API 29, `armv8.2-a`,
+16 KB pages), builds `libmain.so`, `librexruntime.so`, `librexgpu-xenos.so`,
+`libSDL3.so`, compiles SDLActivity + `BorderlandsActivity`, and packs/signs
+the APK. Output: `build/android/borderlands.apk`.
+
+## 4. Put the game on the phone
+
+The app reads its data from its external files directory, so no storage
+permission is needed. Push the complete extracted directory, then start the app:
+
+```sh
+android/push_game.sh
+```
+
+Pass `--no-start` to copy without launching. The script pushes all of `game/`,
+fixes read permissions, and by default restarts the activity.
+
+`HOME`, `XDG_DATA_HOME`, `TMPDIR` and `REX_APP_FOLDER` are set by the activity;
+config, saves, shader cache and logs land under
+`.../files/home/`. Watch progress with `adb logcat -s Borderlands SDL ReXGlue`
+and the files under that folder. Use `android/run_test.sh 45` to capture a
+screenshot and logs under `artifacts/android/`; it force-stops the app and clears
+logcat, and the capture itself is not proof that the title screen was reached.
+
+## GPU
+
+The game starts with `--gpu_plugin=xenos` (the emulated Xbox 360 GPU). The
+stock Vulkan driver is used unless a Turnip package is present:
+
+```sh
+adb push Turnip-Rutabaga-v3.zip \
+  /sdcard/Android/data/com.borderlands.recomp/files/drivers/
+```
+
+On the next launch the activity extracts `libvulkan_freedreno.so` into
+app-private storage and passes the SDK's `--android_gpu_driver_*` cvars. An
+already extracted driver takes precedence over the ZIP check. For a reversible
+stock comparison, stop the app, back up and temporarily move both the ZIP and
+the private `files/drivers/turnip/libvulkan_freedreno.so`, and verify the loaded
+driver in the Vulkan log. Do not clear app data to switch drivers.
+
+## Current menu graphics
+
+With the clean-EDRAM test settings and the BC1 rebind workaround above, the
+Turnip build shows the 3D Claptrap's Place backdrop and cloudy sky without the
+vertical stripes. This was verified on an M2102K1AC / `mars` (Adreno 660,
+Mesa Turnip `git-b00479181d`) with texture probes off. Cyan stipple is still
+visible in the foreground; the glacier-wall dots were not rechecked at a
+matching camera angle. See [validation](../docs/VALIDATION.md) for the byte
+comparison and remaining issues, and the
+[device test baseline](../docs/VALIDATION.md#android-menu-test-baseline-device-30c1f958)
+for the settings to keep on this phone between launches.
+
+## Borderlands 2 gameplay checkpoint (2026-11-15)
+
+Historical Turnip checkpoint recorded under serial `30c1f958`; see above for
+the current device identification:
+
+- On Turnip, START dismisses Attract, a second START opens the menu, and the
+  relocated A selects NEW GAME. The stock Vulkan driver showed a blue screen
+  in that comparison; it was not a working rendering baseline.
+- MegaIntro opens and plays; the TEMP frameskip (`BinkForceEosIfMegaIntro` in
+  `librexruntime.so`) jumps to the last frames for fast iteration. Input and
+  audio callbacks flow.
+- The post-movie NEW GAME load is the blocker, not the movie. The
+  `0x82A29D08` accessor (virtual method via `[object+0x90]`, LR `0x824450D4`)
+  must write `[object+0x94]` into the script frame. With the manifest trap, the
+  VM spins on bytecode opcode 22; with the accessor registered, it advances
+  about `0xF3` bytes and hits opcode 4, producing `Unknown code token %02X`
+  (`UnCorSc.cpp:761`) and then the deliberate write-`0x3` trap.
+- The XEX is Version 2 / BaseVersion 2 (TitleID `0x5454087C`) and matches the
+  main XEX in the same ISO. The opcode-4 path is a script-package/VM mismatch
+  symptom, not a movie/streaming handshake. `0x82A29D08` remains deliberately
+  unregistered in the tracked manifest.
+- The menu already contains a `My First Gun` save; loading it directly is the
+  next bypass test for gameplay, save/load, and menu round trips.
+- ADB went offline after the fatal on this run. The manifest keeps
+  `0x82A29D08` unregistered. The APKs from this checkpoint predate the Nov 16
+  rendering work; see the completion plan before selecting a save-load test APK.
+- Authoritative details, evidence paths, and the cleanup list are in
+  `docs/ANDROID_BORDERLANDS2_COMPLETION_PLAN.md`.
+
+## Borderlands 2 bring-up (earlier 2026-11-11 baseline; historical)
+
+The live manifest is the legacy-named `borderlands_goty_manifest.toml`; run
+`android/codegen_goty.sh`, then `android/build_apk.sh install`. Runtime
+`MISSING_FUNC` addresses are added incrementally as `[entrypoint.functions.*]`
+entries; heap/garbage values (`0x0`, `0x94...`, `0x417A95A5`) must not be
+registered. Subagents are capped at 8 and must all finish before new ones
+start.
+
+- Frontbuffer: `0x1F5F8000` is the VdSwap fetch (physical, 1280x720 fmt6);
+  `0x12F18000` is offscreen color RT; `0x139EE000` is depth RT.
+- At 1280 `fetch_pitch 40 == rb_align 40` (`mismatch=0`); the width-ceil
+  path only fires on non-32-aligned widths (322x182, 140x172, 16x16).
+- Dump ownership: `ownership_ranges_` comes only from `Update` draws, so a
+  copy-only final resolve is normally empty. `TryResolveCopyDirectly` /
+  `DumpRenderTargets` empty → `return true` (EDRAM authoritative);
+  `RenderTargetCache::PrepareHostRenderTargetsResolveCopy` is probe-only
+  (query `GetResolveCopyRectanglesToDump`, no mint/`ChangeOwnership`).
+- 2026-11-11 baseline (APK `03a4ccf1...`): no `MISSING_FUNC`; presents
+  continue ~30 Hz on the static frontbuffer but the guest fps counter is
+  frozen at 29.7 (149 frames) — content stall, not a crash or render-loop
+  death. Screenshot: pale-yellow striped bands on black.
+- Instrumented APK `acbf633d...` (2026-11-11 09:49) verifies: the guest
+  requests `D:\WillowGame\CookedXbox360\Menumap.xxx` directly
+  (`[borderlands][probe] NtCreateFile disp=1 ... -> 0x00000000`); the
+  `.umap` rewrite never fires; `_INT.bik`/`Attract.bik` open OK; the
+  `0x8394D078` gate-wait probes never fired; GPU draws stayed heavy
+  (~910–930/frame, ~9–11 fps) while the 60 s screenshot was solid black.
+  This APK also compiles the 2026-11-11 09:15 SDK render-target-cache
+  edits (unreviewed); the SDK `[PROBE][wait1]` spam was throttled to the
+  first 10 calls in `xboxkrnl_threading.cpp` (local SDK edit).
+  `android/build_apk.sh` compiles the SDK sources into `librexgpu-xenos.so`,
+  so project-only rebuilds pick up SDK edits too — check packaged strings/
+  BuildID before interpreting a run.
+- The device `borderlands.toml` trace/dump cvars (`gpu_traco_*`, `gpu_log_cargas_texturas`,
+  `gpu_traco_despejo_extra`, `gpu_teste_sem_recarga_apos_s`) were disabled 2026-11-11 (backup
+  `borderlands.toml.trace-bak-20261111`) and a 90 s trace-off run reproduced the same black
+  stall; they were not the cause. Current toml keeps only `gpu_log_cargas_texturas = 30`
+  (Bink YCbCr probe). The ~41 GiB `traco_despejo/` dumps on device predate this (128 GB free).
+  `run_test.sh` pulls ALL of `files/home/borderlands/logs/` (1264 files / 5.2 GB before
+  pruning); keep it pruned to the last two runs or every pull takes ~3 min.
+- Resolved by diff vs pristine `/tmp/fh2/sdk` (commit `6f88eec`): the 2026-11-11 09:15
+  render-target-cache edits are neutral in the active path (probe-only
+  `PrepareHostRenderTargetsResolveCopy`; atalho pitch edit gated by
+  `gpu_atalho_resolve=false`; empty-direct-resolve `true` skips only a no-op dump). No RT A/B
+  rebuild needed. Stripes-vs-black was capture timing (45 s heavy phase vs post-collapse).
+- Current blocker: guest opens `Attract.bik`, Bink IO streams indefinitely, but 0 Bink YCbCr
+  texture loads (`[cargas]`), GPU collapses to 3 draws/frame on a static black frontbuffer,
+  guest audio callbacks stay 0, DPCs queued 0. Turnip device-lost aborts are flaky (1/5 runs:
+  KGSL `VK_ERROR_DEVICE_LOST` → `FatalError`, symbolized). Next: guest-tid-targeted wait probe
+  for Bink tids (19 BinkAsy2, 25 Bink Snd, 26 Bink IO).
+- Bink mechanism (probed, APKs `4bfb7255`→`134a5b25`, SDK probes still in tree): one
+  semaphore ping-pong cycle (producer tid 22 ↔ consumer tid 19), then tid 22 poll-spins
+  (timed waits) while tid 19 parks infinite. Movie-bypass (refusing Attract.bik) was tried
+  and **rejected/reverted**: guest then blocks with no presents at all, so UE3 does not
+  continue on movie-open failure. Current APK `9d59f7e6...` (probes in, bypass out).
+- Mount-gate pre-signal is now opt-in: the `XamTaskSchedule_guarded` pre-signal of
+  gate event `0x8394D078` (`src/xam_mount_shadow.cpp`) defaults off
+  (`bl_mount_presignal=false`). When enabled it fires before callback `sub_8319ED28`
+  stores `message+16`, so the gate can read stale mount status. Gate-wait probes never
+  fired in any run so far; the gate is not in the current path — deprioritized until Bink
+  progresses. The `0x400088CC` work-queue kick remains enabled but is gated to the known
+  `sub_82E6F1B8` caller and an event-typed object (`bl_workqueue_kick`).
+- `ANDROID_NDK_HOME` must point at the versioned NDK folder
+  (`$ANDROID_HOME/ndk/29.0.14206865`), not the `ndk/` root, or
+  `android/build_apk.sh` fails its prerequisite check.
+- Detailed per-run evidence and timelines live in
+  `artifacts/android/iterations.md` (not committed). Project hooks live
+  in `src/` (see top-level README) and are wired via
+  `CMakeLists.txt` + `android/app/src/main/cpp/CMakeLists.txt`.
+- Back up `tools/rexglue-sdk-android/` with `cp -a` before SDK edits;
+  `android/fetch_sdk.sh` wipes local edits. Avoid `pm clear` without a
+  data-restore plan (it wipes caches).
+
+## Legal
+
+Borderlands 2 is © Gearbox Software / 2K. No game code or data is distributed.
+The ReXGlue SDK is BSD-3-Clause; SDL3 is zlib; the Android plumbing is
+BSD-3-Clause from the gow2/fh2 ports.
