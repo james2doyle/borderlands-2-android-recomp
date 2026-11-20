@@ -99,7 +99,7 @@ REX_HOOK_RAW(__imp__MyExport) {
 
 ## Publishing Guard
 
-`.gitignore` is a strict allow-list (`*` at top). Every new distributable source, script, patch, or doc must be explicitly allow-listed in `.gitignore` or Git will ignore it. Never stage game files, `.xex`/`.pe` binaries, `generated/default/`, SDK trees, build outputs, logs, crash dumps, or personal paths.
+`.gitignore` is a classic deny-list of file types and trees: game data (`game/`, `*.iso`, `*.xex`, `*.pe`, `*.xxx`/`*.tfc`/`*.upk`/`*.bik`), recompiled output (`generated/` except `generated/rexglue.cmake`), build output (`out/`, `build/`, CMake/Gradle scratch, `*.apk`, `*.so`, `*.exe`/`*.dll` and friends), the vendored SDK tree (`tools/rexglue-sdk*/` — local SDK changes ship as patches under `android/patches/`), analysis artifacts (`artifacts/`, `*.dmp`, `*.log`, `*.bin`), signing keys, gap-analysis scratch (`functions_gaps_goty_{all,final}.toml`, `tid`), and editor noise. Everything else is visible by default, so review what `git add` picks up. Never stage game files, `.xex`/`.pe` binaries, `generated/default/`, SDK trees, build outputs, logs, crash dumps, or personal paths — `scripts/check-publish.ps1` refuses all of those regardless of `.gitignore`.
 
 Enable hooks once per clone and verify the index before committing or publishing:
 

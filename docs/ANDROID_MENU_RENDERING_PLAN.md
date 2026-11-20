@@ -11,7 +11,7 @@ rendering gate only; the NEW GAME load, save/load, and Windows bring-up are
 separate. Follow [AGENTS.md](../AGENTS.md) and use the
 [completion plan](ANDROID_BORDERLANDS2_COMPLETION_PLAN.md) for those other gates.
 
-## 2026-11-20 status summary (Milestones 36–37)
+## 2026-11-20 status summary
 
 - **3D vista and cloudy sky restored:** Hoisting `SubmitBarriers(true)` above
   compute pipeline/descriptor/push-constant binds across `render_target_cache.cpp`
@@ -23,9 +23,9 @@ separate. Follow [AGENTS.md](../AGENTS.md) and use the
   (`librexgpu-xenos.so` `9d458403…51a2`).
 - **Remaining foreground defects:** Cyan stippling on foreground snow patches
   and the 2D dot grid on the glacier wall remain open. See
-  [docs/VALIDATION.md](VALIDATION.md) (Milestones 25–37 and the
-  [device test baseline](VALIDATION.md#android-menu-test-baseline-device-30c1f958))
-   before running new A/Bs. The sections below preserve the earlier pre-M18
+  the [current validation state](VALIDATION.md) and the
+  [device test baseline](VALIDATION.md#android-menu-test-baseline-device-30c1f958)
+  before running new A/Bs. The sections below preserve the earlier pre-M18
   investigation plan and historical context.
 
 ## Review findings

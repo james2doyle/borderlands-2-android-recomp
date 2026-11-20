@@ -112,12 +112,21 @@ driver in the Vulkan log. Do not clear app data to switch drivers.
 With the clean-EDRAM test settings and the BC1 rebind workaround above, the
 Turnip build shows the 3D Claptrap's Place backdrop and cloudy sky without the
 vertical stripes. This was verified on an M2102K1AC / `mars` (Adreno 660,
-Mesa Turnip `git-b00479181d`) with texture probes off. Cyan stipple is still
-visible in the foreground; the glacier-wall dots were not rechecked at a
-matching camera angle. See [validation](../docs/VALIDATION.md) for the byte
-comparison and remaining issues, and the
+Mesa Turnip `git-b00479181d`) with texture probes off. As of 2026-11-20 the
+device also runs the M53 present fix (`gpu_cor_presenta_rb_swap`): the game's
+declared `(B,G,R)` present-fetch swizzle is compensated in the gamma shader
+because this packaged Turnip build does not apply view component swizzles,
+which had globally exchanged red and blue at present (the "blue hue"; fixed
+and user-confirmed to match the PC version — see the Milestone 53 entry in
+`docs/VALIDATION.md`). The pre-fix cyan-stipple observations need
+re-evaluation through the corrected present; the glacier-wall dots were not
+rechecked at a matching camera angle. The verified device profile is now
+[m11_presenta_rb.toml](config/m11_presenta_rb.toml) (the M36 menu profile
+plus the present fix) used as the device's `files/home/borderlands.toml` to
+reproduce these results. It's a device test profile, not an APK build
+prerequisite or a default for other devices. See the
 [device test baseline](../docs/VALIDATION.md#android-menu-test-baseline-device-30c1f958)
-for the settings to keep on this phone between launches.
+for cleanup and verification.
 
 ## Borderlands 2 gameplay checkpoint (2026-11-15)
 

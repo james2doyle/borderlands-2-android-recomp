@@ -23,14 +23,49 @@ Device `30c1f958` (`M2102K1AC` / `mars`, Adreno 660 + Mesa Turnip `git-b00479181
 older entries below mislabeled it Redmi Note 10 / Adreno 618). `run_test.sh`
 force-stops the app and clears logcat — never use mid-session.
 
-## Current state (2026-11-20 — Milestones 36–37)
+## Current state (2026-11-20 — through Milestone 53)
 
 - **3D MAIN MENU backdrop and cloudy sky restored (M18–M36):**
   - Hoisting `command_processor_.SubmitBarriers(true)` before compute pipeline/descriptor/push-constant binds in `DumpRenderTargets`, `Resolve`, `LoadTextureData`, and remaining `render_target_cache.cpp` sites (M18–M20) restored the full 3D Claptrap's Place vista and natural color grading.
   - Combined with the clean-EDRAM baseline (`gpu_depth_no_color_steal = false`, `execute_unclipped_draw_vs_on_cpu = true`; see [Android menu test baseline](#android-menu-test-baseline-device-30c1f958)) and the driver-gated Mesa Turnip native BC1 compute-pipeline rebind (`android/patches/turnip-native-bc1-rebind.patch`, M35–M36), the vertical sky stripes are cleared and the cloudy sky renders cleanly on APK `39618171…dc06` (`librexgpu-xenos.so` `9d458403…51a2`).
-- **Remaining open visual issues (M37):**
-  - Cyan foreground stipple on snow patches and the 2D dot grid on the right glacier wall remain open. M37's single R8 overlay PS skip (`34F94EBD99EB04A1`) was inconclusive because the 8 skip logs were consumed before `START`; confirm menu-phase draw activity before interpreting further overlay skips.
-- The `2026-11-17` and `2026-11-19` sections immediately below are retained as historical pre-M18 context; see Milestones 18–37 further down for the full progression.
+- **Remaining open visual issues:** Cyan foreground stipple persists after
+  frame-verified suppression of PS `34F94EBD99EB04A1` (M40). The candidate
+  did not change the sampled color region (M42). The dot pattern is already
+  visible on the native color attachment before the first `132B0000`
+  scene-color resolve (M44). PS `705C56EA0AB2BE31` is the first observed
+  writer (M46); suppressing its matched draw family removes the cyan but
+  leaves dark surface gaps (M47). M48 traced the writer's hash contract,
+  binding-level channel selection and translation path offline and proved
+  the microcode is not stored raw in the dump. M49 recovered the exact
+  microcode from the on-device shader storage, disassembled it (kill =
+  tf1 alpha mask; export = the tf2-modulated color), and a coverage-safe
+  tf2 base substitution removed ~91% of the cyan while the surface stayed
+  painted — **the stipple is driven by the `17DBF000` R8 texture's content
+  as loaded/sampled, not by geometry, coverage, blend or the other slots.**
+  M50 exonerated the upload/decode byte-for-byte (device texels equal the
+  SDK detile of the guest bytes exactly), proved the mask's current bytes
+  exist nowhere in the cooked dump (runtime-produced), and ruled out
+  resolve feeding in the traced frame. M51 exonerated memexport and
+  every post-present write (uncapped filtered logging + a page-write
+  watch), and bisected the write to **the game's own CPU initialization
+  within ~2 s of launch, deterministic across sessions.** M52 confirmed
+  against the Xenia reference that the title card, logo, and menu hues
+  are all genuinely wrong on the recomp. M53 root-caused the hue error:
+  the game declares the `(B,G,R)` present-fetch swizzle, the present
+  path is code-identical to xenia (verified line-level + bytecode), but
+  on the device's Turnip build the view's component swizzle never takes
+  effect, so the gamma shader's crossed compensation nets one R/B
+  exchange — the blue hue over everything. **Fix validated by A/B and
+  promoted (user-approved): the SDK's own rb_swap shader variant (dead
+  since its GLSL sources never compiled — now fixed) restores the
+  reference look via `gpu_cor_presenta_rb_swap`; the fix APK
+  (`35e684bc…`) + `m11_presenta_rb.toml` are the new device baseline,
+  and the user confirmed the game now looks just like the PC version.**
+  The remaining open boundary is the guest-side mask divergence
+  (M48-M51), now measurable against a correctly-presented output, plus
+  the optional newer-Turnip driver test. The glacier-wall
+  grid remains open.
+- The `2026-11-17` and `2026-11-19` sections immediately below are retained as historical pre-M18 context; see the milestones further down for the full progression.
 
 ## Historical state (2026-11-17)
 
@@ -1520,8 +1555,11 @@ logs); pristine SDK files alongside.
 
 ### Android menu test baseline (device `30c1f958`)
 
-Leave the probe-free `m10_cpu_vs` config installed for manual launches on
-this device. It sets `gpu_depth_no_color_steal = false` and
+Leave the probe-free [m10_cpu_vs profile](../android/config/m10_cpu_vs.toml)
+installed as `files/home/borderlands.toml` for manual launches on this device.
+The repo copy is byte-identical to the verified profile, including the old
+`Control-v2` comment header; it is not the `control-v2` comparison config.
+It sets `gpu_depth_no_color_steal = false` and
 `execute_unclipped_draw_vs_on_cpu = true`. Replaced `control-v2` with the
 verified `m10_cpu_vs` file (`c73cefba…176b`); the installed M36 APK still
 matched `39618171…dc06` and no app PID was present before or after the change.
@@ -1565,6 +1603,1013 @@ milestone.
   - **Next, pending approval:** Confirm candidate draw activity in the
     captured menu phase before interpreting another skip or comparing R8
     upload bytes. Keep the glacier-wall grid a separate test.
+
+- **Milestone 38 (2026-11-20) — Candidate recorded in MAIN MENU, wrong angle
+  for stipple attribution:**
+  - **Setup:** One unskipped run on `30c1f958`, PID `12900`, with Mesa
+    Turnip `git-b00479181d` and the M36 native BC1 rebind unchanged. Used
+    `m10_cpu_vs` plus `gpu_probe_m38_after_s = 55` (seconds from the first
+    guest swap). The approved `title_watch.py` procedure sent two guarded
+    STARTs after seeing the title and saved a verified MAIN MENU screenshot.
+  - **Frame-linked result:** Guest output sequence `543` shows MAIN MENU.
+    Between its two guest swaps, Vulkan recorded **three** draws with PS
+    `34F94EBD99EB04A1`. All three used VS `CF668710C617BB50`, `t1 17F4D000`
+    and `t6 17DBF000` (`capture.log:1`). The opt-in probe counts at the
+    indexed and non-indexed draw recording sites, then reads the output
+    image only if its published presenter sequence matches. It writes one
+    image and one summary with at most eight match details, not a startup
+    log or a timestamp match to Android `screencap`. The raw RGBX8 payload
+    was 1280×720, 3,686,400 bytes, SHA-256 `b1e665ab…22ed`; independently
+    decoded it and checked that it matches `guest.png`.
+  - **Visual limit:** `guest.png` and the adjacent Android `menu.png` show
+    matching coast-facing landmarks and cloudy sky, but not the foreground
+    stipple patch. The earlier `watcher/final_candidate.png` shows prominent
+    cyan stipple at the rocky foreground angle, without a frame-linked
+    count. Menu activity is confirmed; activity in the stippled view and
+    whether the draw contributes pixels to the stipple remain unverified.
+    The glacier-wall grid was not assessed.
+  - **Provenance and rollback:** `/tmp/opencode/bl2-m38.n4j0Xg/` contains the
+    captures, `timeline.log`, `focused.log`, `watcher.log`, `package.txt`,
+    `probe.diff`, pre-edit SDK backup and `m36.apk`. Diagnostic APK
+    `bf6ae0ed…102d` packaged GPU library `b8a2e55c…9ff3` (BuildID
+    `022f0b90b6de7b107b4a368977ddba724cc001ea`) and runtime `a5e4621c…c6f2`
+    (BuildID `864a679beeaab21960d1d1afe5dc146bd4d438cd`). Only those two
+    native libraries and signing entries changed vs. M36. No `FATAL`,
+    `VK_ERROR_DEVICE_LOST`, or `MISSING_FUNC` in the focused log. Restored
+    M36 `39618171…dc06` and probe-free `m10_cpu_vs` `c73cefba…176b` on the
+    phone; independently rechecked both hashes and no app PID.
+  - **Next, pending approval:** Reuse this APK with an earlier one-shot
+    capture to sample the verified stippled angle with the skip still off.
+    Do not treat the coast-facing result as an attribution test or change
+    the R8 loader.
+
+- **Milestone 39 (2026-11-20) — Candidate recorded in a stippled MAIN MENU
+  frame:**
+  - **Setup:** Reused M38 APK `bf6ae0ed…102d` without rebuilding. One
+    unskipped run on `30c1f958`, PID `12902`, with the M36 Turnip BC1 rebind
+    unchanged (`git-b00479181d`). The only diagnostic setting was the
+    earlier one-shot, `gpu_probe_m38_after_s = 31`, on `m10_cpu_vs`.
+  - **Result:** Guest output sequence `264` visibly shows `MAIN MENU`,
+    cloudy sky, and dense cyan stipple across the rocky foreground. The
+    cliff, ice wall, shack and tower match the foreground angle in M38's
+    `watcher/final_candidate.png`, not M38's coast-facing measured frame.
+    Vulkan recorded **eight** draws with PS `34F94EBD99EB04A1` in sequence
+    `264`; all eight had VS `CF668710C617BB50`, `t1 17F4D000` and
+    `t6 17DBF000` (`capture.log:1`). The count is not capped; only the
+    number of logged match details is capped. Co-occurrence confirms draw
+    activity in the artifact-bearing view, not pixel coverage or causation.
+    The glacier-wall dot grid was not assessed.
+  - **Capture caveat:** The title watcher timed out before saving a stable
+    candidate, so there is no adjacent Android screenshot. The exact
+    sequence-linked guest image was recovered after rollback; its device
+    file mtime matches the capture log. It shows a transient `Reading save
+    data` prompt alongside the menu; do not use the prompt area for an A/B
+    comparison. `/tmp/opencode/bl2-m39.g43LlH/` contains `guest.png`, raw
+    `m38_264.rgba` (SHA-256 `794bd912…7414`, 3,686,400 bytes), and the
+    capture, watcher, focused and timeline logs. Rollback and read-only
+    recovery left M36 `39618171…dc06`, `m10_cpu_vs` `c73cefba…176b`, and no
+    app PID; checked both installed hashes independently after rollback.
+  - **Next, pending approval:** Compare matched foreground captures with
+    the candidate recorded versus suppressed. Require a frame-linked
+    suppression count in B so a zero recorded-draw count cannot be mistaken
+    for a successful skip. Keep startup and the R8 loader unchanged.
+
+- **Milestone 40 (2026-11-20) — Stipple persists after verified single-frame
+  suppression:**
+  - **Setup:** One diagnostic APK and one fresh run per arm on `30c1f958`
+    (`git-b00479181d`); M36's native BC1 rebind and `m10_cpu_vs` unchanged.
+    Both used the M39 31 s one-shot and guarded START. The only A/B config
+    difference was `gpu_probe_m38_skip = false` vs `true`. The gate affects
+    only PS `34F94EBD99EB04A1` between the two swaps of the captured frame,
+    at the actual draw recording sites. Startup, later frames, texture
+    loads and post-draw handling remain unchanged.
+  - **Frame-linked counts:** A (PID `12903`, sequence `268`) recorded
+    **8**, suppressed **0**; B (PID `12904`, sequence `263`) recorded **0**,
+    suppressed **8**. All sixteen match details show VS `CF668710C617BB50`,
+    `t1 17F4D000` and `t6 17DBF000` (each arm's `capture.log:1`). Both
+    watchers timed out without a stable candidate; each saved guest image
+    independently shows MAIN MENU at the matched rocky foreground angle.
+    The dam, shack and tower align and the cloudy sky is intact. Claptrap's
+    pose differs.
+  - **Visual result:** No foreground patch visibly clears. In two fixed
+    crops away from Claptrap, cyan-like pixels (same RGB rule as M37) are
+    4,604 vs 4,532 and 1,448 vs 1,490 (A vs B). The cyan masks differ at
+    1,240/8,432 and 178/2,496 pixel locations, so this is not an exact
+    pixel match. The eight draws are **not required in the measured frame**
+    for prominent stipple to appear. This does not rule out a smaller
+    contribution, earlier writes carried over through feedback, or other
+    draws producing the same pattern. No change to the R8 loader is
+    justified; the glacier-wall grid was not assessed.
+  - **Evidence and rollback:** `/tmp/opencode/bl2-m40.9gjorx/` contains
+    `A/guest.png`, `B/guest.png`, the raw frames and logs, `compare.txt`
+    and `compare.py` (also verifies both raw-to-PNG conversions and config
+    parity), `probe.diff`, the pre-edit SDK backup and `package.txt`.
+    APK `7d503493…957c`, packaged GPU library `4104c201…734f` (BuildID
+    `ab6a4403e19afbc0f371d8b8b85118bb2fd5a329`); runtime matches M38. No
+    `FATAL`, `MISSING_FUNC` or `VK_ERROR_DEVICE_LOST` in either focused log.
+    Restored M36 `39618171…dc06` and `m10_cpu_vs` `c73cefba…176b` after
+    each arm, verified both hashes and no PID, and independently rechecked
+    again after B.
+  - **Next, pending approval:** Check offline whether earlier output from
+    this pass can persist into the next menu frame before deciding whether
+    a longer suppression test is warranted.
+
+- **Milestone 41 (2026-11-20, offline) — Carryover is possible, not verified:**
+  - **Swap does not erase color.** `BeginFrame` invalidates accumulated RT
+    selection, not the tile ownership map
+    (`tools/rexglue-sdk-android/src/graphics/pipeline/render_target/cache.cpp:422`,
+    `:1366–1428`). Native Vulkan color attachments load and store their
+    contents (`tools/rexglue-sdk-android/src/graphics/vulkan/render_target_cache.cpp:3859–3870`).
+    The resolve can copy old color before clearing the source; a source clear
+    does not clear the copied texture (`render_target_cache.cpp:3550–3627`).
+    The texture-cache frame reset only resets bindings
+    (`tools/rexglue-sdk-android/src/graphics/pipeline/texture/cache.cpp:358–365`).
+  - **Historical path across two swaps.** In the Nov. 17 trace, the candidate
+    targets fmt12/base720 with additive blending and binds `t0` fmt6 `12F18000` in both
+    frames (`artifacts/android/logcat-20261117-144406-traco.txt:3368–3372`,
+    `:4415–4419`). Before swap, the base720 frontbuffer resolve requests no
+    color or depth clear (`:3808–3810`). In the following frame, the
+    `A8823050F2DB3C74` draws at `:4048`, `:4100`, and `:4122` use
+    destination-dependent RGB blending (`000A0008`: source × destination,
+    not an unconditional overwrite). Base720 is then resolved to `12F18000`
+    at `:4125`, before the scene's first fmt6 fetch at `:4158`. The first
+    fmt54 read of `132B0000` (`:4575`) likewise follows a fresh color
+    resolve (`:4547`). This does not show a direct read of the unchanged
+    previous-frame resolve; any carryover along this path must survive
+    intervening EDRAM writes, overlap transfers, or blending. Requested
+    resolve dimensions and draw state do not establish actual pixel coverage.
+  - **Evidence and limit:** `/tmp/opencode/bl2-m41.cA9TMQ/` contains
+    `audit.py` and `audit.txt`, rechecking the two Nov. 17 frames and the
+    independent Nov. 16 trace. The raw M24 trace was not present locally;
+    M39/M40 prove matched draw activity and suppression, but do not log
+    intermediate pixel values or ownership across frames. These older
+    sequences establish a mechanism worth checking, not that the candidate
+    actually wrote surviving pixels on M40. No SDK changes, build, or device
+    access in M41.
+  - **Next, pending approval:** Check a bounded foreground region on the
+    actual color owner immediately before and after the candidate batch, and
+    follow any candidate-dependent delta to the first relevant next-frame
+    read. Use those two frame checkpoints to choose a suppression window
+    if a delta survives and is consumed. There is no evidence for a
+    particular washout duration yet. Leave the loader and glacier-wall grid
+    out of scope.
+
+- **Milestone 42 (2026-11-20) — No candidate color delta in the sampled
+  stippled region:**
+  - **Setup:** M40's guarded START, 31 s one-shot and single-frame A/B on
+    `30c1f958`, with the M36 Turnip BC1 rebind and `m10_cpu_vs` unchanged.
+    Added an identical opt-in readback to both arms. It copies a 128×80
+    native color ROI at `(400,440)` from the actual 1× RT0 attachment
+    (fmt12/base720, Vulkan RGBA16F), immediately before and after each of
+    the first eight candidate draws or suppressions. The next frame samples
+    the same coordinates on fmt0/base720 (RGBA8) just before the first
+    qualifying destination-color blend `000A0008`. Copies split rendering
+    in both arms, restore image layout before drawing, and use one fenced
+    buffer with at most 17 regions, keyed to the guest-output sequence.
+  - **Verified frames:** Initial A (PID `17081`, sequence `272`) hit the
+    title card and was discarded, despite matching shader counts. One
+    unchanged retry A (PID `17082`, sequence `266`) and B (PID `17083`,
+    sequence `265`) show MAIN MENU with aligned dam, shack and tower.
+    The counts are A **8 recorded / 0 suppressed**, B **0 recorded / 8
+    suppressed**; both have all 17 ROI samples and the next-frame checkpoint
+    is PS `A8823050F2DB3C74` (`A-retry/focused.log:4–6`, `B/focused.log:4–6`).
+  - **Readout:** All eight immediate before/after RGBA16F pairs in each arm
+    are byte-identical, including all 10,240 pixels per pair. The samples
+    are not uniform (6,551 distinct pixel values in A, 6,993 in B), and
+    the pre-draw RGB values differ at 8,329 positions between boots. The
+    next-frame checkpoint is uniform `FFFFFFFF` in both arms. This finds
+    no candidate color write at the sampled positions and no delta at the
+    observed next-frame blend input. It does not test other pixels,
+    other feedback routes (including the bound `12F18000` image), or
+    longer-lived history. It does not justify a longer skip or a loader change.
+  - **Visual caveat:** B's sequence-linked frame is broadly darker than A,
+    but the same stipple pattern remains visible. The old absolute cyan
+    threshold counts 5,410 vs 470 pixels in the ROI; that is not evidence
+    of a cleared patch under this brightness mismatch. Later Android
+    screenshots show normal brightness and prominent stipple in both
+    arms, but are not frame-locked. The pre-draw mismatch and the probe's
+    render-pass breaks prevent attributing the brightness change to the
+    candidate. The glacier-wall grid was not assessed.
+  - **Evidence and rollback:** `/tmp/opencode/bl2-m42.C6w2vT/` contains
+    the discarded `A/`, verified `A-retry/` and `B/` frames and logs,
+    `compare.py`, `compare.txt`, `probe.diff`, SDK backup and `package.txt`.
+    APK `d20ca49e…fb87`, GPU library `c0a357b6…cf01` (BuildID
+    `0b1d805e9e7c263544db59048b9792c2db6e1eb7`); runtime matches M40.
+    Both accepted runs used Turnip `git-b00479181d` and had no `FATAL`,
+    `MISSING_FUNC` or `VK_ERROR_DEVICE_LOST` in their focused logs. Restored
+    M36 `39618171…dc06` and `m10_cpu_vs` `c73cefba…176b` after every run;
+    independently rechecked both installed hashes and no app PID after B.
+  - **Next, pending approval:** Find the earliest authoritative scene-color
+    checkpoint where the foreground pattern is already visible, using an
+    unskipped, frame-linked capture. Do not infer causation from the dark
+    B frame or chase a longer `34F94EBD99EB04A1` skip without new evidence.
+
+- **Milestone 43 (2026-11-20) — Stipple is already in the first scene-color
+  resolve:**
+  - **Setup:** A single unskipped, frame-linked capture at the M39 31 s
+    gate with guarded START, `m10_cpu_vs` and M36's Turnip BC1 rebind.
+    The M42 ROI probe remained off. The new probe copies only actual
+    full-size, unscaled base720 normal-path color resolves immediately
+    after their dispatches and before subsequent writes to either address.
+    It saves a maximum of eight copies after GPU completion, using the
+    captured presenter sequence rather than the delayed CPU guest mirror.
+    First attempt (PID `17085`, sequence `270`) was the title card and was
+    discarded. An unchanged retry (PID `17086`, sequence `260`) visibly
+    shows MAIN MENU with cyan foreground stipple and cloudy sky.
+  - **Earliest observed pattern:** Checkpoint 1, the first full fmt7 write
+    to `132B0000` (fmt10/base720, submission `2566`), already shows the
+    same stipple positions on the foreground slopes as `guest.png`. The
+    dam, shack, tower and Claptrap pose align. In the 128×80 foreground
+    ROI at `(400,440)`, the 3×3 high-pass chroma correlation with the
+    guest frame is **−0.986**: nearly the same spatial pattern with
+    opposite chroma in the packed-color preview (yellow there, cyan in
+    final output). This is a structural comparison, not a color oracle.
+    The final composite did not introduce the dot pattern; the capture
+    does not identify the draw or transfer that did.
+  - **Other checkpoints:** The earlier `12F18000` fmt6 snapshot (0) is
+    mask-like and monochrome in the foreground ROI, not a clean scene-color
+    negative. The later same-address fmt6 snapshot (2) is a different
+    auxiliary image and is not comparable as a scene-color checkpoint.
+    All 10,240 packed ROI words match across the three `132B0000` writes
+    (1, 3, 4); the latter two full raw dumps also match byte-for-byte.
+    No conclusion about the glacier-wall dot grid.
+  - **Evidence and rollback:** `/tmp/opencode/bl2-m43.CBiUxz/` contains
+    `A-retry/guest.png`, `A-retry/checkpoint-*.png`, five full 3,768,320-byte
+    resolve dumps and `A-retry/resolve.log:1–6`, plus the decoder and output
+    (`decode.py`, `decode.txt`), probe diff, build and SDK backup. The
+    decoder reuses `despejo_png.py`'s tiling (`--selftest` passed), applies
+    the logged endian and R/B swap flag and uses 10-bit UNORM for these fmt7 writes
+    (src fmt10/2; bitwise-compatible in
+    `tools/rexglue-sdk-android/include/rex/graphics/xenos.h:569–581`).
+    APK `cbca296e…9031`, GPU library `beafc364…81e4` (BuildID
+    `4739a669a5ea3fbe05f845892bc59d39bda936e5`); runtime matches M42.
+    No `FATAL`, `MISSING_FUNC` or `VK_ERROR_DEVICE_LOST` in the accepted
+    focused log. After both runs restored M36 `39618171…dc06` and
+    `m10_cpu_vs` `c73cefba…176b`; independently rechecked both installed
+    hashes and no app PID after the retry.
+  - **Next, pending approval:** Bracket the first `132B0000` color resolve
+    on the actual color owner that feeds it: determine whether the stipple
+    exists before dumping/conversion, then narrow the earlier draw interval
+    only if the native owner already contains it. Leave the R8 loader and
+    glacier-wall grid out of scope.
+
+- **Milestone 44 (2026-11-20) — Stipple already on the native color owner:**
+  - **Setup:** One unskipped launch on `30c1f958` (PID `22122`, Turnip
+    `git-b00479181d`) with the same guarded START, 31 s gate, `m10_cpu_vs`,
+    and M36 BC1 rebind. Guest output sequence `266` visibly shows MAIN
+    MENU, cloudy sky, and dense foreground stipple. Kept the M43 resolve
+    samples; added one same-resolve bracket on its first `132B0000` color
+    write (index `1`, submission `2608`), not a historical draw selector.
+  - **Actual owner:** The 128×80 ROI at `(400,440)` maps to twelve EDRAM
+    tiles, all owned by the same 1× color target at base `720`, pitch
+    `16`, storage fmt3 (`VK_FORMAT_R16G16B16A16_SFLOAT`). The probe checks
+    coverage against the dump's actual rectangles, copies the native ROI
+    before the dump, and copies the same tiles after it. The resolve
+    itself interprets the packed words as source fmt10 and writes fmt7
+    to `132B0000` (`A/focused.log:6–7`). No assumption that the resolve
+    register's fmt10 is the native owner format.
+  - **Result:** The dots already appear in `A/native-roi.png` with the
+    same positions as `A/resolve-unorm-roi.png` and `A/guest-roi.png`.
+    An independent RGB7e3/UNORM2 render-target packing reference matches
+    all **10,240/10,240** post-dump EDRAM words, and those match all
+    **10,240/10,240** untiled fmt7 words after endian conversion. Native
+    versus final high-pass chroma correlation is `−0.8780` (opposite
+    chroma, matching structure). Neither the dump nor the tiled resolve
+    introduced the dot pattern in this ROI, on this frame. This does not
+    identify the earlier draw or ownership transfer or generalize to
+    other regions. The glacier-wall grid was not assessed.
+  - **Evidence and rollback:** `/tmp/opencode/bl2-m44.1Kr3tZ/` contains
+    the images and raw triplet under `A/`, `bracket.py`, `bracket.txt`,
+    `probe.diff`, build, package metadata and the SDK backup. The decoder
+    uses the SDK's color EDRAM tile order and 7e3 packing; the
+    `despejo_png.py --selftest` passed. APK `413b3b72…1fec`, GPU library
+    `83d257f2…4831` (BuildID `31bb1b856a68333326a0c700485a21308790e18a`);
+    runtime matches M43. No `FATAL`, `MISSING_FUNC` or `VK_ERROR_DEVICE_LOST`
+    in the focused log. Restored M36 `39618171…dc06` and `m10_cpu_vs`
+    `c73cefba…176b`; independently verified both installed hashes and
+    no app PID.
+  - **Next, pending approval:** Sample the same native ROI at a few ordered
+    checkpoints earlier in the same `base720` color pass to narrow the
+    first write that contains the dots. Include overlapping ownership
+    transfers in the order, rather than assuming the first draw that binds
+    the target wrote the pattern. Leave the R8 loader unchanged.
+
+- **Milestone 45 (2026-11-20) — Matching stipple appears between native
+  color draws 160 and 192:**
+  - **Setup:** M44's unskipped capture, 31 s gate, guarded START,
+    `m10_cpu_vs`, and M36 Turnip BC1 rebind on `30c1f958`. The new bounded
+    timeline records selected before/after samples of the same 128×80
+    RGBA16F ROI at `(400,440)`. A live ordinal counts recorded draws with
+    PS RGB writes enabled to RT0 at base720/pitch16/1×/storage fmt3;
+    it is not an old trace ID or proof of coverage. The capture stops
+    sampling at the first full `132B0000` color resolve. Copies restore
+    the tracked image layout and split rendering only at sampled points.
+  - **Verified frame:** The first attempt (PID `22123`, sequence `271`)
+    shows the title and is not menu evidence. The unchanged retry
+    (PID `22124`, sequence `269`) shows MAIN MENU, cloudy sky, and the
+    stippled rocky foreground. The save-data notice is outside the ROI.
+    It captured 14 timeline checkpoints over 221 eligible draws; the
+    first-resolve triplet again matches all 10,240 packed ROI words at
+    both boundaries (`bracket-retry.txt`).
+  - **Bracket:** The post-transfer checkpoint before the first color draw
+    is black in the ROI. Some sparse marks appear earlier, but the dense
+    foreground pattern is absent after ordinal `160`
+    (PS `7958E62AEC001723`, endpoint high-pass chroma `r=0.02490`). It is
+    clearly present after ordinal `192` (PS `B7122547302D3DA1`,
+    `r=0.99578`); high-pass chroma RMS rises from `0.023233` to `0.730461`.
+    Ordinals `220` and `221` already match the pre-resolve RGB samples
+    exactly. The seven overlapping transfer plans were all before ordinal
+    `1` (`A-retry/checkpoints.log:1–8`, `:16–22`), with none logged inside
+    the bracket. These are transfer plans, not a complete ownership/write
+    trace; the sparse samples bracket the dominant pattern but do not
+    identify a single producing draw or rule out another operation between
+    checkpoints. The PS logged at `192` is an endpoint, not an attribution.
+  - **Evidence and rollback:** `/tmp/opencode/bl2-m45.U4hA5N/` has the
+    `A-retry/checkpoint-sheet.png` and `guest.png`, raw snapshots and logs,
+    `timeline.py`, `timeline-retry.txt`, `bracket-retry.txt`, SDK backup
+    and probe and package evidence. APK `0f4f5d33…91ff`, GPU library
+    `67f87817…5d97` (BuildID `9db9a0e24b71a2c60e489f98b633719979b34d14`);
+    runtime matches M44. Turnip `git-b00479181d`; no `FATAL`, `MISSING_FUNC`
+    or `VK_ERROR_DEVICE_LOST` in the accepted focused log. Restored M36
+    `39618171…dc06` and `m10_cpu_vs` `c73cefba…176b` after both attempts;
+    independently checked both hashes and no app PID after the retry.
+  - **Next, pending approval:** Use a dense, capped observation window
+    inside the live bracket (with clean and stippled endpoints) to identify
+    the first draw that changes the ROI. Record its actual shader and
+    texture bindings before testing suppression or changing the loader.
+    The glacier-wall grid was not assessed.
+
+- **Milestone 46 (2026-11-20) — First observed stipple-producing draw:**
+  - **Setup:** Kept the M44/M45 unskipped 31 s frame gate, M36 BC1 rebind,
+    and `m10_cpu_vs`. The dense probe brackets actual emitted draws at
+    native color ordinals `160–192`, using the M45 RGBA16F ROI `(400,440)`
+    128×80 and the first-resolve endpoint. The hard cap is 66 ROI copies
+    plus one binding record per pair. The three guarded Enter attempts
+    captured only the title card; they are not menu evidence, even though
+    the same shader wrote stipple in the underlying scene. With approval,
+    a local copy of `title_watch.py` kept the title-signature check and
+    held the visible START button for 180 ms instead of sending Enter.
+    That single touch reached verified MAIN MENU on sequence `256`
+    (PID `26055`); the watcher screenshot and guest frame show matching
+    foreground landmarks and the cloudy sky. The repo watcher is unchanged.
+  - **First write in the measured window:** Ordinal `175`, VS
+    `2948166A273FFAB9` / PS `705C56EA0AB2BE31`, changed **6,384 of
+    10,240 RGB pixels** and introduced the dense stipple. Same-frame
+    endpoint high-pass chroma `r` goes from `0.03590` to `0.99369` across
+    that draw (`A-touch/checkpoints.log:38–39`, `producer-pair.png`). All
+    earlier pairs `160–174` and all 32 between-pair gaps are byte-identical
+    within each comparison. Ordinal `177` (PS `B492820D8A9047CF`) changes
+    another 1,053 pixels after the pattern is present. Seven overlapping
+    transfer plans are all before ordinal 1. The first-resolve triplet
+    again matches all 10,240 packed words at both boundaries.
+  - **Recorded state:** The draw has color mask `000F`, blend `00010001`
+    (replace), 1280×720 scissor, no translated VS texture slots, and PS
+    mask `0000001F` (`A-touch/bindings.log:16`). The live ordinal is not a
+    stable selector: the same pair and binding signature first wrote the
+    pattern at ordinal 182 in the three title captures. The guest fetch
+    descriptors for the accepted menu draw are:
+
+    | PS slot | Guest format / base | Size / programmed pitch (texels) |
+    | --- | --- | --- |
+    | `t0` | fmt6 `12F18000` | 1280×720 / 1280 |
+    | `t1` | BC3 `19FEC000` | 512×256 / 512 |
+    | `t2` | R8 `17DBF000` | 1024×1024 / 1024 |
+    | `t3` | BC1 `17CF2000` | 1024×1024 / 1024 |
+    | `t4` | BC1 `17C25000` | 1024×1024 / 1024 |
+
+    All are tiled. `t2` is the shared R8 texture, not the earlier
+    candidate's `17F4D000` NPOT R8. The masks and registers identify the
+    draw's inputs, not which input or shader operation causes the dots.
+    They do not show that every covered fragment sampled every slot.
+  - **Evidence and rollback:** `/tmp/opencode/bl2-m46.kKpBTz/` contains
+    `A-touch/` raw samples, bindings, images and logs, `dense.py`,
+    `dense-touch.txt`, `timeline-touch.txt`, `bracket-touch.txt`, the local
+    touch watcher, and all three title attempts. Diagnostic APK
+    `1539ca62…810d`, GPU library `4189ca6a…eaf8` (BuildID
+    `3974c543f30213bd7b38cf5ac6fc25b57d03c1dd`); runtime matches M45. No
+    `FATAL`, `MISSING_FUNC` or `VK_ERROR_DEVICE_LOST` in the accepted log.
+    Restored M36 `39618171…dc06` and `m10_cpu_vs` `c73cefba…176b` after
+    each run; independently rechecked both hashes and no app PID at the end.
+  - **Next, pending approval:** Verify the effect on the presented region
+    with a frame-scoped A/B targeting the observed shader pair and
+    binding signature, not ordinal 175. Only then isolate an input or
+    shader operation. No loader change or glacier-wall conclusion.
+
+- **Milestone 47 (2026-11-20) — Producer family is required for the cyan
+  stipple in the sampled menu frame:**
+  - **Setup:** Kept the M46 guarded touch START, 31 s one-shot, `m10_cpu_vs`,
+    and M36 Turnip BC1 rebind on `30c1f958`. The only A/B config difference
+    was `gpu_probe_m38_skip = false` vs `true`. `gpu_probe_m47_writer`
+    matches the M46 PS/VS, both translated masks, all 30 fetch dwords for
+    slots `t0–t4`, and the observed render-target, write-mask, blend,
+    depth and scissor state. Only matching indexed/non-indexed draw
+    commands are dropped inside the selected frame; normal setup and
+    post-draw handling remain. Other capture and skip probes were off.
+  - **Frame-linked counts:** A (PID `31439`, sequence `255`) recorded **4**
+    and suppressed **0**. B (PID `31440`, sequence `257`) recorded **0**
+    and suppressed **4**. The emitted/would-be count sequence is
+    `2016, 2016, 2016, 1296` in both arms (`A-retry/capture.log:1`,
+    `B/capture.log:1`). This tests the exact-signature family, not a stable
+    ordinal or the individual M46 writer in isolation.
+  - **Visual result:** Both exact guest frames show MAIN MENU with
+    aligned dam, shack and tower and the cloudy sky intact. Suppression
+    removes the prominent cyan stipple but leaves broad near-black areas
+    in the same footprint. In the primary ROI, cyan-like pixels go from
+    **5,382 to 8** and near-black pixels (`max(R,G,B) ≤ 20`) from **2,370
+    to 8,642**, out of 10,240. The secondary ROI goes from 1,486 cyan-like
+    pixels to zero; the control ROI has zero and identical near-black
+    counts in both arms. `B/menu.png` shows the bright stipple again after
+    the one-frame gate, at the same camera angle, but is not frame-linked.
+    The family is necessary for the observed cyan appearance in this
+    test. Skipping it also removes surface drawing and is **not a fix**;
+    no particular texture input or shader operation is isolated.
+  - **Run caveat and rollback:** First A (PID `31437`) hit KGSL
+    `VK_ERROR_DEVICE_LOST` before the capture. The identical A retry
+    saved its exact guest image before a second such error; recovered
+    it read-only after rollback and checked its device mtime against
+    the capture log. B completed with no `FATAL`, `MISSING_FUNC`, or
+    `VK_ERROR_DEVICE_LOST` in the focused log. All used Turnip
+    `git-b00479181d`. Restored M36 `39618171…dc06` and `m10_cpu_vs`
+    `c73cefba…176b` after each launch; independently verified both hashes
+    and no app PID after B.
+  - **Evidence:** `/tmp/opencode/bl2-m47.meaKw7/` contains the failed
+    `A/`, accepted `A-retry/` and `B/` evidence, `compare.py`, `compare.txt`,
+    side-by-side crops, `probe.diff`, SDK backup and packaged APK
+    `e93a63ca…c839`. GPU library `3bf76429…7458` (BuildID
+    `d54682168940f0149fc677b4a38a744d5e232a04`); runtime matches M46.
+- **Milestone 48 (2026-11-20) — Writer traced to translation level offline;
+  microcode absent from the dump; coverage-safe input-substitution A/B
+  proposed (offline-only, no build, no device work):**
+  - **Setup:** Offline-only milestone over the M46/M47 evidence
+    (`/tmp/opencode/bl2-m46.kKpBTz/`, `/tmp/opencode/bl2-m47.meaKw7/`),
+    the live SDK tree (post-M47 state: `command_processor.cpp` `0db4978`,
+    `render_target_cache.cpp` `28da6a2`, both re-hashed against the
+    milestone backups), and the local `game/` dump. Re-verified the
+    primary numbers straight from raw artifacts first: the ordinal 175
+    pair (`m45_256_30/31.bin`) changes 6,384/10,240 ROI RGB words, the
+    174 pair is byte-identical, and the M47 arm counts (main cyan 5,382 →
+    8, near-black 2,370 → 8,642; right 1,486 → 0; control unchanged)
+    reproduce exactly from `m38_255/257.rgba`
+    (`bl2-m48.offline/verify-counts.txt`).
+  - **Hash and blob contract (verified in SDK source):** the writer PS
+    hash is `XXH3_64bits` over exactly the raw guest big-endian microcode
+    dwords — no header, no trailing fetch/loop constants — as loaded by
+    `PM4_IM_LOAD` (`src/graphics/command_processor.cpp:1906-1933`; Vulkan
+    hash at `src/graphics/vulkan/pipeline_cache.cpp:948-949`; dwords are
+    byte-swapped only after hashing,
+    `src/graphics/pipeline/shader/shader.cpp:29-39`). Layout: CF
+    instructions, 48-bit each, paired in 3-dword blocks at the blob start
+    (`translator.cpp:54-63`, unpack `ucode.h:515-523`), then 3-dword
+    instruction slots addressed absolutely (`translator.cpp:354`); the
+    first exec's address equals the CF block count
+    (`translator.cpp:60-71`), programs end with an End-class CF
+    (`ucode.h:179-183`), and `count` is used without `+1`
+    (`translator.cpp:758`). The earlier `5454087C.xsh` verification
+    (VS 123 / PS 150 words, this file `:1054-1056`) confirms the same
+    contract empirically.
+  - **Binding-level channel selection (all five writer slots decoded):**
+    decoding the 30 fetch dwords of `A-touch/bindings.log:16` with the
+    SDK bitfields (`include/rex/graphics/xenos.h:1168-1269`; enums at
+    `:120` sign, `:444` format, `:1007` swizzle, `:130` filter):
+
+    | Slot | Format / sign | Swizzle (dst XYZW) | Filters / mips | Read as |
+    | --- | --- | --- | --- | --- |
+    | `t0` | `8_8_8_8`, all unsigned, `8in32` | `BGRA` | point ×3, mip 0 only | full-screen 1280×720 1:1 lookup |
+    | `t1` | `DXT4_5` (BC3), RGB gamma, A unsigned | `RGBA` | trilinear, mips 0–9, aniso 2:1 | mask/detail, 512×256 |
+    | `t2` | `8` (R8), unsigned | `RRR1` | trilinear, mips 0–10, aniso 2:1 | scalar replicated to XYZ, W=1 |
+    | `t3` | `DXT1` (BC1), RGB gamma | `RGBA` | trilinear, mips 0–10, aniso 2:1 | 1024×1024 detail |
+    | `t4` | `DXT1` (BC1), RGB gamma | `RGBA` | trilinear, mips 0–10, aniso 2:1 | 1024×1024 detail |
+
+    All five: tiled, 2D, repeat clamp, unorm, no exp adjust, no LOD bias.
+    Decode script and output:
+    `bl2-m48.offline/decode_fetch.py`, `fetch-decode.txt`. Binding still
+    does not prove a sample executes or reaches the export.
+  - **Translation-path trace to the color export:** a tfetch's guest swizzle
+    is applied host-side — as a Vulkan image-view component swizzle when
+    `imageViewFormatSwizzle` is supported, otherwise manually in-shader
+    (`texture_cache.cpp:2991-3016`, `spirv_translator_fetch.cpp:1874-1946`)
+    — while signedness is applied per output component *after* the swizzle
+    via the `texture_swizzled_signs` uniform and PWL gamma
+    (`texture/util.cpp:518-557`, `spirv_translator_fetch.cpp:1303-1314`,
+    `:1954-2041`); format bits are never read in the shader (host views
+    pick `R8_UNORM`-style formats, `texture/cache.cpp:1199-1227`). Every
+    tfetch gets a fixed `+1.5/1024`-texel coordinate epsilon — even with
+    zero guest offset — to disambiguate point sampling
+    (`spirv_translator_fetch.cpp:687-703`); `t0`'s `k8in32` byte order is
+    applied by the load shader, not the fetch shader
+    (`texture_cache.cpp:2355-2358`), and R8 (1 byte/texel) tiles on a
+    different 128×128 address period than 4bpb's 32×32
+    (`xenos.h:1148-1155`). ALU predication is per-invocation
+    (`spirv_translator_alu.cpp:58-65`), with the Xenos quad-wide vote
+    semantics not emulated (`ucode.h:113-122`). Xenos kills translate to a
+    conditional `var_main_kill_pixel_` store plus optional
+    `OpDemoteToHelperInvocationEXT` (`spirv_translator_alu.cpp:41-56`);
+    without demote the epilogue emits `OpKill` or clears the sample mask
+    (`spirv_translator_rb.cpp:412-435`). If the ucode contains no kill
+    opcode, `kills_pixels_` is false (`translator.cpp:476-480`), none of
+    that plumbing exists, and early-Z is permitted
+    (`shader.h:938-943`) — the coverage-safety property the proposed test
+    relies on. Separately, alpha test and alpha-to-coverage are epilogue
+    constructs driven by `RB_COLORCONTROL`, re-loading `oC0.a` and killing
+    on failure (`spirv_translator_rb.cpp:438-588`) — the M47 gate did not
+    record that register, so the proposal below adds it. Color exports
+    write plain float4 to the host RGBA16F attachment for the guest
+    2_10_10_10_FLOAT target (M44's storage finding;
+    `render_target_cache.cpp:4564-4566`); 7e3 quantization and clamps
+    exist only in the FSI path and at resolve, not in the host-RT shader
+    (`render_target/cache.cpp:102-115`, M44). `fetch_valid_only` is parsed
+    but ignored by the SPIR-V translator
+    (`translator.cpp:1091` → disassembler-only use). A real BL2 shader
+    through this exact pipeline is preserved at
+    `artifacts/android/ps-A882-composite-20261116.frag` and calibrates the
+    format (`tfetch2D`, `serialize`, `alloc colors`, `oC0` export).
+    **Hypothesis landscape (not a root-cause claim):** with the slot
+    semantics above, the mechanism families the arms can discriminate are
+    `t0` 1:1 point-fetch alignment (epsilon/half-texel → per-pixel
+    neighbor selection), `t2` R8 content or its 1bpb load path, `t1/t3/t4`
+    mip+aniso behavior, and post-filter gamma PWL — which one matters is
+    exactly what the single-variable arms and the recovered disassembly
+    decide.
+  - **Exact microcode recovery — offline negative, bounded:** wrote a
+    structural scanner (`bl2-m48.offline/scan_ucode.c`, vendored
+    `thirdparty/xxHash`) that derives each candidate blob's length from
+    the CF program itself and hashes exactly that window; validated by a
+    planted-blob synthetic (fixed and oracle modes both recover the
+    planted span at the exact offset). Scanned: all **856 uncompressed
+    `.xxx` (795 MB)**, `GlobalShaderCache-Xbox360.bin`, `default.xex`, the
+    **600 MB `.tfc` caches**, and all **11 chunk-compressed packages
+    inflated** with a new UE3-Xenon LZX inflator
+    (`bl2-m48.offline/ue3_inflate.c`; XMemCompress run-framing after
+    gildor2/UEViewer's `mspack_read`, vendored libmspack `lzxd`; Startup
+    inflates to its exact TOC size 68,575,740 B with chunks 320 and 327
+    zero-filled). Targets: the writer PS/VS (oracle, any valid length) and
+    the ground-truth D6A5 VS/PS at their recorded exact lengths (123/150
+    dwords), in raw big-endian and per-dword-swapped order. **Zero hits
+    anywhere.** Also checked: no `.xsh` or dumped ucode survives in any
+    evidence or artifacts directory (the D6A5-era `/tmp/opencode/shaders/`
+    dumps and the pulled `5454087C.xsh` were cleaned;
+    `artifacts/android/` holds only the A882 text disassembly). Reading:
+    BL2's cooked disk data does not carry the final Xenos microcode as
+    contiguous raw dwords — the console-side runtime materializes it at
+    load — so the writer's per-instruction dataflow cannot be recovered
+    from the dump alone. GSMB's binary spans carry their own container
+    framing, so name-adjacent offsets do not parse as bare ucode.
+  - **Smallest missing capture (one read-only pull, no rebuild, no cvar,
+    no behavior change):** the on-device guest shader storage
+    `shaders/shareable/5454087C.xsh` (default-on `store_shaders`,
+    `src/graphics/graphics_system.cpp:38-40`; record format
+    `vulkan/pipeline_cache.cpp:3791-3802`, 12-byte header + raw BE dwords;
+    XXH3-validated on load `:585-610`). The M46/M47 menu sessions used the
+    writer pipeline, so its record should already be in the file. Tooling
+    is prepared and self-tested: `xsh_extract.py` (record walk + hash
+    check via `scan_ucode --hash-blob`) and `ucode_disasm.py` (CF/exec/
+    fetch/ALU renderer written against the SDK's own bitfields, incl.
+    kill and export flagging) turn that one file into the exact microcode
+    plus a full offline disassembly, cross-checkable against
+    `dump_shaders` output (`flags.cpp:27`; note `DumpUcode` writes
+    host-native dwords, `shader.cpp:122-154`, so re-hashing needs a
+    per-dword swap).
+  - **Proposed single-variable, coverage-preserving A/B (pending
+    approval; one session; no loader or settings changes; M36 native
+    unscaled Turnip BC1 rebind kept on):** two arms, identical except one
+    new init-only bool `gpu_probe_m48_perturb`, both armed with the
+    31 s one-shot gate, guarded touch START, `gpu_probe_m47_writer=true`,
+    `gpu_probe_m38_skip=false`, the dense samplers
+    (`gpu_probe_m45_timeline`, `gpu_probe_m46_dense`) and the first-resolve
+    endpoints (`gpu_probe_m43_scene`, `gpu_probe_m44_native`), on the M36
+    APK + `m10_cpu_vs` + Turnip `git-b00479181d`. **Perturbation:** for
+    draws passing the exact in-tree writer gate
+    (`command_processor.cpp:251-266`: hashes, masks, RT/blend/depth/
+    scissor, 30 fetch dwords) inside the captured frame only — extended to
+    also log `RB_COLORCONTROL` for matched draws, since alpha test and
+    alpha-to-coverage are epilogue kill paths (`rb.cpp:438-588`) that the
+    hash/blend gate does not cover — rewrite slot
+    `tf2`'s fetch-constant base (`XE_GPU_REG_SHADER_CONSTANT_FETCH_02_1`)
+    from `17DBF000` to `17CF2000` before `RequestTextures` and restore it
+    after `emit_draw`, following the proven `gpu_probe_troca_tex`
+    register-rewrite pattern (`command_processor.cpp:4471-4510`). The
+    draw, geometry, depth, render target, blend and coverage are never
+    touched — unlike M47 nothing is suppressed; only one slot's sampled
+    *content* changes for four matched draws. **Precondition (offline,
+    before any build):** the recovered disassembly must show the writer
+    has no kill opcodes (predicted: `kills_pixels` false ⇒ no
+    discard/sample-mask code exists at all, `rb.cpp:412-435`) and that
+    `tf2`'s value feeds only ALU→export; the recorded `RB_COLORCONTROL`
+    must show alpha test and alpha-to-coverage disabled (otherwise the
+    `oC0.a` epilogue kill is a coverage consumer of any output-affecting
+    perturbation, and the perturbed value must additionally be shown not
+    to feed the exported alpha). If `tf2` instead feeds a kill, predicate
+    or exported alpha, substitute the first slot the disassembly proves
+    feeds only the non-alpha color path (`t1`/`t3`/`t4`) — the
+    perturbation is kept off every discard/coverage path by construction.
+    **Outcomes:** (a) B's
+    matched-draw post ROIs lose the cyan dots while the surface stays
+    painted (near-black far below M47's 8,642) ⇒ `tf2`'s content or its
+    R8 decode at load drives the stipple, and the next single variable is
+    content-vs-decode — without touching the loader in this test; (b)
+    stipple unchanged ⇒ `tf2` exonerated, and the disassembly picks the
+    next input/op; (c) near-black jumps as in M47 ⇒ the perturbation
+    reached a coverage path, falsifying the disassembly reading — stop
+    and re-trace. **Acceptance:** sequence-linked pre/post-draw ROI pairs
+    for the matched ordinals (m45sample/m46draw logs), the M44-style
+    first-resolve triplet, and guest `m38_*.rgba` showing visible MAIN MENU
+    text with matching dam/shack/tower landmarks in both arms; no
+    `FATAL`, `MISSING_FUNC` or `VK_ERROR_DEVICE_LOST`; restore the M36
+    APK, `m10_cpu_vs` and the SDK backup after each launch. The R8 loader
+    and the glacier-wall grid stay out of scope.
+  - **Evidence:** `/tmp/opencode/bl2-m48.offline/` holds the scanner,
+    inflator, disassembler and extraction tools, their outputs
+    (`fetch-decode.txt`, `verify-counts.txt`, `scan-first.txt`,
+    `sweep1.txt`, `scan-inflated.txt`), the inflated global packages, and
+    the planted-blob synthetic test. Read-only checks were delegated to
+    independent agents and re-verified against source: the ucode/hash
+    provenance (packet handlers, hash sites, `.xsh`/`dump_shaders`
+    persistence) and the game-dump inventory (package formats, chunk
+    tables, TOC cross-checks).
+  - **Next, pending approval:** pull `5454087C.xsh` read-only, extract and
+    disassemble `705C56EA0AB2BE31` offline, confirm the
+    kill-free/color-path precondition, then run the A/B above with the
+    exact signature gate.
+
+- **Milestone 49 (2026-11-20) — Writer microcode recovered and disassembled;
+  t2 R8 content isolated as the stipple driver by a coverage-preserving
+  input substitution:**
+  - **Microcode recovery (read-only):** pulled the on-device shader storage
+    `5454087C.xsh` (131,972 B, SHA-256 `719f2753…0636`, mtime after the M47
+    runs) — no rebuild, no cvar, no behavioral change. The M48 tooling
+    extracted the writer records: PS `705C56EA0AB2BE31` = **105 dwords**
+    (record 118), VS `2948166A273FFAB9` = 207 dwords (record 117); the PS
+    payload XXH3-verifies to the writer hash exactly. A `dump_shaders`
+    capture during the first arm triple-confirmed it: the SDK's own
+    `DumpUcode` wrote the same 420 bytes (byte-swapped to guest order they
+    re-hash to `705c56ea0ab2be31`) plus the canonical disassembly
+    (`A/shader_705C56EA0AB2BE31.ucode.frag`). The offline parser reproduces
+    the canonical CF/exec structure, fetches, kill and export exactly; its
+    operand renderer still needs the fixes the canonical text settles.
+  - **Canonical dataflow:** five tfetches — `tf1`→r7 (slot 4, BC3 mask),
+    `tf3`→r5 (9), `tf0`→r6 (10), `tf4`→r1.zxy (11), `tf2`→r0.y (12, R8) —
+    `alloc colors`, and `exece`. `kill_gt r0._, c255.xxxx, r1.yyyy` at slot
+    7, where `r1.y = r7.w + c255.w` at slot 6: **the kill consumes only
+    tf1's alpha**, so it cannot move when other slots are perturbed. tf2's
+    scalar flows `addsc c7.x` (14) → `mulsc_sat c7.y` (19) → `log` (21) →
+    `mulsc c7.z` (22) → `exp` (23) — a saturating power curve on the R8
+    value — into the r0/r1/r5/r6 combine, out the single export
+    `mul oC0.xyz0, r0.xyzz, c0.xxxx` (slot 33; alpha is a constant 0
+    write). The M48 prediction "kills_pixels false" was **wrong** — the
+    writer does kill — but the disassembly-first design held: the
+    perturbation target (tf2) feeds only the color path.
+  - **A/B (single variable, coverage-preserving):** new init-only string
+    cvar `gpu_probe_m48_perturb` = `"<slot>:<hex guest base>"`. The hook
+    rewrites that fetch-constant base (keeping the slot's format/endian
+    bits) immediately before `RequestTextures`, marks the slot out of sync
+    so the cache re-binds, and restores the original dword right after —
+    the binding-key snapshot is taken inside the call
+    (`pipeline/texture/cache.cpp:714-731`), so only draws passing the
+    factored exact writer match (same checks as M47) sample substituted
+    content; nothing is suppressed. Both arms: the 31 s one-shot gate,
+    guarded touch START, dense samplers + first-resolve probes, M36 APK +
+    `m10_cpu_vs` + Turnip `git-b00479181d`; the only config delta is the
+    perturb string (arm B: `2:17CF2000` — tf3's tiled 1024×1024 base read
+    through tf2's R8 format/endian bits). Diagnostic APK
+    `bf8d2df5…a607`, lib `c1fcaee7…f93d` (BuildID
+    `5e9cc23b468c1c9456e65d31b721f920a08f6a46`).
+  - **Frame linkage:** both arms seq `264`, count=4 suppressed=0, vertices
+    `2016/2016/2016/1296`, 220 draws, 66 dense pairs, 7 transfer plans, no
+    `FATAL`, `MISSING_FUNC` or `VK_ERROR_DEVICE_LOST`. The perturbation
+    fired exactly 4 times, and its log line settles the epilogue registers:
+    `rb_colorcontrol=87000007`, **alpha_test_enable=0,
+    alpha_to_mask_enable=0** — the alpha-test/ATC kill paths are inert for
+    this draw. Dense pairs: ordinals 160–174 byte-identical in both arms;
+    the first changed pair is ordinal **175 in both** (A 6,536 changed RGB
+    words, B 6,509 — the same footprint, no coverage shift; M46 measured
+    6,384 for the same draw), then ordinal 177 (1,104 vs 1,107).
+  - **Result — the stipple is tf2's content:** guest output main ROI cyan
+    **5,558 → 473**, near-black 2,369 → 1,111 — the surface stays painted,
+    *not* M47's suppression signature (8 → 8,642); right ROI cyan
+    1,480 → 189; control ROI cyan 0 in both arms. Native endpoint metric
+    (M46's high-pass chroma): arm A jumps 0.021 → 0.736 across ordinal 175
+    (M46's signature reproduced); arm B at the same checkpoints is
+    **0.027 — 27× lower**, with a faint spatial remnant (Pearson r 0.94 at
+    3.7% amplitude: the modulation geometry persists; the substitute data
+    drives the amplitude and character). The whole frame differs in
+    632,854/921,600 RGB pixels — the writer's output changed wholesale
+    where it paints, exactly a data substitution. tf0/tf1/tf3/tf4 are no
+    longer candidates for the cyan; the kill is an alpha mask driven by
+    tf1 and unaffected by tf2.
+  - **Evidence and rollback:** `/tmp/opencode/bl2-m49.capture/` holds the
+    `.xsh`, the extracted ucode bins and disassembly, both arms
+    (`m38_264.rgba`, `guest.png`, 66 dense + 7 resolve bins, focused and
+    watcher logs, `diagnostic.toml`), the SDK dump files,
+    `probe-m49.diff`, `m49.apk`, `librexgpu-xenos.so`, `build.log`,
+    `m49-run.py` and the M47-derived touch watcher. The run script
+    restored and hash-verified the M36 APK and baseline toml after each
+    arm; at the end I independently re-verified both installed hashes and
+    no app PID. The SDK tree (source and `out/`) was restored
+    byte-identical to its pre-run backup (verified by `diff -rq`), so no
+    future no-change build can silently repackage the diagnostic library.
+    The 470-file `dump_shaders` output remains under `files/home/dump`;
+    the cvar is off in the baseline, so nothing further writes there.
+  - **Next, pending approval:** isolate content-vs-decode for the
+    `17DBF000` R8 (1 MB base level, mips at `17EBF000`): compare the
+    device-side upload slice against the guest bytes with the existing
+    load-inspection probes. The real console shows a clean menu, so the
+    dense dot modulation is host-side — in the load/decode/sampling of
+    this specific texture or its mips — with any R8 loader change still
+    out of scope until the boundary is known. The substitute-data remnant
+    (r 0.94) suggests the UV modulation lattice itself is legitimate.
+    The glacier-wall grid remains separate.
+
+- **Milestone 50 (2026-11-20) — R8 load path exonerated byte-for-byte;
+  the stipple's mask content is runtime-produced, not on disk:**
+  - **Setup (config-only, no rebuild, no SDK change):** the existing
+    in-tree probes on the installed M36 APK: a 31 s frame-trace window
+    (`gpu_traco_quadro_s`), guarded touch START, raw guest dumps via
+    `gpu_traco_despejo_extra` = `17DBF000:1048576,17EBF000:393216`
+    (`command_processor.cpp:2781-2810`), and the writer-hash-gated
+    `gpu_probe_texread` pair (`texture_cache.cpp:742-874`) that dumps the
+    guest level-0 bytes and reads back the uploaded Vulkan level-0
+    texels. The probe fired on the writer draw:
+    `[texread] wrote n=1 base=17DBF000 ... image=1048576B upload=1`.
+  - **Process lesson recorded honestly:** the first two attempts SIGABRT
+    in the GPU thread ~20 s in. Root cause was mine: prepending my probe
+    keys duplicated `gpu_traco_quadro_s`/`quadros`/`despejo_extra`, which
+    the base `m10_cpu_vs.toml` already defines — the runtime's
+    `toml::parse_file` rejects a duplicate key and drops the whole file,
+    so the app booted with no config at all and died in the fragile
+    default pipeline state. The runner now replaces those keys instead of
+    duplicating them and validates the merged file with `tomllib` before
+    pushing; the third run succeeded. Battery 26.0 C, SoC ~32 C — not
+    thermal.
+  - **Load path exonerated byte-for-byte:** detiling the raw guest bytes
+    with the SDK's own CPU reference (`conversion.cpp:88-102`,
+    `TiledOffset2DRow`/`Column`, log2_bpp=0) reproduces the device's
+    uploaded level-0 texels **exactly — 1,048,576/1,048,576 identical
+    bytes** (`analyze_r8.py`, `r8-analysis.txt`; guest dumps from both
+    mechanisms are byte-identical). The 8bpb tiled upload/decode is not
+    the stipple source.
+  - **Content characterized:** the mask is near-binary — large saturated
+    255 and zero regions with ~4–6-texel jagged transition ramps, mean
+    31.8/255, ~5% adjacent-texel changes concentrated at edges (value-grid
+    crops in the evidence). The mips stay undecoded this milestone: M49
+    arm B already exonerated them (it kept the original mip chain at
+    `17EBF000` and was clean), so the stipple comes from base-level
+    sampling near LOD 0.
+  - **Content is runtime-produced:** distinctive 512-byte windows from
+    the texture (mixed-fraction 0.67–0.97) match **nothing on disk** —
+    not `Menumap.xxx`, not the three `.tfc` caches, not any of the 856
+    uncompressed `.xxx`, not the 11 inflated compressed packages, not
+    `default.xex`. A first scan with poorly chosen uniform windows
+    produced ~2,500 false positives in every package's padding; discarded
+    and redone with genuinely mixed windows — **0 hits**. The current
+    guest bytes are generated or modified at runtime, not streamed from
+    the cooked dump.
+  - **Not resolve-fed in the traced frame:** the frame's 114
+    resolve-destination dumps are all fmt6 RGBA8 at
+    `1F5F8000`/`132B0000`/`139EE000`/`12F18000` — none in `17DBF000`'s
+    range. The EDRAM ownership transfers (M45) never touched it either.
+  - **Evidence and rollback:** `/tmp/opencode/bl2-m50.capture/` holds
+    `m50-run.py`, `analyze_r8.py`, `r8-analysis.txt`,
+    `r8-corpus-scan.txt`, the detiled/device/raw PNGs
+    (`r8_detiled_guest.png`, `r8_device_image.png`, `r8_tiled_raw.png`)
+    and `run/` with the guest dumps, the m27 texread pair for
+    `17DBF000`, the focused and watcher logs, the validated
+    `diagnostic.toml`, and the full `traco_despejo` resolve set. The M36
+    APK was never touched (no install); the baseline toml was restored
+    and hash-verified, no app PID at the end. The
+    `direto_sonda/m28_texload` files pulled by the sweep are historical
+    M28-era `181FC000` captures, not from this run; the traco and sonda
+    output dirs remain on device, inert with the baseline config.
+  - **Next, pending approval:** identify the producer of the runtime mask
+    bytes at `17DBF000` (1 MB) — the leading suspects are a guest
+    memexport pass (per-draw ranges are already tracked at
+    `command_processor.cpp:4467`, `draw_util::AddMemExportRanges`) or a
+    game-side generation/copy — using a memexport-range log plus a
+    page-write watch in one traced frame, then judge the produced mask
+    against the console's expected smooth modulation. The glacier-wall
+    grid remains separate.
+
+- **Milestone 51 (2026-11-20) — The stipple mask is written by the game's
+  own CPU initialization within the first ~2 s; no GPU pass, disk load,
+  or post-present write produces it:**
+  - **Config-only pass (installed M36 APK, no rebuild):** the menu window
+    with per-frame texture-load logging (`gpu_log_quadros = 3` at 31 s)
+    and a live `[memexport]` capture. Findings: the in-tree memexport
+    log (`command_processor.cpp:5062-5077`) is unconditional but capped
+    at 48/process — all 48 are consumed ~6 s in by one boot-phase
+    vertex-streaming pass (VS `896985CCFAF3C47A`, PS 0, streams into
+    `18C7D000`–`19253000`), which blinds later phases but shows the
+    cap's shape. The menu frames' 44 `[quadro] carga` lines never list
+    `17DBF000` — the mask loads once and stays resident; the per-frame
+    reloaders are the scene chain (`12F18000`, `139EE000`, `132B0000`,
+    `12E7C000`, `12C10000`). The mask bytes are byte-identical across
+    three independent sessions (SHA `8423aa1b…`, menu ×2 and a 12 s
+    title-window dump).
+  - **Instrumented pass (diagnostic APK, `probe-m51.diff`):** an
+    uncapped, mask-window-filtered memexport log
+    (`[PROBE][m51export]`) plus a page-write watch on
+    `17DBF000..17F00000` armed at the first presented frame
+    (`[PROBE][m51watch]`, via
+    `memory_->RegisterPhysicalMemoryInvalidationCallback` +
+    `EnablePhysicalMemoryAccessCallbacks`). The first build's callback
+    did not range-filter and revealed that invalidation events
+    **broadcast** to every callback — host resolve notifications arrive
+    at ~120 ms cadence for ranges across the game's targets — consuming
+    the 96-line budget; fixed by intersect-filtering. The corrected run:
+    watch armed at the first swap, and **zero mask-window events for the
+    whole session, zero uncapped memexport draws into the window**. Not
+    memexport, not a resolve, not any post-present guest write.
+  - **Time bisect (config-only):** traced-window dumps of the mask at
+    12 s (title), 5 s, and **2 s** — the earliest dumpable frame — are
+    all byte-identical to the menu-time mask. The content exists before
+    the game presents anything meaningful (still in the intro/logo
+    phase). The producer runs during app initialization.
+  - **Conclusion:** the `17DBF000` mask is generated deterministically by
+    the game's own CPU-side initialization code within the first ~2 s of
+    launch — not streamed from the cooked dump (M50: neither the tiled nor
+    the linear form exists on disk), not written by any GPU pass, and not
+    modified afterwards. The stipple therefore follows deterministically
+    from this generated mask through the byte-verified upload (M50) and
+    the disassembly-verified shader math (M49). Whether the console's
+    generation would produce a *different* (smooth) mask — i.e. whether
+    the recomp's init-time generation diverges from real hardware, or
+    consumes uninitialized/read-dependent state — is now the open
+    question; there is no real-console reference capture in the repo to
+    compare against, and the earlier "the real console shows a clean
+    menu" assumption remains untested.
+  - **Evidence and rollback:** `/tmp/opencode/bl2-m51.capture/` holds
+    `m51-run.py`, `m51-diag-run.py`, the bisect runners, `probe-m51.diff`
+    (78 lines), `m51.apk` (`585e6409…b393`, lib `c00bd457…`, BuildID
+    `631eac5abed1e88a7c94f63876f6f61734ed5cf8`), `build.log`,
+    `build2.log`, the `diag-run/` and `run-menu/`/`run/` captures
+    (focused logs with the m51watch/m51export/carga/memexport lines,
+    fresh mask dumps), and the title/bisect snapshots. The diagnostic run
+    restored and hash-verified the M36 APK and baseline toml; the SDK
+    tree (source and `out/`) was restored byte-identical to its
+    pre-patch backup; no app PID at the end.
+  - **Next, pending approval:** locate the generator in guest code —
+    log the physical-range allocation (who allocates `17DBF000`'s pages
+    and when) with a caller context, then follow the init code that
+    fills the mask and compare its algorithm against the jagged binary
+    ramps actually produced (suspects: uninitialized inputs or a
+    read-dependent generation diverging under the recomp). The
+    glacier-wall grid remains separate.
+
+- **Milestone 52 (2026-11-20) — the Xenia reference set confirms both
+  the title-card blue overlay and the menu cyan as genuine rendering
+  divergences (quantified offline):**
+  - **Reference set (user-provided):** four Xenia captures in
+    `artifacts/xenia-screenshots/` (`title-screen`,
+    `game-menu-screen`, `logo-screen`, `save-check-screen`,
+    1330x876). Xenia is an accuracy-focused emulator, not console
+    hardware, but it is the first independent rendering reference in
+    the repo and was provided as the ground truth for this comparison
+    — resolving M51's blocked judgment call.
+  - **Method (offline, no device/build work):** the analysis is fully
+    programmatic (PIL pixel statistics — this agent cannot view
+    images): per-pixel blue-dominance `B - max(R,G)` (>= 48 counts as
+    blue-cast), cyan-field (`R<=120 & G>=150 & B>=150`),
+    letterbox-aware content crops, 8x8 tile means after size
+    normalization, and even/odd x/y parity for stipple detection.
+    Scripts and raw outputs: `/tmp/opencode/bl2-m52.xenia-ref/`
+    (`analyze.py`, `scan_sheet.py`, `analysis.txt`, `scan.txt`); a
+    labeled side-by-side `recomp-vs-xenia-comparison-sheet.png`
+    (cells plus false-color masks: red = blue-cast, yellow =
+    cyan-field) is saved next to the references. Caveat: content
+    crops differ in aspect (1.70-1.93), so tile positions are
+    approximate; global statistics are unaffected.
+  - **Title card:** Xenia content is warm — mean `(44,29,13)`, 0.1%
+    blue-cast, logo tiles bright gold `(182,145,14)` / `(177,143,13)`.
+    The recomp title card (the attached
+    `title-screen-20261116-102531.png`, 40 of 49 M36-era
+    `title-screen-20261117-*` captures, and
+    `menu-title-20261116-1102`) forms one stable class: content means
+    `(18,30,45)`..`(31,56,62)`, 7-12% blue-cast at blue-cast mean
+    `(35,72,153)`, gold-logo tiles near-black (`(2,5,9)`,
+    `(15,15,34)`). Mean tile delta vs Xenia `(-26,+1,+32)` (11-16
+    build) and `(-13,+26,+49)` (11-17 build); 44-57 of 64 tiles off
+    by > 24. Overlay geometry: a smooth middle-right region
+    (strongest ~28-35% blue in the right-center column bands, bottom
+    sixth clean) with **zero even/odd parity asymmetry** — a broad
+    smooth overlay, not a fine stipple (unlike the menu's).
+  - **Main menu:** Xenia game-menu content is dark slate — mean
+    `(57,68,73)`, cyan-field ~0.1%. The recomp M36-era menu
+    (`menu-idle-20261117-142100`) is cyan-flooded — content mean
+    `(89,140,134)` with **52.7% of content pixels in two bright-cyan
+    palette entries** `(166,251,252)` + `(138,246,225)`; mean tile
+    delta `(+31,+72,+61)`. The 11-16-era builds failed the other way
+    (near-black `(7.5,7.2,6.4)` scene-missing states, 25+ captures):
+    the menu has never matched the reference in any era.
+  - **Verdict:** M51's authenticity question is settled — the
+    reference shows a warm title card and a dark slate menu, so the
+    recomp's blue-cast title card, blacked-out logo, and cyan-flooded
+    menu are all genuine misrenders. The title-card blue overlay is a
+    second, structurally distinct manifestation (smooth/regional)
+    alongside the menu cyan (fine stipple + large fields); the same
+    writer/tf2-mask family (M48-M51) producing both is plausible but
+    unproven.
+  - **Also classified, not diagnosed:** flat-mauve `(98,82,97)`
+    fields (`control*`, `vista-menu*`, `menu-clean-tree-b1a`, 6 title
+    captures) with no scene structure, brighter lavender
+    `(106..142,109..140,128..156)` (`212403`, `141602`,
+    `attract-clean`), and one all-black capture — backdrop/UI-less or
+    attract states distinct from both reference pairs. No recomp
+    save-check capture exists yet to pair with `save-check-screen.png`.
+- **Milestone 53 (2026-11-20) — the blue hue root-caused to a missing
+  present-path swizzle compensation on Turnip and fixed by an A/B-validated
+  shader variant (plus a pre-existing dead-fallback bug found and fixed):**
+  - **Trigger:** M52's Xenia reference confirmed the global blue hue.
+    Chain of evidence, each step measured on-device:
+    1. The guest frontbuffer `1F5F8000` holds the TRUE design colors —
+       raw bytes at the logo core are `(255,235,33,255)` = gold under
+       `(R,G,B,A)` lane order (title-card traced-frame dump), matching
+       Xenia's look, while the screen showed `(110,229,251)` cyan at the
+       same mapped pixel — exactly the `(B,G,R)`-swizzled reading.
+    2. Probe (`[PROBE][m53swap]`, diagnostic APK): the game declares the
+       present-fetch swizzle `(B,G,R,1)` (`fetch_swizzle=0xA0A`,
+       `needs_rb=1`, `view_swizzle_feature=1`) — the canonical Xenos
+       present declaration, applied via `VkImageViewCreateInfo.components`
+       and compensated by the crossed ramp fetch in xenia's (and this
+       SDK's, verified functionally byte-identical) apply-gamma shader.
+    3. Code comparison against xenia upstream (downloaded):
+       `RequestSwapTexture`/`GuestToHostSwizzle`/`GetView`/the host-format
+       table for `k_8_8_8_8` and the four apply-gamma SPIR-V headers are
+       all identical — and xenia's resolve-to-guest pack writes the same
+       `(R,G,B,A)` guest dwords as the recomp. The present path is
+       faithful; on this device the view's component swizzle never takes
+       effect, so the shader's compensation nets one R/B exchange —
+       the blue hue over everything (movies, card, menu alike).
+    4. **Pre-existing bug found:** the SDK's rb_swap shader fallback (the
+       compensation designed for exactly this case) has NEVER worked on
+       any device — its six GLSL sources omit
+       `#extension GL_EXT_samplerless_texture_functions` and fail
+       glslang compilation at runtime, silently falling back to the
+       normal pipeline (warn lines from the first diagnostic run).
+  - **Fix, A/B-validated:** added the extension pragma to the six rb_swap
+    sources and gated their selection with the diagnostic cvar
+    `gpu_cor_presenta_rb_swap` (default false; toml-enabled for the run).
+    With the cvar on, the title card flipped from blue-cast
+    `(9.1,15.4,23.7)`, blue 6.4% to warm `(23.0,16.0,8.1)`, blue 0.0% —
+    and the logo pixel flipped cyan `(110,229,251)` → gold `(252,236,86)`,
+    matching the Xenia reference hue family. The menu-cyan stipple
+    (M48-M51) is expected to largely share this mechanism via the same
+    present path; the guest-side mask work remains valid (the writer's
+    jagged mask content is still a real divergence, now measurable
+    against a correctly-presented output).
+  - **Driver-side context (online research):** current Mesa a6xx composes
+    view `components` into the texture descriptor swizzle
+    (`fdl6_texswiz`, verified from source), so a stock/current Turnip
+    should honor the swizzle; the device's packaged
+    `Turnip-Rutabaga-v3` driver is therefore the suspect for the drop
+    (old or forked snapshot). Unverifiable remotely; the validated
+    shader compensation is driver-independent and works regardless.
+  - **State:** the probe + fix diff is saved durably as
+    `android/patches/present-rb-swap-turnip.patch` (134 lines,
+    reverse-apply-verified against the live tree) and left applied in
+    the SDK tree (the
+    BC1-rebind precedent); **the user approved promotion and the fix is
+    now the device baseline: APK `35e684bc…cda4` (`m53diag.apk`) +
+    `android/config/m11_presenta_rb.toml` (m10 +
+    `gpu_cor_presenta_rb_swap = true`, `48bacd1b…`), verified by a
+    programmatic warm-hue gate on the title card. Rollback: `m36.apk` +
+    `m10_cpu_vs.toml` (hashes recorded).** One enablement attempt died
+    to the KGSL device-loss abort (`GPU Commands` thread SIGABRT after
+    a `tu_knl_kgsl.cc:837` timestamp-wait failure — the packaged
+    Turnip's known intermittent; an identical tombstone exists from
+    14:41 on plain M36 with no fix, so it is pre-existing, not
+    fix-caused); the retry runner watches the PID and reboots up to 3
+    attempts, and attempt 1 of the retry verified clean. Evidence:
+    `/tmp/opencode/bl2-m53.targets/` (`m53-targets-run.py`,
+    `m53-diag-run.py`, `m53-enable-run.py`, `decode_card.py`,
+    `run-title/`, `run-ab/`, `diag-run/`, `enable-run/` with the
+    gold-vs-cyan screencaps and crash logs, `xenia-src/` with the
+    downloaded xenia/Mesa sources, `fd6_view.cc`, `tu_image.cc`,
+    READING-NOTES.md).
+  - **Repo policy (user-directed, same session):** converted
+    `.gitignore` from the strict allow-list to a classic deny-list of
+    file types/trees in the style of other recomp projects
+    (fh2-recompiled, XDroid360): game data, recompiled output, build
+    trees, the vendored SDK, binaries, dumps, artifacts, keys, scratch
+    and editor noise are ignored; everything else is visible by
+    default. Verified with a check-ignore battery (all hazards
+    ignored: `game.iso`, `Turnip-Rutabaga-v3.zip`, the SDK tree,
+    `build/`/`out/`/`artifacts/`, `generated/default/`, gap-analysis
+    scratch; all needed files visible: src, docs, scripts, android
+    configs/patches, `generated/rexglue.cmake`, `game/README.md`).
+    Two files the old allow-list had been hiding surfaced and are now
+    track-ready: `tools/despejo_png.py`, `tools/textura_png.py` (both
+    documented in AGENTS.md). AGENTS.md's Publishing Guard section
+    updated; `scripts/check-publish.ps1` remains the backstop.
+  - **Next, pending approval:** re-evaluate the
+    remaining artifacts through the corrected present (the M48-M51
+    menu-cyan stipple in particular now presents un-swapped and needs
+    re-measuring against the reference), continue the M51
+    mask-generator hunt, optionally test a newer stock Turnip to see
+    if the base pipeline renders correctly without the workaround, and
+    the glacier-wall grid. The device baseline change means future
+    runners must use the new hashes (`35e684bc…` APK, `48bacd1b…`
+    toml) or roll back first.
+
+
 
 ## 2026-11-17: all-sync A/B (dedupe off)
 

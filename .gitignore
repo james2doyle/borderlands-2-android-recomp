@@ -1,69 +1,79 @@
-# STRICT allow-list. Everything is ignored unless explicitly allowed below.
-# Rationale: this repo must never contain game code/data, recompiled output,
-# SDK binaries, or personal files. Enforced again by scripts/check-publish.ps1.
-*
-!*/
+# Classic deny-list. Nothing derived from the game, no build output, no SDK
+# trees, no binaries or analysis artifacts is ever committed.
+# Backstopped by scripts/check-publish.ps1 (wired via .githooks/pre-commit):
+# the hook refuses game data, recompiled output, binaries, personal paths,
+# NUL-byte content and files over 512 KB regardless of this list.
 
-!/.gitignore
-!/.gitattributes
-!/.githooks/pre-commit
-!/AGENTS.md
-!/README.md
-!/LICENSE
-!/Play.bat
-!/build.bat
-!/CMakeLists.txt
-!/CMakePresets.json
-!/borderlands_manifest.toml
-!/borderlands_goty_manifest.toml
-!/functions_gaps.toml
-!/functions_gaps_goty.toml
-!/generated/rexglue.cmake
-!/src/*.cpp
-!/src/*.h
-!/scripts/*.ps1
-!/docs/*.md
-!/tools/README.md
-!/tools/gaps/*.py
-!/tools/reach_menu.sh
-!/tools/title_watch.py
-!/game/README.md
-
-# Android arm64 port (SDK source and build outputs stay ignored).
-!/android/README.md
-!/android/build_apk.sh
-!/android/codegen_goty.sh
-!/android/fetch_sdk.sh
-!/android/patches/turnip-native-bc1-rebind.patch
-!/android/push_game.sh
-!/android/run_test.sh
-!/android/split_registry.py
-!/android/app/src/main/AndroidManifest.xml
-!/android/app/src/main/cpp/CMakeLists.txt
-!/android/app/src/main/cpp/touch_gamepad_jni.cpp
-!/android/app/src/main/java/com/borderlands/recomp/BorderlandsActivity.java
-!/android/app/src/main/java/com/borderlands/recomp/TouchControlsView.java
-
-# Hard denies (win over the allow-list above).
+# --- Game data (the user supplies their own dump) ------------------------------
 /game/**
 !/game/README.md
-/generated/default/
-/out/
-/artifacts/
-/tools/rexglue-sdk*/
-/tools/*.zip
+*.iso
 *.xex
+*.xexp
 *.pe
-*.exe
+*.xxx
+*.tfc
+*.upk
+*.bik
+*.rar
+*.7z
+
+# --- Recompiled / generated game code ------------------------------------------
+/generated/**
+!/generated/rexglue.cmake
+
+# --- Build output ---------------------------------------------------------------
+/out/
+/build/
+/build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+android/.gradle/
+android/local.properties
+android/app/build/
+android/app/.cxx/
+*.o
+*.obj
+*.a
+*.so
+*.apk
+*.aab
 *.dll
+*.exe
 *.pdb
 *.lib
+
+# --- Vendored SDK tree (fetched by android/fetch_sdk.sh; local changes ship as
+#     patches under android/patches/) ---------------------------------------------
+/tools/rexglue-sdk*/
+*.zip
+
+# --- Analysis artifacts, dumps, logs --------------------------------------------
+/artifacts/
 *.dmp
 *.log
-*.bak-*
+*.bin
 **/crashdumps/
 **/logs/
 **/shader*/
 **/cache*/
 **/content/
+
+# --- Signing keys (never committed) ---------------------------------------------
+*.jks
+*.keystore
+keystore.properties
+
+# --- Local working files (gap-analysis scratch; kept on disk, not published) ---
+/functions_gaps_goty_all.toml
+/functions_gaps_goty_final.toml
+/tid
+
+# --- Editor / tool noise ----------------------------------------------------------
+.vs/
+.vscode/
+.idea/
 __pycache__/
+*.pyc
+*.bak-*

@@ -1,0 +1,29 @@
+# Control-v2 (plan section 1): all three depth experiments OFF in both arms
+# of every subsequent A/B. Identical to .lean except seed/refresh off (lean
+# keeps them on; the seed writes 0.0 and the forced refresh clear runs after
+# the copy, so evidence runs must not carry them). Probes and traco OFF;
+# single-variable discipline. Depth flags stay off in test arms too.
+async_shader_compilation = false
+vulkan_async_skip_incomplete_frames = false
+gpu_log_cargas_texturas = 0
+gpu_sin_msaa = true
+readback_resolve = "fast"
+gpu_atalho_resolve = false
+audio_volcado_s = 20
+audio_volcado_desde_s = 5
+gpu_log_quadros = 0
+gpu_log_quadros_apos_s = 0
+bl_loader_exit_suppress = true
+gpu_depth_seed_far = false
+gpu_depth_frame_refresh = false
+gpu_menu_depth_init = false
+gpu_depth_no_color_steal = false
+gpu_dedupe_resolve = true
+direct_host_resolve = true
+gpu_traco_quadro_s = 0.0
+gpu_traco_quadros = 1
+gpu_traco_despejo_extra = ""
+gpu_sonda_direto_apos_s = 0
+gpu_sonda_pula_12F18000_parcial = false
+
+execute_unclipped_draw_vs_on_cpu = true

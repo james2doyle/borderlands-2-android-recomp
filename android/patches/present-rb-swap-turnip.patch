@@ -1,0 +1,134 @@
+diff -ru patch-a/src/graphics/vulkan/command_processor.cpp patch-b/src/graphics/vulkan/command_processor.cpp
+--- patch-a/src/graphics/vulkan/command_processor.cpp	2026-11-20 15:32:29.573862814 -0700
++++ patch-b/src/graphics/vulkan/command_processor.cpp	2026-11-20 15:32:29.575969842 -0700
+@@ -83,6 +83,14 @@
+                     "Submit command buffer when PM4 primary buffer ends")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ 
++REXCVAR_DEFINE_BOOL(gpu_cor_presenta_rb_swap, false, "GPU/Vulkan",
++                    "DIAGNOSTIC ONLY (BL2 M53 blue-hue triage): select the red/blue-compensating "
++                    "swap gamma shader when the swap source declares the (B,G,R) fetch swizzle, "
++                    "regardless of imageViewFormatSwizzle. Answers whether the Android present "
++                    "path is missing one channel compensation (screen R/B-exchanged vs the "
++                    "reference).")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++
+ REXCVAR_DEFINE_BOOL(vulkan_dynamic_rendering, true, "GPU/Vulkan",
+                     "Use VK_KHR_dynamic_rendering for Vulkan GPU emulation when supported by the "
+                     "device (falls back to render passes otherwise)")
+@@ -595,6 +603,7 @@
+ 
+ const char* GetSwapApplyGammaTablePixelRbSwapSource() {
+   return R"(#version 450
++#extension GL_EXT_samplerless_texture_functions : require
+ layout(set = 0, binding = 0) uniform textureBuffer xe_apply_gamma_ramp;
+ layout(set = 1, binding = 0) uniform texture2D xe_apply_gamma_source;
+ 
+@@ -614,6 +623,7 @@
+ 
+ const char* GetSwapApplyGammaPwlPixelRbSwapSource() {
+   return R"(#version 450
++#extension GL_EXT_samplerless_texture_functions : require
+ layout(set = 0, binding = 0) uniform utextureBuffer xe_apply_gamma_ramp;
+ layout(set = 1, binding = 0) uniform texture2D xe_apply_gamma_source;
+ 
+@@ -640,6 +650,7 @@
+ 
+ const char* GetSwapApplyGammaTableComputeRbSwapSource() {
+   return R"(#version 450
++#extension GL_EXT_samplerless_texture_functions : require
+ layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+ 
+ layout(push_constant) uniform XeApplyGammaRampConstants {
+@@ -668,6 +679,7 @@
+ 
+ const char* GetSwapApplyGammaPwlComputeRbSwapSource() {
+   return R"(#version 450
++#extension GL_EXT_samplerless_texture_functions : require
+ layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+ 
+ layout(push_constant) uniform XeApplyGammaRampConstants {
+@@ -701,6 +713,7 @@
+ 
+ const char* GetSwapApplyGammaTableFxaaLumaComputeRbSwapSource() {
+   return R"(#version 450
++#extension GL_EXT_samplerless_texture_functions : require
+ layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+ 
+ layout(push_constant) uniform XeApplyGammaRampConstants {
+@@ -730,6 +743,7 @@
+ 
+ const char* GetSwapApplyGammaPwlFxaaLumaComputeRbSwapSource() {
+   return R"(#version 450
++#extension GL_EXT_samplerless_texture_functions : require
+ layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+ 
+ layout(push_constant) uniform XeApplyGammaRampConstants {
+@@ -1989,7 +2003,8 @@
+         device, VK_NULL_HANDLE, 1, &swap_apply_gamma_pipeline_create_info, nullptr,
+         swap_apply_gamma_pipelines[i]);
+   }
+-  if (!vulkan_device->properties().imageViewFormatSwizzle) {
++  if (!vulkan_device->properties().imageViewFormatSwizzle ||
++      REXCVAR_GET(gpu_cor_presenta_rb_swap)) {
+     auto create_rb_swap_pipeline = [&](const char* source, VkPipeline& pipeline_out,
+                                        const char* pipeline_name) {
+       std::vector<uint32_t> pixel_spirv;
+@@ -2064,7 +2079,8 @@
+         "Failed to create the PWL gamma ramp application compute pipeline with "
+         "luma output");
+   }
+-  if (!vulkan_device->properties().imageViewFormatSwizzle) {
++  if (!vulkan_device->properties().imageViewFormatSwizzle ||
++      REXCVAR_GET(gpu_cor_presenta_rb_swap)) {
+     auto create_rb_swap_compute_pipeline = [&](const char* source, VkPipeline& pipeline_out,
+                                                const char* pipeline_name) {
+       std::vector<uint32_t> compute_spirv;
+@@ -3014,7 +3030,9 @@
+             frontbuffer_format == xenos::TextureFormat::k_2_10_10_10 ||
+             frontbuffer_format == xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16;
+         bool swap_source_requires_compute_rb_swap =
+-            !vulkan_device->properties().imageViewFormatSwizzle && swap_source_needs_rb_swap;
++            (!vulkan_device->properties().imageViewFormatSwizzle ||
++             REXCVAR_GET(gpu_cor_presenta_rb_swap)) &&
++            swap_source_needs_rb_swap;
+         auto select_swap_apply_gamma_compute_pipeline = [&](bool use_pwl,
+                                                             bool use_fxaa_luma) -> VkPipeline {
+           if (use_pwl) {
+@@ -3456,7 +3474,9 @@
+           VkPipeline swap_apply_gamma_pipeline = use_pwl_gamma_ramp
+                                                      ? swap_apply_gamma_pwl_pipeline_
+                                                      : swap_apply_gamma_256_entry_table_pipeline_;
+-          if (!vulkan_device->properties().imageViewFormatSwizzle && swap_source_needs_rb_swap) {
++          if ((!vulkan_device->properties().imageViewFormatSwizzle ||
++               REXCVAR_GET(gpu_cor_presenta_rb_swap)) &&
++              swap_source_needs_rb_swap) {
+             VkPipeline swap_apply_gamma_rb_swap_pipeline =
+                 use_pwl_gamma_ramp ? swap_apply_gamma_pwl_rb_swap_pipeline_
+                                    : swap_apply_gamma_256_entry_table_rb_swap_pipeline_;
+diff -ru patch-a/src/graphics/vulkan/texture_cache.cpp patch-b/src/graphics/vulkan/texture_cache.cpp
+--- patch-a/src/graphics/vulkan/texture_cache.cpp	2026-11-20 15:32:29.574898244 -0700
++++ patch-b/src/graphics/vulkan/texture_cache.cpp	2026-11-20 15:32:29.577024138 -0700
+@@ -1557,6 +1557,22 @@
+         swizzle_component(host_swizzle, 1) == xenos::XE_GPU_TEXTURE_SWIZZLE_G &&
+         swizzle_component(host_swizzle, 2) == xenos::XE_GPU_TEXTURE_SWIZZLE_R;
+   }
++  // BL2 M53 diagnostic: the game's declared present-fetch swizzle and the
++  // derived present-path facts, for the frontbuffer swap source. The
++  // declaration is the same at every frontbuffer swap, so the first few
++  // logged lines (movie era) already answer it.
++  if ((key.base_page << 12) == 0x1F5F8000u) {
++    static uint32_t s_m53_swz_logged = 0;
++    if (s_m53_swz_logged < 6) {
++      ++s_m53_swz_logged;
++      REXGPU_INFO(
++          "[PROBE][m53swap] fetch_swizzle={:#010x} composed={:#010x} needs_rb={} "
++          "view_swizzle_feature={}",
++          uint32_t(fetch.swizzle), host_swizzle,
++          swap_source_needs_rb_swap_out ? (*swap_source_needs_rb_swap_out ? 1 : 0) : -1,
++          command_processor_.GetVulkanDevice()->properties().imageViewFormatSwizzle ? 1 : 0);
++    }
++  }
+   VkImageView texture_view = texture->GetView(false, host_swizzle, false);
+   if (texture_view == VK_NULL_HANDLE) {
+     return VK_NULL_HANDLE;
