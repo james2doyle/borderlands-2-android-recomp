@@ -3732,3 +3732,36 @@ Continues the entry above. Same device/build line, frameskip fast path.
   (movie pack fix) so the completion path runs normally.
 - Device left force-stopped; experimental CVARs off; `bl_intro_frameskip` still
   true on the device for the fast path.
+
+## 2026-11-20 late #10: 0.11 codegen landed; natural playback ends at the same wait
+
+- Ported the 0.10.1/0.11 code-generator fixes as
+  [`08-rexglue-codegen-0.11-semantics.patch`](../android/patches/08-rexglue-codegen-0.11-semantics.patch)
+  over the 01-07 set: `fctid`/`fctidz` 2^63 saturation, `srad`/`sraw` CA when
+  the shift is exhausted, aliasing-safe `vpkuhus`/`vpkuwus` (`vTemp`), and
+  `std::atomic` compare-exchange for `stwcx.`/`stdcx.`. The `stwcx` callers also
+  needed the upstream signed-to-unsigned field change (`u32`/`u64`), which is
+  not in the PR diff; without it the generated atomic CAS does not compile.
+  Applying 01-08 to a fresh `v0.4.5` SDK reproduces the working tree exactly.
+- Rebuilt the host `rexglue` (`out/linux-amd64/rexglue`) and regenerated the
+  Android tree. New forms present in `generated/default/`: `>= 0x1p63` in 184
+  files, srad CA checks, sraw CA checks, `vTemp` pack bodies, and 469
+  `compare_exchange_strong` sites.
+- APK installed 2026-11-20 23:43; packaged SHA-256: `libmain.so`
+  `e744fd38…cd4f`, `librexruntime.so` `8dc8b0bb…56c5`, `librexgpu-xenos.so`
+  `98bc53a3…5ccc`.
+- Frameskip replay (`bl_intro_frameskip=true`) boots, reaches the title/menu,
+  starts NEW GAME, and lands in the same post-movie F1 wait
+  (`WATCHDOG tid=6 lr=0x82445690`, park `status=0xffffffff`, `WATCHDOGAPC
+  pending=0`). No fatal or missing-function markers.
+- Natural playback (`bl_intro_frameskip=false`): MegaIntro renders end-to-end
+  from the 451,771,444-byte, 9,480-frame source with no faults. After the movie
+  ends, the same frame object `7018C1E0` is stuck at cursor `416E9308`
+  (`state=1607019D`, byte `0x22`, `disp=82374580`) while the streamtick counter
+  runs past 4.2e9. So the pack fix does not change the post-movie blocker; the
+  wait is on the path after the movie either way.
+- The frameskip path waits at cursor `416E9508`/byte `0x16`; natural playback
+  reaches `416E9308`/byte `0x22`. Same handler (`0x82374580`), different stream
+  position. The awaited callback/sender remains unidentified.
+- Device restored: `bl_intro_frameskip=true`, experimental CVARs off, app
+  force-stopped.
