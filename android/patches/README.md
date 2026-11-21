@@ -45,3 +45,25 @@ exercised because the current overlay only exposes A/START navigation.
   only to a compatible pre-workaround SDK; see `android/README.md`.
 - `present-rb-swap-turnip.patch` — diagnostic swap-shader R/B compensation
   toggle for the M53 blue-hue triage; not part of the runtime hardening set.
+
+## BL2 local delta (apply last)
+
+`rexglue-android-bl2-local-delta.patch` is the accumulated port delta over the
+tree above (pinned base + every patch listed before this section). It contains
+the BL2 teardown guards and the runtime probes used to diagnose the post-movie
+level load: stop-APC queue/delivery, pending-task force, MegaIntro identity,
+event wakeup, APC and wait-park dumps, the watchdog table dump, and the local
+rendering/UI fixes that were only in the working tree.
+
+Apply it last, after the runtime hardening set and the turnip/present patches:
+
+```sh
+patch --dry-run --forward --fuzz=0 -d "$sdk" -p1 \
+  < android/patches/rexglue-android-bl2-local-delta.patch
+patch --forward --fuzz=0 -d "$sdk" -p1 \
+  < android/patches/rexglue-android-bl2-local-delta.patch
+```
+
+It is a diagnostic/working-tree snapshot, not a release-quality patch: the new
+CVARs default to off, and the probes are TEMP. A fresh SDK fetch still needs
+this file (or an intentional removal of the probe dependencies in `src/`).
