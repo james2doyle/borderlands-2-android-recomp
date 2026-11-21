@@ -24,6 +24,9 @@ REXCVAR_DECLARE(bool, bl_movie_f1_wait_skip);
 REXCVAR_DECLARE(bool, bl_async_event_kick);
 // Deliver pending user APCs (async read completions) from the F1 spin.
 REXCVAR_DECLARE(bool, bl_async_apc_deliver);
+// TEMP A/B: run the full execGetGearboxAIFactory body (result write plus
+// FFrame.Code advance) instead of the partial result-only override.
+REXCVAR_DECLARE(bool, bl_a29d08_full);
 // Empty Movies\.bik -> Attract.bik rewrite (movies_empty_basename_guard.cpp).
 REXCVAR_DECLARE(bool, bl_movie_basename_rewrite);
 // MenuMap.umap -> CookedXbox360/Menumap.xxx rewrite.

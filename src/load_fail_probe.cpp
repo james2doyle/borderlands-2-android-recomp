@@ -859,16 +859,29 @@ REX_HOOK_RAW(sub_824D84B8) {
   }
 }
 
-// EXPERIMENT 2026-11-20: partial 0x82A29D08. The full body (manifest entry
-// registered for this test) also advances [FFrame+0x18] by 1, which routes the
-// post-movie VM into the code-162 opcode-4 fatal. This override applies only
-// the frame write, the effect the trap skips and that causes the opcode-22
-// spin. Revert together with the manifest entry if it faults.
+// EXPERIMENT 2026-11-20: partial 0x82A29D08. The generated body also advances
+// [FFrame+0x18] by 1; the partial path applies only the result write. The
+// full-body A/B (bl_a29d08_full) calls the generated function; it is paired
+// with the 0x82382D78 dispatcher registration for the post-wait path.
 REX_EXTERN(__imp__sub_82A29D08);
 REX_HOOK_RAW(sub_82A29D08) {
   const uint32_t obj = static_cast<uint32_t>(ctx.r3.u64);
   const uint32_t frame = static_cast<uint32_t>(ctx.r4.u64);
   const uint32_t out = static_cast<uint32_t>(ctx.r5.u64);
+  if (REXCVAR_GET(bl_a29d08_full)) {
+    static std::atomic<uint32_t> s_full{0};
+    const uint32_t nf = s_full.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (nf <= 8) {
+      REXKRNL_INFO("[borderlands][a29d08] full n={} obj={:08X} frame={:08X} out={:08X} code={:08X}",
+                   nf, obj, frame, out, ReadGuestU32(frame + 0x18));
+    }
+    __imp__sub_82A29D08(ctx, base);
+    if (nf <= 8) {
+      REXKRNL_INFO("[borderlands][a29d08] full after n={} code={:08X} outval={:08X}", nf,
+                   ReadGuestU32(frame + 0x18), ReadGuestU32(out));
+    }
+    return;
+  }
   const uint32_t field = ReadGuestU32(obj + 0x94);
   const bool ok = WriteGuestU32(out, field);
   static std::atomic<uint32_t> s_n{0};
@@ -879,4 +892,23 @@ REX_HOOK_RAW(sub_82A29D08) {
         "code={:08X} ok={}",
         n, obj, frame, out, field, ReadGuestU32(frame + 0x18), ok ? 1 : 0);
   }
+}
+
+// TEMP A/B: first-level opcode 0x04 is a prefix; 0x82382D78 consumes the
+// sub-opcode byte and dispatches it through the table at 0x839B0F98. Log the
+// pair so the registered dispatcher's target is visible.
+REX_EXTERN(__imp__sub_82382D78);
+REX_HOOK_RAW(sub_82382D78) {
+  static std::atomic<uint32_t> s_d78{0};
+  const uint32_t n = s_d78.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n <= 8) {
+    const uint32_t frame = static_cast<uint32_t>(ctx.r4.u64);
+    const uint32_t code = ReadGuestU32(frame + 0x18);
+    const uint32_t sub = ReadGuestU8(code);
+    const uint32_t handler = ReadGuestU32(0x839B0F98u + sub * 4u);
+    auto* th = rex::system::XThread::GetCurrentThread();
+    REXKRNL_INFO("[borderlands][d78] n={} tid={} frame={:08X} code={:08X} sub={} handler={:08X}",
+                 n, th ? th->thread_id() : 0, frame, code, sub, handler);
+  }
+  __imp__sub_82382D78(ctx, base);
 }

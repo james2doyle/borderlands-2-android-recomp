@@ -37,6 +37,10 @@ REXCVAR_DEFINE_BOOL(bl_async_apc_deliver, false, kCategory,
                     "Deliver pending user APCs from the game thread F1 spin")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
+REXCVAR_DEFINE_BOOL(bl_a29d08_full, false, kCategory,
+                    "Run the full execGetGearboxAIFactory body instead of the partial override")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
 REXCVAR_DEFINE_BOOL(bl_movie_basename_rewrite, true, kCategory,
                     "Rewrite empty Movies\\.bik opens to Attract.bik")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);

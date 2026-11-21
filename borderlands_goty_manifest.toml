@@ -2047,15 +2047,30 @@ name = "sub_833D0C28"
 
 
 # DELIBERATE NON-REGISTRATION (2026-11-14, proven by A/B): 0x82A29D08
-# (lr=0x824450D4) must stay TRAPPED (MISSING_FUNC). Its 5-instruction body
-# ([r4+24]++, [r5]=[r3+148]) executes safely but deterministically routes the
-# NEW GAME load into the code-162 UnCorSc.cpp fatal + write-0x3 trap two
-# runs in a row; with the trap preserved the same inputs reach intro
-# playback. Suspected init-time invariant (freshness/refcount check) that the
-# trap accidentally satisfies. DO NOT register without re-running this A/B.
-# Companion: 0x82382D78 (lr=0x82444F8C) only ever fired on the fatal path;
-# left out with the same revert (never observed on the healthy path).
-
+# (lr=0x824450D4). Its 5-instruction body ([r4+0x18]++, [r5]=[r3+148]) executes
+# safely but deterministically routes the NEW GAME load into the code-162
+# UnCorSc.cpp fatal + write-0x3 trap two runs in a row; with the trap preserved
+# the same inputs reach intro playback. Suspended init-time invariant
+# (freshness/refcount check) that the trap accidentally satisfies. DO NOT
+# register without re-running this A/B.
+# Companion 0x82382D78 (lr=0x82444F8C) was left out as fatal-path-only in that
+# first A/B and was never tested with a registered accessor.
+#
+# 2026-11-20 static identification: 0x82A29D08 is the native UFunction
+# UGearboxGlobals.execGetGearboxAIFactory (name table pair at 0x83973908:
+# name 0x821DE464, func 0x82A29D08; result = [UObject+0x94]). The partial
+# override below writes that result but skips the Code advance, and the F1
+# frame remains on token 0x16.
+#
+# 0x82382D78 is the second-level bytecode dispatcher, not an error handler.
+# Flat image 0x82382D78: lwz r11,0x18(r4); lis/addi -> 0x839AD398; ...
+# lbz r8,0(r11); stw r9,0x18(r4); lwzx handler,[0x839B0F98][op]; bctr.
+# The 4096-entry table at 0x839AD398 is BSS, default-filled with 0x82371E98
+# (unknown token) by sub_834B6418; specific opcode handlers are installed
+# over it at runtime. The "Accessed None" fatal is emitted by sub_82444F30
+# before its second step, so this dispatcher is a real path worth testing
+# together with the full accessor.
+#
 # 2026-11-15 post-movie A/B re-run CONFIRMED the pre-intro result: registering
 # 0x82A29D08 again produced MISSING_FUNC 0x82382D78 lr=0x82444F8C and the
 # code-162 UnCorSc.cpp appErrorf fatal, killing the process. The trap stays.
@@ -2065,11 +2080,555 @@ name = "sub_833D0C28"
 # the UnrealScript VM unknown-token value is in this set. Registration reverted.
 #
 # 2026-11-20 EXPERIMENT (partial body): registered so src/load_fail_probe.cpp
-# can override it with a write-only accessor (frame write, no Code advance).
-# The full body's Code advance is the documented opcode-4 fatal path. Revert
-# this entry and the hook together if it faults.
+# can override it with a write-only accessor (result write, no Code advance).
+# bl_a29d08_full=true runs the generated full body for the paired
+# 0x82382D78 test. Revert both entries and the hook if it faults.
 [entrypoint.functions.0x82A29D08]
 name = "sub_82A29D08"
+
+[entrypoint.functions.0x82382D78]
+name = "sub_82382D78"
+
+# 2026-11-21 A/B follow-up: after the full execGetGearboxAIFactory accessor and
+# the 0x82382D78 prefix dispatcher, the VM advances and invokes the next native
+# UFunction. MISSING_FUNC 0x82DC00F8 lr=0x824450D4. Static proof:
+#   0x82DC00F8: lwz r11,0x18(r4); addi r11,r11,1; stw r11,0x18(r4);
+#               b 0x82CE7260
+#   0x82CE7260: blr (native no-op)
+# Native name table pair at 0x8396D388: {name 0x8229EBC0
+# 'AWillowPawnexecSetDefaultPhysics', func 0x82DC00F8}. Register the wrapper and
+# its tail target; this is a real guest path, not a fatal-only address.
+[entrypoint.functions.0x82DC00F8]
+name = "sub_82DC00F8"
+
+[entrypoint.functions.0x82CE7260]
+name = "sub_82CE7260"
+
+# 2026-11-21 gap iteration: MISSING_FUNC 0x82A8CC18 lr=0x82A39E00
+# (borderlands_803.log), called from 0x82A39DC8
+# AGearboxMindexecGetAIComponent via [[this+0x690]+0x18]
+# (lwz r9,0x690(r11); lwz r8,0x18(r9); mtctr r8; bctrl). Static proof:
+#   0x82A8CC18: lwz r3,0xD4(r3); blr  (2-instruction leaf getter)
+[entrypoint.functions.0x82A8CC18]
+name = "sub_82A8CC18"
+
+# 2026-11-21 gap iteration: MISSING_FUNC 0x82658F80 lr=0x824450D4
+# (borderlands_805.log). Native table pair at 0x83978600: {name 0x8214DCB4
+# 'UGearboxEngineGlobalsexecGetGearboxEngineGlobals', func 0x82658F80}.
+# Static proof (2 blocks, blr-terminated):
+#   0x82658F80: lwz r11,0x18(r4); li r10,0; addi r8,r11,1; stw r8,0x18(r4)
+#               lis r9,0x83A1; lwz r11,-0x5C84(r9)  [global 0x83A0A37C]
+#               cmplwi cr6,r11,0; bt cr6,+0x10 -> null path stores r10=0 to *r5
+#               lwz r11,0x13C(r11); stw r11,0(r5); blr
+[entrypoint.functions.0x82658F80]
+name = "sub_82658F80"
+
+# 2026-11-21 gap iteration: MISSING_FUNC 0x82658FB8 lr=0x824450D4
+# (borderlands_807.log). Native table pair at 0x839785F8: {name 0x8214DCE8
+# 'UGearboxEngineGlobalsexecGetTargetableList', func 0x82658FB8}.
+# Static proof (single blr-terminated leaf, advances frame counter then writes
+# this+0x3C to *r5):
+#   0x82658FB8: lwz r11,0x18(r4); addi r11,r11,1; stw r11,0x18(r4);
+#               lwz r10,0x3C(r3); stw r10,0(r5); blr
+[entrypoint.functions.0x82658FB8]
+name = "sub_82658FB8"
+
+# 2026-11-21 gap batch: all 19 addresses below were runtime-proven MISSING_FUNC
+# in borderlands_809.log and statically verified as real .text PPC functions
+# (each target has a valid prologue/body and blr-terminated return; no heap or
+# data addresses). 0x82DCB9A8 is UMissionDefinitionexecCanBeFailed (native
+# name/func pair 0x8396AA48); the mission/can-be-failed getters and the
+# 0x833D4F80-0x83447780 block are leaf helpers hit by the streaming/load
+# threads. Registering the full set so the VM can advance past them.
+#
+# 0x82C3D0A8: this-adjust thunk (addi r3,r3,-1880; blr), lr=0x82BF3C98
+[entrypoint.functions.0x82C3D0A8]
+name = "sub_82C3D0A8"
+
+# 0x82DCB9A8: UMissionDefinitionexecCanBeFailed, lr=0x824450D4
+[entrypoint.functions.0x82DCB9A8]
+name = "sub_82DCB9A8"
+
+# 0x82A18450: lr=0x82779684 / 0x8277969C
+[entrypoint.functions.0x82A18450]
+name = "sub_82A18450"
+
+# 0x82AC1030: lr=0x82AA550C
+[entrypoint.functions.0x82AC1030]
+name = "sub_82AC1030"
+
+# 0x82AC1068: lr=0x82AA5530
+[entrypoint.functions.0x82AC1068]
+name = "sub_82AC1068"
+
+# 0x82AC1108: lr=0x82AA5544
+[entrypoint.functions.0x82AC1108]
+name = "sub_82AC1108"
+
+# 0x82C07E18: lr=0x82A9BC98
+[entrypoint.functions.0x82C07E18]
+name = "sub_82C07E18"
+
+# 0x82BBBEB0: lr=0x82BB9EF4
+[entrypoint.functions.0x82BBBEB0]
+name = "sub_82BBBEB0"
+
+# 0x82BBBF08: lr=0x82BB9F0C
+[entrypoint.functions.0x82BBBF08]
+name = "sub_82BBBF08"
+
+# 0x834095D8: leaf getter (lwz r3,388(r3); blr), lr=0x82BE69F8
+[entrypoint.functions.0x834095D8]
+name = "sub_834095D8"
+
+# 0x83447780: lr=0x833C56AC / 0x833C5784
+[entrypoint.functions.0x83447780]
+name = "sub_83447780"
+
+# 0x8259B920: leaf getter (lfs f1,80(r3); blr), lr=0x8294E9A4
+[entrypoint.functions.0x8259B920]
+name = "sub_8259B920"
+
+# 0x82EF5278: leaf getter (lwz r3,68(r3); blr), lr=0x82EE8C24 / 0x82EE8C40
+[entrypoint.functions.0x82EF5278]
+name = "sub_82EF5278"
+
+# 0x833D5038: lr=0x833C5AB8
+[entrypoint.functions.0x833D5038]
+name = "sub_833D5038"
+
+# 0x833D4FF0: lr=0x833C5BB0
+[entrypoint.functions.0x833D4FF0]
+name = "sub_833D4FF0"
+
+# 0x83447500: lr=0x833C5174
+[entrypoint.functions.0x83447500]
+name = "sub_83447500"
+
+# 0x833D4F80: lr=0x833B868C
+[entrypoint.functions.0x833D4F80]
+name = "sub_833D4F80"
+
+# 0x82CCAF80: lr=0x82D3D0D0
+[entrypoint.functions.0x82CCAF80]
+name = "sub_82CCAF80"
+
+# 0x82CCC470: lr=0x82A80B40
+[entrypoint.functions.0x82CCC470]
+name = "sub_82CCC470"
+
+# 2026-11-21 gap batch 2: all 7 addresses below were runtime-proven MISSING_FUNC
+# in borderlands_810.4.log / borderlands_811.log and statically verified as
+# real .text PPC functions (valid prologue or leaf body, blr-terminated; none
+# are heap/data or null). 0x82DC0220 is
+# AWillowPawnexecRefreshPawnGearLikenessComponents (native name/func pair
+# 0x8396D358) and tail-branches to 0x82CE96D0, which is included as its tail
+# target so the tail call resolves inside registered code.
+#
+# 0x82CCFF80: leaf predicate, vtable+0x1EC, lr=0x82CCDC20
+[entrypoint.functions.0x82CCFF80]
+name = "sub_82CCFF80"
+
+# 0x82CCF448: leaf predicate, lr=0x82CCDCBC
+[entrypoint.functions.0x82CCF448]
+name = "sub_82CCF448"
+
+# 0x82BE7920: lwz r11,436(r4); stw r11,0(r3); blr, lr=0x82DCE498
+[entrypoint.functions.0x82BE7920]
+name = "sub_82BE7920"
+
+# 0x82D6E1D8: bit-test predicate on this+0x18C, lr=0x82D6E328
+[entrypoint.functions.0x82D6E1D8]
+name = "sub_82D6E1D8"
+
+# 0x82DC0220: AWillowPawnexecRefreshPawnGearLikenessComponents,
+# lr=0x824450D4, tail-branches to 0x82CE96D0
+[entrypoint.functions.0x82DC0220]
+name = "sub_82DC0220"
+
+# 0x82CE96D0: tail target of 0x82DC0220 (standard PPC prologue:
+# mflr r12; stw r12,-8(r1); std r31,-16(r1); stwu r1,-96(r1))
+[entrypoint.functions.0x82CE96D0]
+name = "sub_82CE96D0"
+
+# 0x82EF5628: vtable+0x38 tail-call, lr=0x82EEB490
+[entrypoint.functions.0x82EF5628]
+name = "sub_82EF5628"
+
+# 2026-11-21 gap batch 3: all 19 addresses below were runtime-proven MISSING_FUNC
+# in borderlands_813.log and statically verified as real .text PPC functions
+# (valid prologue/body, blr-terminated; none are heap, data or null).
+# 0x82382B08 is the script-VM dispatch handler (lr=0x82445690); the 0x833D-0x8339
+# block are leaf getters hit by the menu/UI path.
+#
+# 0x82749618: lfs f0,728(r3); fmuls f1,f0,f1; blr, lr=0x82748B98
+[entrypoint.functions.0x82749618]
+name = "sub_82749618"
+
+# 0x82A5A2C0: lr=0x82CE54F4 / 0x82CE55AC
+[entrypoint.functions.0x82A5A2C0]
+name = "sub_82A5A2C0"
+
+# 0x82EF5168: lr=0x82EEB490 / 0x82EECE60
+[entrypoint.functions.0x82EF5168]
+name = "sub_82EF5168"
+
+# 0x82EEAEF8: blr leaf, lr=0x82EF5574
+[entrypoint.functions.0x82EEAEF8]
+name = "sub_82EEAEF8"
+
+# 0x82EF50E0: lr=0x82EF5610
+[entrypoint.functions.0x82EF50E0]
+name = "sub_82EF50E0"
+
+# 0x82EF3908: b .-336 loop body, lr=0x82EF6500
+[entrypoint.functions.0x82EF3908]
+name = "sub_82EF3908"
+
+# 0x82E87258: lr=0x82EA2FE4
+[entrypoint.functions.0x82E87258]
+name = "sub_82E87258"
+
+# 0x82EB7AF8: lr=0x82EA3054
+[entrypoint.functions.0x82EB7AF8]
+name = "sub_82EB7AF8"
+
+# 0x82EC4728: lr=0x82E8C25C
+[entrypoint.functions.0x82EC4728]
+name = "sub_82EC4728"
+
+# 0x833D09F0: lr=0x83395B60
+[entrypoint.functions.0x833D09F0]
+name = "sub_833D09F0"
+
+# 0x833D0A10: lr=0x83395BE0
+[entrypoint.functions.0x833D0A10]
+name = "sub_833D0A10"
+
+# 0x833946D0: lr=0x828529E4
+[entrypoint.functions.0x833946D0]
+name = "sub_833946D0"
+
+# 0x82CCC7C0: lwz r3,1912(r3); blr, lr=0x8258FCF4 / 0x8258FD10
+[entrypoint.functions.0x82CCC7C0]
+name = "sub_82CCC7C0"
+
+# 0x82A8CBC8: lr=0x82BA4A00
+[entrypoint.functions.0x82A8CBC8]
+name = "sub_82A8CBC8"
+
+# 0x833D0898: lfs f1,412(r3); blr, lr=0x83391254
+[entrypoint.functions.0x833D0898]
+name = "sub_833D0898"
+
+# 0x83034500: tail target of the unregistered 0x830345FC thunk
+# (0x83034604: b 0x83034500); leaf body lwz r11,0xC(r4) ... blr, no prologue
+[entrypoint.functions.0x83034500]
+name = "sub_83034500"
+
+# 0x830345E0: mr r3,r4; b .-100 (0x83034580), lr=0x82FB1150 / 0x82FB0EF0 / 0x82FB0FF0
+[entrypoint.functions.0x830345E0]
+name = "sub_830345E0"
+
+# 0x830345E8: lr=0x82FB0BC4
+[entrypoint.functions.0x830345E8]
+name = "sub_830345E8"
+
+# 0x827A6FB8: lr=0x8278E288
+[entrypoint.functions.0x827A6FB8]
+name = "sub_827A6FB8"
+
+# 0x82382B08: script-VM dispatch handler, lr=0x82445690
+[entrypoint.functions.0x82382B08]
+name = "sub_82382B08"
+
+# 2026-11-21: MISSING_FUNC 0x82EF5190 lr=0x82EF5894 / 0x82EF591C
+# (borderlands_814.log). Static proof: 0x82EF5190 is
+# "addi r3,r3,-64; blr" -- a this-0x40 adjustor thunk.
+[entrypoint.functions.0x82EF5190]
+name = "sub_82EF5190"
+
+# 2026-11-21: 6 runtime-proven MISSING_FUNC addresses from borderlands_815.log
+# plus the tail-branch target of 0x82EEAE10. Verified in the flat image
+# (artifacts/gaps/default_image.pe, file_offset = VA - 0x82000000):
+#   82EF5188: 38600000 4e800020 ("li r3,0; blr"), lr=0x82EF58A8 / 0x82EF5C60
+#   82EEEB80: 4e800020 ("blr"), lr=0x82EEF3E0
+#   82EF5228: lwz r11,0x50(r3); stw r4,0x18(r3); addi r11,r11,1;
+#              stw r11,0x50(r3); blr, lr=0x82EEF030
+#   82EF5180: 38600001 4e800020 ("li r3,1; blr"), lr=0x82EF53CC
+#   82EF8180: cmplwi cr6,r3,0; addi r3,r3,64; bnelr cr6; li r3,0; blr,
+#              lr=0x82EEAF38
+#   82EEAE10: 4bfffea8 ("b 0x82EEACB8"), lr=0x82EEADEC
+#   82EEACB8: tail target of 0x82EEAE10, standard PPC prologue
+#              (mflr r12; stw r12,-8(r1); stwu r1,-112(r1); ...)
+[entrypoint.functions.0x82EF5188]
+name = "sub_82EF5188"
+
+[entrypoint.functions.0x82EEEB80]
+name = "sub_82EEEB80"
+
+[entrypoint.functions.0x82EF5228]
+name = "sub_82EF5228"
+
+[entrypoint.functions.0x82EF5180]
+name = "sub_82EF5180"
+
+[entrypoint.functions.0x82EF8180]
+name = "sub_82EF8180"
+
+[entrypoint.functions.0x82EEAE10]
+name = "sub_82EEAE10"
+
+[entrypoint.functions.0x82EEACB8]
+name = "sub_82EEACB8"
+
+# 2026-11-21: 18 runtime-proven MISSING_FUNC addresses from borderlands_816.log
+# plus their 4 statically proven tail-branch targets. All verified in the flat
+# image (artifacts/gaps/default_image.pe, file_offset = VA - 0x82000000):
+#   82EEB038: 4e800020 ("blr"), lr=0x82EF5BB8
+#   82EF8120: 3863005C 48000FF4 ("addi r3,r3,92; b 0x82EF9118"), lr=0x82EF6F3C
+#   82EF9118: tail target of 0x82EF8120, standard PPC prologue
+#             (mflr r12; stw r12,-8(r1); stfd f30,-24(r1); ...)
+#   82EF5158: 38630040 4BFFA42C ("addi r3,r3,64; b 0x82EEF588"), lr=0x82EF6230
+#   82EEF588: tail target of 0x82EF5158, standard PPC prologue
+#             (mflr r12; bl 0x83171D54; stwu r1,-160(r1); ...)
+#   82EF8170: 38630040 4BFF6BCC ("addi r3,r3,64; b 0x82EEED40"), lr=0x82EF621C
+#   82EEED40: tail target of 0x82EF8170, standard PPC prologue
+#             (mflr r12; bl 0x83171D70; stwu r1,-112(r1); ...)
+#   82C217F0: lwz r11,0xBC(r3); rlwinm.; cmpwi; ..., lr=0x826A1B3C
+#   82CAB700: mr r11,r3; mr r3,r4; addi r4,r11,0x8C;
+#             b 0x82C691F8, lr=0x824C0E14
+#   82C691F8: tail target of 0x82CAB700, standard PPC prologue
+#             (mflr r12; bl 0x83171D68; stwu r1,-112(r1); ...)
+#   827A0578: lis r11,0x83A0; lwz r11,0xFBC(r11); cmpwi, lr=0x8278E288
+#   8254D078: lwz r11,0x3C(r3); cmpwi r11,0; beq- ..., lr=0x8254CE78
+#   834723C8: 988300A2 4E800020 ("stb r4,162(r3); blr"), lr=0x833F4720, 60 hits
+#   82EF2BA0: lwz r11,0(r4); cmpwi cr6,r11,4; bne- cr6, lr=0x82EB9EBC
+#   82EBE178: 4e800020 ("blr"), lr=0x82EBE040
+#   833D03E8: 886301B8 4E800020 ("lbz r3,440(r3); blr"), lr=0x828529E4
+#   82A7E8A8: lwz r11,0x54(r3); rlwinm.; cmpwi, lr=0x82A84E70
+#   827A5150: lis r11,0x820D; lwz r9,0xAC(r3); li r10,0, lr=0x8278E288
+#   824E02A0: 38630260 4E800020 ("addi r3,r3,608; blr"), lr=0x82903B0C
+#   824E0298: 38630250 4E800020 ("addi r3,r3,592; blr"), lr=0x82903B28
+#   824E0290: 386301C0 4E800020 ("addi r3,r3,448; blr"), lr=0x82903B44
+#   82923428: lis r11,0x83A3; addi r11,r11,-0x5A80; addi r3,r11,0x1B0;
+#             blr (returns 0x83A2A730), lr=0x82B2226C
+[entrypoint.functions.0x82EEB038]
+name = "sub_82EEB038"
+
+[entrypoint.functions.0x82EF8120]
+name = "sub_82EF8120"
+
+[entrypoint.functions.0x82EF9118]
+name = "sub_82EF9118"
+
+[entrypoint.functions.0x82EF5158]
+name = "sub_82EF5158"
+
+[entrypoint.functions.0x82EEF588]
+name = "sub_82EEF588"
+
+[entrypoint.functions.0x82EF8170]
+name = "sub_82EF8170"
+
+[entrypoint.functions.0x82EEED40]
+name = "sub_82EEED40"
+
+[entrypoint.functions.0x82C217F0]
+name = "sub_82C217F0"
+
+[entrypoint.functions.0x82CAB700]
+name = "sub_82CAB700"
+
+[entrypoint.functions.0x82C691F8]
+name = "sub_82C691F8"
+
+[entrypoint.functions.0x827A0578]
+name = "sub_827A0578"
+
+[entrypoint.functions.0x8254D078]
+name = "sub_8254D078"
+
+[entrypoint.functions.0x834723C8]
+name = "sub_834723C8"
+
+[entrypoint.functions.0x82EF2BA0]
+name = "sub_82EF2BA0"
+
+[entrypoint.functions.0x82EBE178]
+name = "sub_82EBE178"
+
+[entrypoint.functions.0x833D03E8]
+name = "sub_833D03E8"
+
+[entrypoint.functions.0x82A7E8A8]
+name = "sub_82A7E8A8"
+
+[entrypoint.functions.0x827A5150]
+name = "sub_827A5150"
+
+[entrypoint.functions.0x824E02A0]
+name = "sub_824E02A0"
+
+[entrypoint.functions.0x824E0298]
+name = "sub_824E0298"
+
+[entrypoint.functions.0x824E0290]
+name = "sub_824E0290"
+
+[entrypoint.functions.0x82923428]
+name = "sub_82923428"
+
+# 2026-11-21 NEW GAME burst, Borderlands_818.3.log MISSING_FUNC pairs:
+#   0x82EF52F0 lr=0x82EEF2A0  0x82EF5C20 lr=0x82EEF308
+#   0x82EF37A0 lr=0x82EC9E14  0x82EEA150 lr=0x82EA2DC8
+#   0x82EEB020 lr=0x82EF5DCC  0x82DF33F8 lr=0x824450D4
+# All six are statically verified .text PPC functions in default_image.pe:
+#   82EF52F0: lwz r11,0x34(r3); rlwinm ... bool predicate over 0x34/0x48/0x1C
+#   82EF37A0: lwz r11,0(r4); cmpwi r11,4; bne ... normal prologue-less body
+#   82EEA150: lwz r3,0x164(r3); blr      (leaf getter)
+#   82EEB020: blr                        (empty leaf stub)
+#   82EF5C20: li r11,0; stw r11,0x18(r3); b 0x82EF5A68
+#   82DF33F8: lwz r11,0x18(r4); addi r11,r11,1; stw r11,0x18(r4);
+#             b 0x82C2B660
+# The two tail targets are full PPC prologues (mflr r12 / stw r12,-8(r1))
+# and are required callees of the branches above:
+#   82EF5A68, 82C2B660
+[entrypoint.functions.0x82EF52F0]
+name = "sub_82EF52F0"
+
+[entrypoint.functions.0x82EF5C20]
+name = "sub_82EF5C20"
+
+[entrypoint.functions.0x82EF5A68]
+name = "sub_82EF5A68"
+
+[entrypoint.functions.0x82EF37A0]
+name = "sub_82EF37A0"
+
+[entrypoint.functions.0x82EEA150]
+name = "sub_82EEA150"
+
+[entrypoint.functions.0x82EEB020]
+name = "sub_82EEB020"
+
+[entrypoint.functions.0x82DF33F8]
+name = "sub_82DF33F8"
+
+[entrypoint.functions.0x82C2B660]
+name = "sub_82C2B660"
+
+# 2026-11-21 NEW GAME burst, borderlands_819.1.log MISSING_FUNC pairs:
+#   0x82EEA158 lr=0x82EA1058  0x82EEB990 lr=0x82EEF1DC
+#   0x82ECD510 lr=0x82ECDD04  0x827EE9D0 lr=0x827E37F4
+# All four are statically verified .text PPC functions in default_image.pe:
+#   82EEA158: mr r11,r3; lwz r3,0x164(r3); li r10,-1; stw r10,0x164(r11)
+#             (take/reset getter on this+0x164)
+#   82EEB990: lwz r11,0x40(r3); cmpwi r11,0; bne ... (bool predicate)
+#   82ECD510: li r3,5; blr              (leaf returning constant 5)
+#   827EE9D0: addi r3,r3,4; b 0x827F0728 (tail branch)
+# The tail target is a full PPC prologue and required callee:
+#   827F0728: mflr r12; bl ...; stwu r1,-0x80(r1)
+[entrypoint.functions.0x82EEA158]
+name = "sub_82EEA158"
+
+[entrypoint.functions.0x82EEB990]
+name = "sub_82EEB990"
+
+[entrypoint.functions.0x82ECD510]
+name = "sub_82ECD510"
+
+[entrypoint.functions.0x827EE9D0]
+name = "sub_827EE9D0"
+
+[entrypoint.functions.0x827F0728]
+name = "sub_827F0728"
+
+# 2026-11-21 NEW GAME burst 3, borderlands_820.1.log MISSING_FUNC pairs:
+#   0x82550C90 lr=0x82546564  0x82BBCE58 lr=0x829E2108
+#   0x82D437C8 lr=0x82C5536C  0x829D86B8 lr=0x82A55518 (379 hits)
+#   0x82C552D8 lr=0x8235D474
+# All five are statically verified .text PPC functions in default_image.pe:
+#   82550C90: b 0x82550C98            (tail branch into a full-PPC callee)
+#   82BBCE58: lwz r4,0x6B0(r3); cmpwi r4,0; beqlr-; li r5,0; b <callee>
+#   82D437C8: addi r3,r3,-0x194; blr  (leaf adjusting this -> this-0x194)
+#   82C552D8: lis r11,0x83A1; ... lwz r11,-0x5C84(r11); lwz r11,0x13C(r11)
+#   829D86B8: lwz r11,0x3C(r3); rlwinm; lwz r11,0(r3); lwz r10,0x134(r11);
+#             mtctr r10; bctr  (vtable+0x134 dispatch on [this+0x3C])
+# Their two unregistered tail-branch targets also need registration; both open
+# with a full PPC prologue (mflr r12; bl ...; stwu r1,-N(r1)):
+#   82550C98: tail target of 0x82550C90
+#   82C556C8: tail target of 0x82C552D8
+[entrypoint.functions.0x82550C90]
+name = "sub_82550C90"
+
+[entrypoint.functions.0x82550C98]
+name = "sub_82550C98"
+
+[entrypoint.functions.0x82BBCE58]
+name = "sub_82BBCE58"
+
+[entrypoint.functions.0x82D437C8]
+name = "sub_82D437C8"
+
+[entrypoint.functions.0x829D86B8]
+name = "sub_829D86B8"
+
+[entrypoint.functions.0x82C552D8]
+name = "sub_82C552D8"
+
+[entrypoint.functions.0x82C556C8]
+name = "sub_82C556C8"
+
+# 2026-11-21 NEW GAME burst 4, borderlands_825.*.log MISSING_FUNC pairs:
+#   0x8255EBA0 lr=0x825521BC (162)   0x82ECCC10 lr=0x82E9CDB4 (344)
+#   0x827AD210 lr=0x827D03C4         0x828F2670 lr=0x8299B104
+#   0x829CDEC0 lr=0x829041FC         0x82EEA0E8 lr=0x82EEADA0
+#   0x82EEA0F0 lr=0x82EEADEC
+# All verified .text PPC/VMX128 functions in default_image.pe:
+#   8255EBA0: VMX128 leaf; padded by 0x8255EB9C: 00000000
+#   82ECCC10: lbz/test guard, addi r3,r3,-0x78; b 0x82ECCA88 (adjustor thunk)
+#   82ECCA88: mflr r12; bl ...; stwu r1,-0x90(r1)  (tail target of 0x82ECCC10)
+#   827AD210: lfs f1,0x84(r3); blr
+#   828F2670: lwz r11,0x1E0(r3); rlwinm r3,r11,3,31,31; blr
+#   829CDEC0: lwz r3,0x58(r3); lwz r11,0(r3); lwz r10,0(r11); mtctr r10; bctr
+#   82EEA0E8 / 82EEA0F0: blr (empty leaf stubs)
+[entrypoint.functions.0x8255EBA0]
+name = "sub_8255EBA0"
+
+[entrypoint.functions.0x82ECCC10]
+name = "sub_82ECCC10"
+
+[entrypoint.functions.0x82ECCA88]
+name = "sub_82ECCA88"
+
+[entrypoint.functions.0x827AD210]
+name = "sub_827AD210"
+
+[entrypoint.functions.0x828F2670]
+name = "sub_828F2670"
+
+[entrypoint.functions.0x829CDEC0]
+name = "sub_829CDEC0"
+
+[entrypoint.functions.0x82EEA0E8]
+name = "sub_82EEA0E8"
+
+[entrypoint.functions.0x82EEA0F0]
+name = "sub_82EEA0F0"
+
+# 2026-11-21 A/B follow-up 2: after SetDefaultPhysics, the VM invokes another
+# shared native shim. MISSING_FUNC 0x82DF7C60 lr=0x824450D4. Static proof:
+#   0x82DF7C60: lwz r11,0x18(r4); addi r11,r11,1; stw r11,0x18(r4);
+#               lwz r11,0(r3); lwz r9,0x458(r11); mtctr r9; bctr
+# It advances the script frame and tail-calls the class virtual at vtable
+# +0x458. The same shim is bound as AWillowPlayerController/
+# AWillowMind/AController execRecalculateAttributeInitializedState,
+# AWillowHUD execPostRenderDebug, and AWillowProjectile execInitializeRBPhysics
+# (name pairs at 0x8396DFEC, 0x8396FF0C, 0x8397915C, 0x8396C214, 0x8396E5D4).
+# Register the shim; the class implementation is the guest virtual itself.
+[entrypoint.functions.0x82DF7C60]
+name = "sub_82DF7C60"
 
 # 2026-11-20 menu/profile UI gaps: runtime MISSING_FUNC bursts from the
 # character card (lr=0x8304F0CC / 0x830ACBBC). Both targets are verified leaf

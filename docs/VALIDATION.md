@@ -3765,3 +3765,37 @@ Continues the entry above. Same device/build line, frameskip fast path.
   position. The awaited callback/sender remains unidentified.
 - Device restored: `bl_intro_frameskip=true`, experimental CVARs off, app
   force-stopped.
+
+## 2026-11-21: Post-MegaIntro script-VM unblock reaches Class Select with 3D character model
+
+- Registering `0x82382D78` (opcode-0x04 prefix/second-level dispatcher: reads
+  the sub-opcode at `[FFrame+0x18]`, advances the cursor, and tail-dispatches
+  through the handler table at `0x839B0F98`) together with `0x82A29D08`
+  (`UGearboxGlobals.execGetGearboxAIFactory`) unblocks the post-MegaIntro
+  script VM. The A/B switch is `bl_a29d08_full`
+  (`src/borderlands_cvars.h:27-29`, `src/borderlands_cvars.cpp:40-42`), which
+  makes the `sub_82A29D08` hook (`src/load_fail_probe.cpp:868-895`) call the
+  generated full body instead of the write-only accessor; the dispatcher probe
+  is `src/load_fail_probe.cpp:897-914`. `borderlands_826.log:29005-29007` shows
+  `code=416E9308` -> `after code=416E9309` and `sub=130 handler=82744690`.
+- Registered the runtime-proven `MISSING_FUNC` addresses in
+  `borderlands_goty_manifest.toml`: `0x82DC00F8`/`0x82CE7260`
+  (`AWillowPawnexecSetDefaultPhysics` wrapper and `blr` tail, lines
+  2101-2105), `0x82DF7C60` (shared vtable+0x458 shim, lines 2630-2631),
+  `0x82A8CC18` (line 2112), `0x82658F80` and `0x82658FB8`
+  (`UGearboxEngineGlobals` getters, lines 2123/2133), plus the
+  `borderlands_809` through `borderlands_825` batches (lines 2136-2618),
+  including the VMX128 leaf `0x8255EBA0` (lines 2596-2597).
+  `entrypoint.functions` now has 879 entries, up from 768.
+- Verified full path in `borderlands_826.log`: MAIN MENU -> NEW GAME ->
+  MegaIntro (`bl_intro_frameskip=true`) -> CLASS SELECT with
+  `bl_a29d08_full=true`. The capture
+  `/tmp/opencode/start-825-batch/ng_intro.png` shows the Class Select screen
+  with Axton's 3D character model rendered cleanly, and the log contains `0`
+  `MISSING_FUNC` and `0` `FATAL` lines.
+- The run reached 612 `XELOG_GPU PRESENT` calls (last at 12:15:20.875) before
+  Turnip failed `VK_ERROR_DEVICE_LOST` at 12:15:20.990
+  (`tu_knl_kgsl.cc:837`), about 16 s after the Class Select capture
+  (12:15:04). Manual QA (class selection, gameplay input) is still pending.
+- Device config was restored to `borderlands.toml.bak-20261121-d78`; the
+  825-batch A/B file is not active.
