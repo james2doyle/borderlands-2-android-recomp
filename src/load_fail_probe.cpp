@@ -14,6 +14,7 @@
 #include <rex/system/xthread.h>
 #include <rex/types.h>
 
+#include "borderlands_cvars.h"
 #include "hook_utils.h"
 
 // Original entry (always-original body; our REX_HOOK_RAW overrides the weak
@@ -40,6 +41,11 @@ REX_EXTERN(__imp__sub_831871F0);
 REX_EXTERN(__imp__sub_8356CD08);
 
 namespace {
+
+// Set once the queued movie-stop APC has been delivered from a guest hook.
+std::atomic<bool> g_stop_apc_delivered{false};
+// Frame whose F1 stream is the post-movie latent-callback wait.
+std::atomic<uint32_t> g_movie_stuck_frame{0};
 
 using borderlands::hooks::ReadGuestCString;
 using borderlands::hooks::ReadGuestU32;
@@ -211,12 +217,16 @@ REX_EXTERN(__imp__sub_8355D4B8);
 namespace rex::kernel::xboxkrnl {
 void BinkNoteMovieObj(uint32_t o);
 void BinkQueueStopApc();
+bool BinkStopApcPending();
+bool BinkIsMegaIntroMovie();
 }  // namespace rex::kernel::xboxkrnl
 REX_HOOK_RAW(sub_8355D4B8) {
   // r3 = per-movie object (heap). Entry guard needs [r3+280]!=0; the body
   // clears it per pass (36952). Last pre-silence values show what EOS took.
   const uint32_t obj = static_cast<uint32_t>(ctx.r3.u64);
-  rex::kernel::xboxkrnl::BinkNoteMovieObj(obj);
+  if (REXCVAR_GET(bl_intro_frameskip)) {
+    rex::kernel::xboxkrnl::BinkNoteMovieObj(obj);
+  }
   static std::atomic<uint32_t> s_mov{0};
   const uint32_t n = s_mov.fetch_add(1, std::memory_order_relaxed) + 1;
   if (n <= 4 || n % 500 == 0) {
@@ -612,22 +622,196 @@ REX_EXTERN(__imp__sub_82443F40);
 REX_HOOK_RAW(sub_82443F40) {
   static std::atomic<uint32_t> s_tick{0};
   const uint32_t n = s_tick.fetch_add(1, std::memory_order_relaxed) + 1;
-  if (n <= 8 || n % 500 == 0) {
+  // This loop runs millions of times per second; periodic logging here writes
+  // megabytes per second from the guest thread and stalls the load. Keep only
+  // the first-call samples. Also sample every 2M calls to catch a loop that
+  // starts late in the boot.
+  const bool sample = n <= 8 || (n % 20000000u) == 0;
+  uint32_t obj = 0, state_ptr = 0, state = 0, disp = 0, lr = 0;
+  if (sample) {
     auto* th = rex::system::XThread::GetCurrentThread();
     const uint32_t tid = th ? th->thread_id() : 0;
-    const uint32_t obj = static_cast<uint32_t>(ctx.r3.u64);
-    const uint32_t state_ptr = (obj >= borderlands::hooks::kMinGuestAddress)
-                                   ? ReadGuestU32(obj + 24)
-                                   : 0xFFFFFFFFu;
-    const uint32_t state = (state_ptr >= borderlands::hooks::kMinGuestAddress &&
-                            state_ptr != 0xFFFFFFFFu)
-                               ? ReadGuestU32(state_ptr)
-                               : 0xFFFFFFFFu;
-    REXKRNL_INFO("[borderlands][streamtick] n={} tid={} obj={:08X} state_ptr={:08X} state={} "
-                 "byte={}",
-                 n, tid, obj, state_ptr, state, state >> 24);
+    obj = static_cast<uint32_t>(ctx.r3.u64);
+    lr = static_cast<uint32_t>(ctx.lr);
+    state_ptr = (obj >= borderlands::hooks::kMinGuestAddress)
+                    ? ReadGuestU32(obj + 24)
+                    : 0xFFFFFFFFu;
+    state = (state_ptr >= borderlands::hooks::kMinGuestAddress &&
+             state_ptr != 0xFFFFFFFFu)
+                ? ReadGuestU32(state_ptr)
+                : 0xFFFFFFFFu;
+    const uint32_t k = (state >> 24) & 0xFFu;
+    // Runtime jump table base 0x839AD398, indexed by the state byte.
+    disp = ReadGuestU32(0x839AD398u + k * 4u);
+    REXKRNL_INFO("[borderlands][streamtick] n={} tid={} lr={:08X} obj={:08X} ptr={:08X} "
+                 "state={:08X} byte={} disp={:08X} f14={:08X} f10={:08X}",
+                 n, tid, lr, obj, state_ptr, state, k, disp, ReadGuestU32(obj + 0x14),
+                 ReadGuestU32(obj + 0x10));
+  }
+  // Async reads queue their completion as a user APC on the calling thread
+  // (NtReadFile). If that thread is spinning here, the APC never runs. Deliver
+  // any pending APCs once on the game thread. Gated for A/B.
+  if (REXCVAR_GET(bl_async_apc_deliver)) {
+    static std::atomic<bool> s_async_apc{false};
+    auto* th_a = rex::system::XThread::GetCurrentThread();
+    if (th_a && th_a->thread_id() == 6 && !s_async_apc.exchange(true)) {
+      const uint32_t g = th_a->guest_object();
+      const uint32_t flag = g ? ReadGuestU8(g + 0x8Au) : 0xFFFFFFFFu;
+      REXKRNL_INFO("[borderlands][asyncapc] delivering tid=6 gobj={:08X} pending={}", g, flag);
+      th_a->DeliverAPCs();
+      REXKRNL_INFO("[borderlands][asyncapc] delivered tid=6 pending_after={}",
+                   g ? ReadGuestU8(g + 0x8Au) : 0xFFFFFFFFu);
+      return;
+    }
+  }
+  // The queued movie-stop APC cannot run: the game thread is already spinning
+  // here instead of waiting alertably. Deliver it from this thread while it is
+  // in a known-good context, then let the loop re-read the frame. Gated for A/B.
+  if (rex::kernel::xboxkrnl::BinkStopApcPending() &&
+      REXCVAR_GET(bl_movie_stop_apc_deliver)) {
+    auto* th = rex::system::XThread::GetCurrentThread();
+    if (th && th->thread_id() == 6 && !g_stop_apc_delivered.exchange(true)) {
+      REXKRNL_INFO("[borderlands][stopapc] delivering on tid=6 obj={:08X} ptr={:08X}",
+                   static_cast<uint32_t>(ctx.r3.u64),
+                   ReadGuestU32(static_cast<uint32_t>(ctx.r3.u64) + 24));
+      g_movie_stuck_frame.store(static_cast<uint32_t>(ctx.r3.u64));
+      th->DeliverAPCs();
+      const uint32_t after_ptr = ReadGuestU32(static_cast<uint32_t>(ctx.r3.u64) + 24);
+      REXKRNL_INFO("[borderlands][stopapc] delivered after ptr={:08X} byte={}",
+                   after_ptr, ReadGuestU32(after_ptr) >> 24);
+      return;
+    }
+  }
+  // The movie-stop APC has been delivered but this frame still sits on the
+  // latent-callback wait (0x16). The sender would advance the cursor past it;
+  // do the same here, once per wait, so the internal sub_82445530 loop is not
+  // stuck. Gated for A/B.
+  if (g_stop_apc_delivered.load() && g_movie_stuck_frame.load() ==
+          static_cast<uint32_t>(ctx.r3.u64) &&
+      REXCVAR_GET(bl_movie_f1_wait_skip)) {
+    const uint32_t adv_ptr = ReadGuestU32(static_cast<uint32_t>(ctx.r3.u64) + 24);
+    if ((ReadGuestU32(adv_ptr) >> 24) == 0x16u) {
+      static std::atomic<uint32_t> s_adv{0};
+      const uint32_t a = s_adv.fetch_add(1, std::memory_order_relaxed) + 1;
+      const bool ok = WriteGuestU32(static_cast<uint32_t>(ctx.r3.u64) + 24, adv_ptr + 1);
+      if (a <= 8) {
+        auto* th_a = rex::system::XThread::GetCurrentThread();
+        REXKRNL_INFO("[borderlands][f1adv] n={} tid={} obj={:08X} ptr={:08X} -> {:08X} ok={}",
+                     a, th_a ? th_a->thread_id() : 0, static_cast<uint32_t>(ctx.r3.u64), adv_ptr,
+                     adv_ptr + 1, ok);
+      }
+      return;
+    }
   }
   __imp__sub_82443F40(ctx, base);
+  if (sample) {
+    const uint32_t after_ptr = ReadGuestU32(obj + 24);
+    const uint32_t after = (after_ptr >= borderlands::hooks::kMinGuestAddress)
+                               ? ReadGuestU32(after_ptr)
+                               : 0xFFFFFFFFu;
+    REXKRNL_INFO("[borderlands][streamtick] after n={} lr={:08X} ptr={:08X} state={:08X} "
+                 "byte={}",
+                 n, lr, after_ptr, after, after >> 24);
+  }
+}
+
+// The movie-stop teardown waits in sub_824D8A68 for a pending-task counter
+// (`*r3`) that only the (now exited) Bink workers decrement. With the forced
+// EOS those tasks are dead, so clear the counter and skip the wait.
+REX_EXTERN(__imp__sub_824D8A68);
+REX_HOOK_RAW(sub_824D8A68) {
+  const uint32_t counter_ptr = static_cast<uint32_t>(ctx.r3.u64);
+  const uint32_t pending = ReadGuestU32(counter_ptr);
+  static std::atomic<uint32_t> s_wait{0};
+  const uint32_t n = s_wait.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n <= 16) {
+    auto* th = rex::system::XThread::GetCurrentThread();
+    const uint32_t tid = th ? th->thread_id() : 0;
+    REXKRNL_INFO("[borderlands][stopwait] n={} tid={} counter={:08X} pending={}", n, tid,
+                 counter_ptr, pending);
+  }
+  // The movie wait loop also calls this helper every iteration. If the stop
+  // APC was queued from the (separate) movie thread, deliver it here on the
+  // game thread; the pump hook is only on the other post-movie path.
+  if (rex::kernel::xboxkrnl::BinkStopApcPending() &&
+      REXCVAR_GET(bl_movie_stop_apc_deliver)) {
+    auto* th = rex::system::XThread::GetCurrentThread();
+    if (th && th->thread_id() == 6 && !g_stop_apc_delivered.exchange(true)) {
+      REXKRNL_INFO("[borderlands][stopapc] delivering from stopwait tid=6 counter={:08X}",
+                   counter_ptr);
+      th->DeliverAPCs();
+      REXKRNL_INFO("[borderlands][stopapc] delivered from stopwait");
+    }
+  }
+  if (pending != 0 && rex::kernel::xboxkrnl::BinkStopApcPending() &&
+      REXCVAR_GET(bl_movie_stop_force_pending_done)) {
+    static std::atomic<uint32_t> s_force{0};
+    const uint32_t f = s_force.fetch_add(1, std::memory_order_relaxed) + 1;
+    const bool ok = WriteGuestU32(counter_ptr, 0);
+    if (f <= 8) {
+      REXKRNL_INFO("[borderlands][stopwait] force n={} pending {} -> 0 ok={}", n, pending, ok);
+    }
+    return;
+  }
+  __imp__sub_824D8A68(ctx, base);
+}
+
+// The engine's movie-wait loop (sub_82584EF0) blocks the game thread after the
+// forced EOS; its internal loop condition never clears. Bypass the entry once
+// the movie-stop APC is pending: the movie is already torn down, so the wait
+// has nothing left to do.
+REX_EXTERN(__imp__sub_82584EF0);
+REX_HOOK_RAW(sub_82584EF0) {
+  static std::atomic<uint32_t> s_mw{0};
+  const uint32_t n = s_mw.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n <= 4) {
+    auto* th = rex::system::XThread::GetCurrentThread();
+    const uint32_t tid = th ? th->thread_id() : 0;
+    REXKRNL_INFO("[borderlands][moviewait] n={} tid={} lr={:08X} this={:08X} f1={} pending={}",
+                 n, tid, static_cast<uint32_t>(ctx.lr), static_cast<uint32_t>(ctx.r3.u64),
+                 ctx.f1.f64, rex::kernel::xboxkrnl::BinkStopApcPending() ? 1 : 0);
+  }
+  if (REXCVAR_GET(bl_movie_wait_bypass) &&
+      rex::kernel::xboxkrnl::BinkStopApcPending()) {
+    if (n <= 4) {
+      REXKRNL_INFO("[borderlands][moviewait] n={} bypassed", n);
+    }
+    ctx.r3.u64 = 0;
+    return;
+  }
+  __imp__sub_82584EF0(ctx, base);
+}
+
+// The post-movie F1 consumer (sub_82445530) spins on a latent-callback wait
+// (opcode 0x16) whose sender died with the forced movie end. When it is called
+// from the frame tick (lr 0x824454C4) after the stop APC was delivered, skip
+// the call instead of letting the game thread block on the dead callback.
+REX_EXTERN(__imp__sub_82445530);
+REX_HOOK_RAW(sub_82445530) {
+  const uint32_t frame = static_cast<uint32_t>(ctx.r4.u64);
+  const uint32_t code = ReadGuestU32(frame + 24);
+  const uint32_t op = ReadGuestU8(code);
+  static std::atomic<uint32_t> s_entry{0};
+  const uint32_t e = s_entry.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (e <= 8) {
+    auto* th = rex::system::XThread::GetCurrentThread();
+    const uint32_t tid = th ? th->thread_id() : 0;
+    REXKRNL_INFO("[borderlands][f1entry] n={} tid={} lr={:08X} frame={:08X} ptr={:08X} byte={}",
+                 e, tid, static_cast<uint32_t>(ctx.lr), frame, code, op);
+  }
+  if (g_stop_apc_delivered.load() && frame != 0 && frame == g_movie_stuck_frame.load() &&
+      op == 0x16u && REXCVAR_GET(bl_movie_f1_wait_skip)) {
+    static std::atomic<uint32_t> s_skip{0};
+    const uint32_t n = s_skip.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 8 || n % 500 == 0) {
+      auto* th = rex::system::XThread::GetCurrentThread();
+      const uint32_t tid = th ? th->thread_id() : 0;
+      REXKRNL_INFO("[borderlands][f1skip] n={} tid={} lr={:08X} frame={:08X} ptr={:08X} byte=16",
+                   n, tid, static_cast<uint32_t>(ctx.lr), frame, code);
+    }
+    return;
+  }
+  __imp__sub_82445530(ctx, base);
 }
 
 REX_EXTERN(__imp__sub_824D84B8);
@@ -644,7 +828,11 @@ REX_HOOK_RAW(sub_824D84B8) {
   // At boot the startup movie's stop object is null; calling stop there hangs
   // inside sub_824D8E20. Only run the teardown for a real movie player object.
   const uint32_t stop_obj = ReadGuestU32(0x83A0971Cu);
-  if (stop_obj == 0 || stop_obj == 0xFFFFFFFFu) {
+  // The guest stop object can be cleared by the movie thread before this hook
+  // runs (race). For MegaIntro, identified by its size field, queue the stop
+  // even when the global is already zero; the routine only reads globals.
+  if ((stop_obj == 0 || stop_obj == 0xFFFFFFFFu) &&
+      !rex::kernel::xboxkrnl::BinkIsMegaIntroMovie()) {
     if (n <= 8) {
       REXKRNL_INFO("[borderlands][stopcall] n={} tid={} skip: no stop object", n, tid);
     }
@@ -668,5 +856,27 @@ REX_HOOK_RAW(sub_824D84B8) {
   if (n <= 8) {
     REXKRNL_INFO("[borderlands][stopcall] n={} tid={} APC queued flag={}", n, tid,
                  ReadGuestU32(0x83A096F0u));
+  }
+}
+
+// EXPERIMENT 2026-11-20: partial 0x82A29D08. The full body (manifest entry
+// registered for this test) also advances [FFrame+0x18] by 1, which routes the
+// post-movie VM into the code-162 opcode-4 fatal. This override applies only
+// the frame write, the effect the trap skips and that causes the opcode-22
+// spin. Revert together with the manifest entry if it faults.
+REX_EXTERN(__imp__sub_82A29D08);
+REX_HOOK_RAW(sub_82A29D08) {
+  const uint32_t obj = static_cast<uint32_t>(ctx.r3.u64);
+  const uint32_t frame = static_cast<uint32_t>(ctx.r4.u64);
+  const uint32_t out = static_cast<uint32_t>(ctx.r5.u64);
+  const uint32_t field = ReadGuestU32(obj + 0x94);
+  const bool ok = WriteGuestU32(out, field);
+  static std::atomic<uint32_t> s_n{0};
+  const uint32_t n = s_n.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n <= 8) {
+    REXKRNL_INFO(
+        "[borderlands][a29d08] partial n={} obj={:08X} frame={:08X} out={:08X} field={:08X} "
+        "code={:08X} ok={}",
+        n, obj, frame, out, field, ReadGuestU32(frame + 0x18), ok ? 1 : 0);
   }
 }

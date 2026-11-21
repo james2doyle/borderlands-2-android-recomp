@@ -9,6 +9,34 @@ REXCVAR_DEFINE_BOOL(bl_intro_skip, true, kCategory,
                     "Skip the startup/intro movie playlist tick (movies_intro_skip)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
+REXCVAR_DEFINE_BOOL(bl_intro_frameskip, false, kCategory,
+                    "Arm the diagnostic MegaIntro EOS frame-jump (SDK watchdog)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_BOOL(bl_movie_stop_apc_deliver, false, kCategory,
+                    "Deliver the movie-stop APC from the game thread F1 wait loop")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_BOOL(bl_movie_stop_force_pending_done, false, kCategory,
+                    "Clear the dead pending-task counter in the movie-stop teardown wait")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_BOOL(bl_movie_wait_bypass, false, kCategory,
+                    "Bypass the engine movie-wait entry once the movie-stop APC is pending")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_BOOL(bl_movie_f1_wait_skip, false, kCategory,
+                    "Skip the F1 consumer call after the movie stop instead of spinning on its wait")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_BOOL(bl_async_event_kick, false, kCategory,
+                    "Re-set the event for guest threads still parked on one (async wakeup loss)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_BOOL(bl_async_apc_deliver, false, kCategory,
+                    "Deliver pending user APCs from the game thread F1 spin")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
 REXCVAR_DEFINE_BOOL(bl_movie_basename_rewrite, true, kCategory,
                     "Rewrite empty Movies\\.bik opens to Attract.bik")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);

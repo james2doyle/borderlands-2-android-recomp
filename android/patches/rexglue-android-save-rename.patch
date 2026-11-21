@@ -1,0 +1,40 @@
+--- a/src/kernel/xboxkrnl/xboxkrnl_io_info.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_io_info.cpp
+@@ -17,6 +17,7 @@
+ #include <rex/logging.h>
+ #include <rex/memory.h>
+ #include <rex/hook.h>
++#include <rex/string/utf8.h>
+ #include <rex/types.h>
+ #include <rex/system/info/file.h>
+ #include <rex/system/info/volume.h>
+@@ -293,6 +294,29 @@
+     case XFileRenameInformation: {
+       auto info = info_ptr.as<X_FILE_RENAME_INFORMATION*>();
+       auto target_path = util::TranslateAnsiPath(REX_KERNEL_MEMORY(), &info->ansi_string);
++
++      // XDK MoveFileA may pass a DOS device prefix and ObDosDevices for a
++      // drive-rooted target. Normalize the prefix and resolve relative names
++      // against the source file's directory before handing them to the VFS.
++      const uint32_t root_dir_handle = info->root_dir_handle;
++      if (target_path.rfind("\\??\\", 0) == 0) {
++        target_path.erase(0, 4);
++      }
++      if (root_dir_handle == 0xFFFFFFFD) {  // ObDosDevices
++        if (!target_path.empty() && target_path.front() == '\\') {
++          target_path = rex::string::utf8_join_guest_paths(
++              file->entry()->device()->mount_path(), target_path);
++        } else if (target_path.find(':') == std::string::npos) {
++          auto* parent = file->entry()->parent();
++          if (!parent) {
++            return X_STATUS_INVALID_PARAMETER;
++          }
++          target_path = rex::string::utf8_join_guest_paths(parent->absolute_path(), target_path);
++        }
++      }
++
++      REXKRNL_DEBUG("NtSetInformationFile(Rename '{}' -> '{}') root={:08X}", file->path(),
++                    target_path, root_dir_handle);
+       if (!IsValidPath(target_path, false)) {
+         return X_STATUS_OBJECT_NAME_INVALID;
+       }

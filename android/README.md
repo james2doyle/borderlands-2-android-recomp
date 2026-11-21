@@ -43,6 +43,11 @@ patch --forward --fuzz=0 -d "$sdk" -p1 < android/patches/turnip-native-bc1-rebin
 `fetch_sdk.sh` does not apply the patch. It was tested against the port's
 pre-M36 SDK and does not reproduce the other local rendering fixes.
 
+The runtime hardening patches in `patches/rexglue-android-*.patch` are also
+required for the save/profile and Android stability fixes. Apply them after
+`fetch_sdk.sh` in the order documented in
+[patches/README.md](patches/README.md).
+
 ## 2. Generate the recompiled code (host)
 
 Codegen is a host x86-64 tool and is not cross-compiled. Use the **0.10.0**

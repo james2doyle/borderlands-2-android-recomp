@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""title_watch.py - press START only while the BL2 interactive title card is up.
+"""title_watch.py - hold START only while the BL2 interactive title card is up.
 
 Why: menu reach through the attract reel is erratic. The one screen that must
 be acted on is the static BL2 logo title card; every other screen (intro/attract
 video, transitions) must be left alone, and the menu must NEVER receive a press
-(NEW GAME is highlighted). This watches screencaps and presses Enter (66, the
-BorderlandsActivity Enter->START mapping) only on the title signature.
+(NEW GAME is highlighted). This watches screencaps and holds the on-screen START
+button at (194,1240) for 2.5 s only on the title signature. A quick Enter
+keyevent is not enough on this build; START must be sustained.
 
-Title signature (measured on 2026-11-19 captures, 3200x1440 screenshots):
-  center cyan fraction > 0.05  AND  outer cyan fraction < 0.01
-  title card: center 0.093, outer 0.000
-  teal/black broken menu: center 0.030-0.092, outer 0.031-0.075
-  attract/video: center <= 0.030, outer 0.006-0.036
-The outer ring is the discriminator: the title's cyan logo is central on a dark
-background; the menu's teal bands reach the frame edges.
+Title signature (measured on 2026-11-20 clean-render captures):
+  center warm/yellow fraction > 0.05  AND  outer warm fraction < 0.01
+  title card: center 0.088, outer 0.000
+  clean menu: center 0.001, outer 0.001 (white UI text instead)
+  legal/logo screens: center 0.000, outer 0.000
+The outer ring is the discriminator: the BL2 logo is warm and central on a dark
+background; menu backgrounds and video frames do not put warm pixels at the
+frame edges. Older cyan-title builds are still accepted as a fallback.
 
 On a title hit the watcher sends START, re-checks after 1.2 s, and only sends
 the second START at the 3 s mark if the title signature is still up (the first
@@ -21,12 +23,10 @@ press can already open the menu; a blind second START then backs out to the
 attract, as seen in run9). It never presses on any other signature.
 
 Exit: after a press, two consecutive checks either static (pixel-change
-fraction < 15%) or matching the current broken-menu band signature
-(0.02 < outer cyan < 0.25, mean luma 15-140) are reported as the menu
-candidate. The real menu animates its feedback bands (2 s change 0.2-0.5), so
-the band check is normally the one that fires; the static check covers a clean
-menu. Screenshots of the title hits and the final candidate are kept under
---out for eyeball verification.
+fraction < 15%) or a bright screen with substantial white UI text in the
+center (the clean menu) are reported as the menu candidate. The title's
+"Press (A) button" text is too small to match. Screenshots of the title hits
+and the final candidate are kept under --out for eyeball verification.
 
 Usage:
   python3 -B tools/title_watch.py --out /tmp/opencode/title_watch
@@ -44,7 +44,8 @@ import time
 from PIL import Image
 
 SHOT_W, SHOT_H = 200, 90
-KEYEVENT = "66"
+START_X, START_Y = 194, 1240
+START_HOLD_MS = 2500
 PACKAGE = "com.borderlands.recomp"
 
 
@@ -53,6 +54,14 @@ def adb_cmd(serial, *args):
     if serial:
         cmd += ["-s", serial]
     return cmd + list(args)
+
+
+def hold_start(serial, x, y, ms):
+    # The title/menu only register a sustained START, not a quick keyevent.
+    # A zero-distance swipe is Android's long-press injection.
+    subprocess.run(adb_cmd(serial, "shell", "input", "swipe",
+                           str(x), str(y), str(x), str(y), str(ms)),
+                   check=False)
 
 
 def sh(*args, **kwargs):
@@ -109,20 +118,32 @@ def features(im):
     px = small.load()
     cx0, cx1 = int(SHOT_W * 0.20), int(SHOT_W * 0.80)
     cy0, cy1 = int(SHOT_H * 0.15), int(SHOT_H * 0.85)
-    inner_n = inner_cyan = outer_n = outer_cyan = 0
+    inner_n = outer_n = 0
+    inner_warm = outer_warm = 0
+    inner_white = outer_white = 0
+    inner_cyan = outer_cyan = 0
     luma = []
     for y in range(SHOT_H):
         for x in range(SHOT_W):
             r, g, b = px[x, y]
+            # BL2's clean title logo is yellow/orange on black.
+            warm = r > 145 and g > 95 and b < 120 and r > b + 55 and g > b + 25
+            white = r > 200 and g > 200 and b > 200
             cyan = b > 120 and g > 100 and r < 120 and b > r + 50 and g > r + 30
             if cx0 <= x < cx1 and cy0 <= y < cy1:
                 inner_n += 1
+                inner_warm += warm
+                inner_white += white
                 inner_cyan += cyan
             else:
                 outer_n += 1
+                outer_warm += warm
+                outer_white += white
                 outer_cyan += cyan
             luma.append(0.299 * r + 0.587 * g + 0.114 * b)
-    return (inner_cyan / max(inner_n, 1), outer_cyan / max(outer_n, 1), luma,
+    return (inner_warm / max(inner_n, 1), outer_warm / max(outer_n, 1),
+            inner_white / max(inner_n, 1), outer_white / max(outer_n, 1),
+            inner_cyan / max(inner_n, 1), outer_cyan / max(outer_n, 1), luma,
             sum(luma) / max(len(luma), 1))
 
 
@@ -132,8 +153,11 @@ def changed_fraction(a, b):
     return changed / max(n, 1)
 
 
-def is_title(center, outer):
-    return center > 0.05 and outer < 0.01
+def is_title(warm_center, warm_outer, cyan_center, cyan_outer):
+    # Current clean render: warm/yellow logo. Keep the old cyan signature as a
+    # fallback for builds captured before the color fix.
+    return ((warm_center > 0.05 and warm_outer < 0.01) or
+            (cyan_center > 0.05 and cyan_outer < 0.01))
 
 
 def main():
@@ -141,6 +165,9 @@ def main():
     ap.add_argument("--out", default="/tmp/opencode/title_watch")
     ap.add_argument("--serial", default=None)
     ap.add_argument("--package", default=PACKAGE)
+    ap.add_argument("--start-x", type=int, default=START_X)
+    ap.add_argument("--start-y", type=int, default=START_Y)
+    ap.add_argument("--hold-ms", type=int, default=START_HOLD_MS)
     ap.add_argument("--interval", type=float, default=1.2)
     ap.add_argument("--max-seconds", type=float, default=240.0)
     ap.add_argument("--dry-run", action="store_true")
@@ -170,10 +197,11 @@ def main():
             print("screencap failed:", e, flush=True)
             time.sleep(args.interval)
             continue
-        center, outer, luma, mean_luma = features(im)
+        (center, outer, white_center, white_outer, cyan_center, cyan_outer, luma,
+         mean_luma) = features(im)
         change = changed_fraction(last_luma, luma) if last_luma is not None else 0.0
         last_luma = luma
-        title = is_title(center, outer)
+        title = is_title(center, outer, cyan_center, cyan_outer)
         tag = "TITLE" if title else ("stable" if change < 0.15 else "motion")
         print("%5.1fs n=%d center=%.3f outer=%.3f luma=%.0f change=%.2f %s"
               % (time.monotonic() - start, n, center, outer, mean_luma, change, tag),
@@ -183,10 +211,10 @@ def main():
             menu_like = 0
             if not args.dry_run:
                 im.save(os.path.join(args.out, "title_%02d.png" % (presses + 1)))
-                subprocess.run(adb_cmd(args.serial, "shell", "input", "keyevent", KEYEVENT),
-                               check=False)
+                hold_start(args.serial, args.start_x, args.start_y, args.hold_ms)
                 presses += 1
-                print("  -> pressed %s (press #%d)" % (KEYEVENT, presses), flush=True)
+                print("  -> held START at (%d,%d) for %d ms (press #%d)"
+                      % (args.start_x, args.start_y, args.hold_ms, presses), flush=True)
                 # User-prescribed 2026-11-19 flow: the first START dismisses
                 # the title segment and a second START ~3 s later enters the
                 # menu. Guard the second press with a re-check so it can never
@@ -197,17 +225,16 @@ def main():
                                    "after press #%d" % presses):
                     return 2
                 im2 = screencap(args.serial)
-                c2, o2, l2, m2 = features(im2)
-                if is_title(c2, o2):
+                c2, o2, wc2, wo2, cc2, co2, l2, m2 = features(im2)
+                if is_title(c2, o2, cc2, co2):
                     time.sleep(1.8)
                     if not check_alive(args.serial, args.package, pid, args.out,
                                        "before second press"):
                         return 2
-                    subprocess.run(adb_cmd(args.serial, "shell", "input", "keyevent", KEYEVENT),
-                                   check=False)
+                    hold_start(args.serial, args.start_x, args.start_y, args.hold_ms)
                     presses += 1
-                    print("  -> still title; pressed again at the 3 s mark (press #%d)" % presses,
-                          flush=True)
+                    print("  -> still title; held START again at the 3 s mark (press #%d)"
+                          % presses, flush=True)
                 else:
                     print("  -> title gone after first press; second press withheld", flush=True)
                 last_luma = l2
@@ -229,8 +256,11 @@ def main():
                 return 0
         else:
             stable = 0
-        if (not args.no_exit and presses > 0 and 0.02 < outer < 0.25
-                and 15.0 < mean_luma < 140.0):
+        # Clean menu: the UI puts substantial white text in the center, while
+        # the title logo (warm) is gone. Two consecutive hits avoid a single
+        # bright transition frame.
+        if (not args.no_exit and presses > 0 and white_center > 0.05
+                and mean_luma > 50.0):
             menu_like += 1
             if menu_like >= 2:
                 if not check_alive(args.serial, args.package, pid, args.out, "before exit"):

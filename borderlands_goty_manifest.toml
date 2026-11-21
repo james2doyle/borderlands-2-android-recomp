@@ -2063,3 +2063,54 @@ name = "sub_833D0C28"
 # Token capture (2026-11-15 19:48, temporary registration): the fatal appErrorf
 # args were r8=43790110 r9=43790220 r10=000001FC st8=0 stC=4 st10=0 st14=2EB;
 # the UnrealScript VM unknown-token value is in this set. Registration reverted.
+#
+# 2026-11-20 EXPERIMENT (partial body): registered so src/load_fail_probe.cpp
+# can override it with a write-only accessor (frame write, no Code advance).
+# The full body's Code advance is the documented opcode-4 fatal path. Revert
+# this entry and the hook together if it faults.
+[entrypoint.functions.0x82A29D08]
+name = "sub_82A29D08"
+
+# 2026-11-20 menu/profile UI gaps: runtime MISSING_FUNC bursts from the
+# character card (lr=0x8304F0CC / 0x830ACBBC). Both targets are verified leaf
+# functions in the flat image (no prologue needed):
+#   82FCBBC0: lhz r11,0x9C(r3); rlwinm; blr          (short getter)
+#   830AB0D8: lfs/compare leaf returning via blr
+# The trap leaves r3 as the object pointer, so callers get a pointer instead
+# of a value. Register both.
+[entrypoint.functions.0x82FCBBC0]
+name = "sub_82FCBBC0"
+
+[entrypoint.functions.0x830AB0D8]
+name = "sub_830AB0D8"
+
+# 2026-11-20 async level-load gaps: waking the streaming worker after the
+# MegaIntro stop exposed the load path and these unregistered callees
+# (MISSING_FUNC with the loader thread stack). All four are verified leaf
+# functions/helpers in the flat image:
+#   833C85D8/833C8740: lwz pair + store helper (pointer/field copy)
+#   833D6CB0: lfs f1,0xB8(r3); blr  (float getter)
+#   83464668: lwz r3,0x10(r3); blr  (object getter)
+[entrypoint.functions.0x833C85D8]
+name = "sub_833C85D8"
+
+[entrypoint.functions.0x833C8740]
+name = "sub_833C8740"
+
+[entrypoint.functions.0x833D6CB0]
+name = "sub_833D6CB0"
+
+[entrypoint.functions.0x83464668]
+name = "sub_83464668"
+
+# Second async level-load burst after the first four were registered.
+#   834632D8: lwz r3,0x14(r3); blr (getter)
+#   83464D28: lwz pair + field access, real body (no prologue)
+# A/B 2026-11-20: unregistering these did not release the F1 wait either
+# (the one earlier release was not the loader error path). Keep them
+# registered; they are genuine load-path callees.
+[entrypoint.functions.0x834632D8]
+name = "sub_834632D8"
+
+[entrypoint.functions.0x83464D28]
+name = "sub_83464D28"

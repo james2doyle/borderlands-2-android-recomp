@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.input.InputManager;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.system.Os;
 import android.util.Log;
 import android.util.TypedValue;
@@ -58,6 +59,12 @@ public final class BorderlandsActivity extends SDLActivity
     private volatile int touchButtons;
     private static final int XINPUT_A = 0x1000;
     private static final int XINPUT_START = 0x0010;
+    private static final int XINPUT_BACK = 0x0020;
+    private static final int XINPUT_DPAD_UP = 0x0001;
+    private static final int XINPUT_DPAD_DOWN = 0x0002;
+    private static final int XINPUT_DPAD_LEFT = 0x0004;
+    private static final int XINPUT_DPAD_RIGHT = 0x0008;
+    private static final int XINPUT_Y = 0x8000;
 
     private TouchControlsView controls;
     private LinearLayout toolbar;
@@ -247,10 +254,13 @@ public final class BorderlandsActivity extends SDLActivity
                 || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
                 || keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
             int action = event.getAction();
+            Log.i("Borderlands", "BTN key code=" + keyCode + " action=" + action
+                    + " event=" + event.getEventTime()
+                    + " uptime=" + SystemClock.uptimeMillis());
             if (action == KeyEvent.ACTION_DOWN) {
-                setTouchButton(XINPUT_START, true);
+                setTouchButton(XINPUT_START, true, "key", event.getEventTime());
             } else if (action == KeyEvent.ACTION_UP) {
-                setTouchButton(XINPUT_START, false);
+                setTouchButton(XINPUT_START, false, "key", event.getEventTime());
             }
             return true;
         }
@@ -433,6 +443,29 @@ public final class BorderlandsActivity extends SDLActivity
         startParams.addRule(RelativeLayout.ALIGN_PARENT_START);
         startParams.setMargins(dp(24), 0, 0, dp(24));
         mLayout.addView(startButton, startParams);
+
+        // Minimal menu navigation: the save panel cannot be reached with
+        // A/START alone (full TouchControlsView is still deferred for the
+        // Bink-decode risk). Bottom-right cross plus BACK.
+        int pad = dp(56);
+        addPadButton("UP", XINPUT_DPAD_UP, pad, dp(88), dp(88));
+        addPadButton("DOWN", XINPUT_DPAD_DOWN, pad, dp(88), dp(24));
+        addPadButton("LEFT", XINPUT_DPAD_LEFT, pad, dp(152), dp(24));
+        addPadButton("RIGHT", XINPUT_DPAD_RIGHT, pad, dp(24), dp(24));
+        addPadButton("BACK", XINPUT_BACK, pad, dp(216), dp(24));
+        addPadButton("Y", XINPUT_Y, pad, dp(216), dp(88));
+    }
+
+    private void addPadButton(String label, int mask, int size, int rightMargin, int bottomMargin) {
+        if (mLayout == null) {
+            return;
+        }
+        Button b = touchButton(label, mask);
+        RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(size, size);
+        params.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM);
+        params.addRule(RelativeLayout.ALIGN_PARENT_END);
+        params.setMargins(0, 0, rightMargin, bottomMargin);
+        mLayout.addView(b, params);
     }
 
     // Legacy A/START buttons: the full touch pad above replaces these visually,
@@ -444,13 +477,18 @@ public final class BorderlandsActivity extends SDLActivity
         b.setAlpha(0.6f);
         b.setFocusable(false);
         b.setOnTouchListener((v, event) -> {
+            Log.i("Borderlands", "BTN touch label=" + label + " action=" + event.getAction()
+                    + " rawX=" + event.getRawX() + " rawY=" + event.getRawY()
+                    + " x=" + event.getX() + " y=" + event.getY()
+                    + " event=" + event.getEventTime()
+                    + " uptime=" + SystemClock.uptimeMillis());
             switch (event.getAction()) {
                 case MotionEvent.ACTION_DOWN:
-                    setTouchButton(mask, true);
+                    setTouchButton(mask, true, "touch", event.getEventTime());
                     break;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    setTouchButton(mask, false);
+                    setTouchButton(mask, false, "touch", event.getEventTime());
                     break;
             }
             return false;
@@ -458,7 +496,12 @@ public final class BorderlandsActivity extends SDLActivity
         return b;
     }
 
-    private void setTouchButton(int mask, boolean down) {
+    private void setTouchButton(int mask, boolean down, String source, long eventTime) {
+        // Manual timing probe: log every overlay/key press with both the event
+        // timestamp and the injection time so the observed flow can be replayed.
+        Log.i("Borderlands", "BTN source=" + source + " mask=0x" + Integer.toHexString(mask)
+                + " down=" + (down ? 1 : 0) + " uptime=" + SystemClock.uptimeMillis()
+                + " event=" + eventTime);
         synchronized (this) {
             if (down) {
                 touchButtons |= mask;

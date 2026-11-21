@@ -1,0 +1,42 @@
+--- a/src/kernel/xboxkrnl/xboxkrnl_rtl.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_rtl.cpp
+@@ -402,7 +402,10 @@
+     xeKeWaitForSingleObject(reinterpret_cast<void*>(cs.host_address()), 8, 0, 0, nullptr);
+   }
+ 
+-  assert_true(cs->owning_thread == 0);
++  if (cs->owning_thread != 0 && cs->owning_thread != cur_thread) {
++    REXKRNL_WARN("RtlEnterCriticalSection contention owner={:08X} -> caller={:08X} (cs={:08X})",
++                 static_cast<uint32_t>(cs->owning_thread), cur_thread, cs.guest_address());
++  }
+   cs->owning_thread = cur_thread;
+   cs->recursion_count = 1;
+ }
+@@ -427,13 +430,23 @@
+ }
+ 
+ void RtlLeaveCriticalSection_entry(ppc_ptr_t<X_RTL_CRITICAL_SECTION> cs) {
+-  assert_true(cs->owning_thread == XThread::GetCurrentThread()->guest_object());
++  uint32_t cur_thread = XThread::GetCurrentThread()->guest_object();
++  if (cs->recursion_count <= 0) {
++    REXKRNL_WARN(
++        "RtlLeaveCriticalSection count<=0: cs={:08X} owner={:08X} caller={:08X} rec={}",
++        cs.guest_address(), static_cast<uint32_t>(cs->owning_thread), cur_thread,
++        static_cast<int32_t>(cs->recursion_count));
++    return;
++  }
++  if (cs->owning_thread != cur_thread) {
++    REXKRNL_WARN(
++        "RtlLeaveCriticalSection cross-thread leave: cs={:08X} owner={:08X} caller={:08X} rec={}",
++        cs.guest_address(), static_cast<uint32_t>(cs->owning_thread), cur_thread,
++        static_cast<int32_t>(cs->recursion_count));
++  }
+ 
+   // Drop recursion count - if it isn't zero we still have the lock.
+-  assert_true(cs->recursion_count > 0);
+   if (--cs->recursion_count != 0) {
+-    assert_true(cs->recursion_count >= 0);
+-
+     rex::thread::atomic_dec(&cs->lock_count);
+     return;
+   }

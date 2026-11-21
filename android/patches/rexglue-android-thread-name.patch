@@ -1,0 +1,23 @@
+--- a/src/core/threading_posix.cpp
++++ b/src/core/threading_posix.cpp
+@@ -1475,12 +1475,20 @@
+   }
+ 
+   void set_name(std::string name) override {
++#ifdef __ANDROID__
++    // Guest thread naming triggered host heap corruption (a std::string free of
++    // a corrupted chunk) shortly after presenting began in the BioShock 1 port.
++    // Thread naming is diagnostic only; skip the host-side rename here.
++    (void)name;
++    return;
++#else
+     handle_.WaitStarted();
+     Thread::set_name(name);
+     if (name.length() > 15) {
+       name = name.substr(0, 15);
+     }
+     handle_.set_name(name);
++#endif
+   }
+ 
+   uint32_t system_id() const override { return handle_.system_id(); }

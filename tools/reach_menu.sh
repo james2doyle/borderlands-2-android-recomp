@@ -1,15 +1,17 @@
 #!/bin/bash
 # reach_menu.sh — cold boot to the BL2 verified menu, hands-free.
-# Proven 2026-11-19 on APK b0d099eb (Enter->START mapping in
-# BorderlandsActivity.dispatchKeyEvent) with the troca toml staged.
-# Flow: boot -> 66 skips logo segment -> 66 advances -> 66 x4 mash lands
-# the menu (title window is short; the mash covers it). NO input after the
-# menu shot — NEW GAME is highlighted, confirming would start a run.
+# Flow: boot -> title_watch.py watches for the verified BL2 title-card
+# signature and holds START on the on-screen button only while it is up.
+# Fixed sleeps miss the title when boot time shifts; a quick Enter keyevent
+# is not enough on the clean-render build.
+# NO input after the menu shot — NEW GAME is highlighted, confirming would
+# start a run.
 # The troca probe logs at most 8 lines at scene build and they rotate out
 # of the ring buffer fast (streamtick spam), so they are captured live to
 # troca-live.txt instead of dumped at the end.
 # Usage: tools/reach_menu.sh [outdir]   (default: /tmp/opencode/reach_menu)
 set -u
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OUT="${1:-/tmp/opencode/reach_menu}"
 mkdir -p "$OUT"
 PKG="com.borderlands.recomp"
@@ -45,16 +47,30 @@ check_alive "after launch"
 # Background capture: troca lines rotate out fast, grep them live.
 adb logcat -s NFSMW-rex:V '*:S' 2>/dev/null | grep --line-buffered "troca" > "$OUT/troca-live.txt" &
 CAP=$!
-sleep 23
+sleep 4
 check_alive "before rm_boot"
 adb exec-out screencap -p > "$OUT/rm_boot.png"
-adb shell input keyevent 66; sleep 8; check_alive "after s1"; adb exec-out screencap -p > "$OUT/rm_s1.png"
-adb shell input keyevent 66; sleep 6; check_alive "after s2"; adb exec-out screencap -p > "$OUT/rm_s2.png"
-for i in 1 2 3 4; do check_alive "before mash $i"; adb shell input keyevent 66; sleep 2; done
-sleep 5; check_alive "before rm_menu"; adb exec-out screencap -p > "$OUT/rm_menu.png"
-sleep 10; check_alive "before rm_menu_stable"; adb exec-out screencap -p > "$OUT/rm_menu_stable.png"
+
+# Fixed sleeps miss the short title window when boot time shifts. Let the
+# verified title-signature watcher hold START only while the title is up.
+# --no-exit keeps it from declaring a bright transition frame the menu; the
+# fixed 45 s budget covers the measured ~8-30 s title window.
+python3 -B "$ROOT/tools/title_watch.py" --out "$OUT/watch" --max-seconds 45 \
+    --no-exit > "$OUT/watch.log" 2>&1 || true
+check_alive "after title_watch"
+PRESSES=$(grep -c 'held START' "$OUT/watch.log" 2>/dev/null || true)
+echo "== title_watch START holds: ${PRESSES:-0} =="
+if [ "${PRESSES:-0}" -eq 0 ]; then
+    echo "title_watch did not see the title card (see $OUT/watch.log)" >&2
+    tail -20 "$OUT/watch.log" >&2
+fi
+adb exec-out screencap -p > "$OUT/rm_menu.png"
+sleep 8
+check_alive "before rm_menu_stable"
+adb exec-out screencap -p > "$OUT/rm_menu_stable.png"
+
 kill "$CAP" 2>/dev/null || true
 echo "== troca fires this session: $(wc -l < "$OUT/troca-live.txt") =="
 head -8 "$OUT/troca-live.txt"
-echo "== shots: rm_boot rm_s1 rm_s2 rm_menu rm_menu_stable in $OUT =="
+echo "== shots: rm_boot rm_menu rm_menu_stable in $OUT (watcher: $OUT/watch) =="
 echo "VERIFY BY EYE: rm_menu must show MAIN MENU text. If attract instead, rerun."

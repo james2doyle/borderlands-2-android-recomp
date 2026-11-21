@@ -3387,3 +3387,348 @@ milestone.
   zero occurrences in any menu logcat. Failure log now capped once per
   failing description.
 - [ ] In-app log export (speed up non-adb testing). Low priority.
+
+## 2026-11-20: BioShock-informed Android SDK hardening — four fixes, menu-verified
+
+Adapted from the BioShock 1 native-recomp Android port and kept as patches in
+`android/patches/rexglue-android-*.patch` (application order and rationale in
+`android/patches/README.md`):
+
+1. Skip guest-thread renaming on Android (`threading_posix.cpp`).
+2. Persist INT32/INT64/FLOAT/DOUBLE profile settings and fail profile saves
+   soft (`user_profile.h`, `xam_user.cpp`, `user_profile.cpp`).
+3. Normalize `\??\` and resolve `ObDosDevices` (`0xFFFFFFFD`) rename targets
+   relative to the source directory (`xboxkrnl_io_info.cpp`).
+4. Warn instead of aborting on contended / cross-thread critical sections
+   (`xboxkrnl_rtl.cpp`).
+
+Each change was built and installed separately, then validated with
+`tools/reach_menu.sh` on device `30c1f958`:
+
+- Thread-name build: `reach_menu` reached a clean MAIN MENU on the first run.
+- Profile build: first run stopped on the title/attract; the rerun reached a
+  clean MAIN MENU. No fatal, Scudo, or `Unimplemented data type` lines.
+- Save-rename build: first run reached a clean MAIN MENU.
+- Critical-section build: first run hit the known `reach_menu` timing flake
+  (black/title/attract); the rerun reached a clean MAIN MENU. The new
+  `Rtl*CriticalSection` warning count was zero.
+
+Packaged runtime hashes changed for each build (`librexruntime.so`:
+`c94e2182...` -> `5d0b0150...` -> `0e949093...` for the final cumulative build),
+and the app was force-stopped after every validation to avoid battery drain.
+Final APK `build/android/borderlands.apk` is `81666483...` and was installed at
+16:09:16.
+
+Limit of this validation: it proves build, install, boot, and menu stability.
+The save/profile runtime paths were not exercised because the current overlay
+still exposes only A/START navigation; a controller or the full touch pad is
+needed before claiming save/load behavior.
+
+## 2026-11-20: New Game / MegaIntro skip investigation (negative results + fixes)
+
+Device `30c1f958`, Android arm64, Turnip. Every route below was cold-booted
+with `tools/start_new_game.sh`; the app was force-stopped after each run.
+
+- **`bForceNoMovies=TRUE` in `Coalesced_INT.bin` is fatal.** Length-preserving
+  `FALSE` -> `TRUE ` patch at value offset 104760. The app died ~8 s after
+  launch, before any input: `Unhandled guest access violation: read of guest
+  0x00000000`, `lr=0x0000000BEBEBEBE`, `cia=0`, `sub_82356908+0xB8`. Bink
+  worker threads were already created. Restored the original file (SHA-256
+  `978df3b7...`) and re-verified boot to the title card.
+- **Guest-thread log flood fixed.** The `[streamtick]` probe on the hot
+  `sub_82443F40` loop logged every 500 calls (~12k lines/s, ~2 MB/s from the
+  guest thread); it rotated ~40 x 5 MB log files in two minutes and stalled
+  the post-A load. `src/load_fail_probe.cpp` now logs only the first 8 calls.
+  The A->MegaIntro load passes consistently after this.
+- **Script input fix.** `adb shell input tap` is ~2 ms down/up and was being
+  missed by the guest poll; `start_new_game.sh` now uses 50 ms START / 110 ms
+  A holds (matching the captured physical presses) and a 7 s menu settle.
+- **Overlay navigation added.** `BorderlandsActivity` now exposes D-pad,
+  BACK, and Y via the existing legacy touch-button path. Y is the console
+  `Select Character` key. The save-load bypass is nevertheless unavailable:
+  the app has no save files on disk (`find ... -name '*.sav'` -> empty), which
+  is why `Select Character` is absent from the menu. The `User / My First Gun`
+  card is a placeholder, not a loadable character.
+- **Intro playback:** with `bl_intro_frameskip=false` (new cvar, default off;
+  gates `BinkNoteMovieObj`), MegaIntro played naturally and froze at
+  `[12]=9333` of `9480` (~4 MB short of EOF), tid 6 parked on its stop event
+  (`WATCHDOGPARK ... type=6 has_to=0`); this reproduces the documented natural
+  EOF stall.
+- **Forced EOS:** the watchdog frameskip (`[12] 67 -> 9478`, `[8]=9480`) skips
+  the movie in ~2 s but reaches `MISSING_FUNC 0x82A29D08 lr=0x824450D4` and a
+  black screen. Registering that accessor remains forbidden (documented
+  code-162 fatal).
+- **Short valid Bink replacement:** `MegaIntro.bik` replaced by the 150 KB
+  `Ep03_VanOwenC.bik` (original backed up on device, then restored) reached
+  its EOF and the same `0x82A29D08` trap in ~9 s. The post-movie block is
+  therefore independent of movie length and file identity.
+
+Conclusion: skipping MegaIntro is solved mechanically (frameskip or a short
+valid file), but it does not produce gameplay. The intro is not the blocker;
+the post-movie script-VM accessor path (`0x82A29D08`, opcode 22/4) is. That
+remains the documented open research item.
+
+## 2026-11-20 late: post-movie chain — VM accessor fixed, movie teardown done, lock/join cycle remains
+
+Same device/build line; frameskip enabled via device toml
+(`bl_intro_frameskip=true`) for the fast path.
+
+- **UI getter gaps closed.** Runtime `MISSING_FUNC` bursts from the character
+  card (`lr=0x8304F0CC`) targeted `0x82FCBBC0` and `0x830AB0D8`, both verified
+  leaf functions in the flat image (a `lhz/rlwinm/blr` short getter and a
+  float-compare leaf). Registered in `borderlands_goty_manifest.toml` after
+  Android codegen. The trap previously returned the object pointer instead of
+  a value, so callers always saw nonzero. These are UI-path gaps, not the load
+  blocker.
+- **Partial `0x82A29D08` (experimental, manifest-registered + hook).** The
+  full body has two effects: `*out = [obj+0x94]` and `[FFrame+0x18]++`. The
+  test override in `src/load_fail_probe.cpp` performs only the frame write.
+  Result: no `MISSING_FUNC`, no code-162/opcode-4 fatal, process stays alive;
+  the accessor is called exactly once (`obj=42644000 field=424951E0 code=
+  416E9308 ok=1`) and the VM moves on. The previous A/B fatal is therefore
+  caused by the Code advance (or by the full path), not by the write.
+- **Movie teardown completes with the nudge.** After the frameskip, the
+  watchdog `WATCHDOGNUDGE` clears `f26896` (was 1) and the movie object is
+  zeroed (`[8]=[12]=[280]=0`, consumer object all zero). `[stopcall]` restores
+  the flag and queues the game-thread stop APC (`routine=824D85F8`, target
+  handle `F8000028`, pending=1).
+- **Remaining blocker is a lock/join cycle, not the script VM:**
+  - tid 22 (movie clock, `start=823CA508`) is parked joining thread object
+    `3011D018` (target tid 26, `start=8356CD28`, the Bink consumer).
+  - tid 26 is parked on a guest semaphore whose header reads `limit=0`;
+    `ReleaseSemaphore` returns `ok=false prev=0`. The existing pump has been
+    releasing a different semaphore (`F8000184`) the whole time.
+  - tid 6 is parked non-alertably and indefinitely on a **mutant**
+    (`type=6`, handle `F8000428`). The watchdog release attempt returns
+    `0xC0000046` (`STATUS_MUTANT_NOT_OWNED`); the host mutant checks
+    `owner_ == this_thread`, and the owner is another thread. The stop APC is
+    already queued to `F8000028` but cannot be delivered while tid 6 is in a
+    non-alertable wait that predates the APC.
+  - Targeted probes added (TEMP, `function_dispatcher.cpp`):
+    `WATCHDOGJOINKICK` (release the joined consumer's parked semaphore) and
+    `WATCHDOGMUTANTKICK` (release the parked mutant). Both fire and both fail
+    as above.
+- **State at stop:** app force-stopped on the black frame; pid alive before
+  stop, no fatal. Device toml still carries `bl_intro_frameskip=true`; the
+  library default is false.
+
+Next: identify the mutant owner (release must come from that thread) and the
+consumer's clean exit (the semaphore's guest `limit=0` may be the real fault),
+or force the consumer's thread object to signal the join. All three are new
+experiments; do not re-run the full-body accessor.
+
+## 2026-11-20 late #2: stale wait records corrected; APC delivery from guest hooks; F1 vs movie-wait paths
+
+Continues the entry above. Same device/build line, frameskip fast path.
+
+- **Correction: the "lock/join cycle" was stale-probe data.** `WaitParkStore`
+  sets `status=0xFFFFFFFF` while a wait is live and `WaitParkStatus` overwrites
+  it with the real result on return. The `WATCHDOGPARK` records used above had
+  `status=0x00000000`, and tid 22/26 also showed `running=false` (XThread::Exit
+  clears `running_`). They had already exited; the join/mutant kicks were
+  acting on stale entries. `WATCHDOGJOINKICK`/`WATCHDOGMUTANTKICK` failures
+  (`ok=false`, `0xC0000046`) are therefore expected and prove nothing.
+- **The stop APC is queueable but never deliverable by waiting.** tid 6 no
+  longer waits alertably after the movie; it executes guest code continuously
+  (`sub_82445530` F1 pump or the `sub_82584EF0` movie-wait loop). Queuing
+  `sub_824D85F8` to `F8000028` leaves it pending forever.
+- **Delivery from a guest hook works.** Calling `XThread::DeliverAPCs()` on tid
+  6 from inside a guest hook (pump `sub_82443F40` or `sub_824D8A68`) runs the
+  stop routine on tid 6 via `ExecuteTrap` (full context save/restore). Logs:
+  `[stopapc] delivering on tid=6 ...` then `delivered ...`.
+- **Two distinct post-movie paths were observed:**
+  1. **F1 consumer spin.** tid 6 in `sub_82445530` (called from
+     `sub_82445090`, return LR `0x824454C4`), pumping `sub_82443F40` on
+     opcode `0x16`. Handler `0x82374580` rewinds `[FFrame+0x18]` and clears
+     `0x839F7714`. Runtime table is populated (`WATCHDOGTAB` = table dump at
+     `0x839AD398`, not a stack); entry 22 = `0x82374580`. This is a latent
+     native-completion wait; the sender (`sub_82372C20` pattern) never runs.
+  2. **Engine movie-wait loop.** tid 6 in `sub_82584EF0` (caller LR
+     `0x8257FEFC`, `f1=0`). Its loop reads/consumes the movie global
+     `0x83A0971C`, then calls `sub_824D88D8` -> `sub_824D8A68` every
+     iteration. `sub_824D8A68` is a generic timed wait on a pending-task
+     counter (`KeDelayExecutionThread` via `sub_83187280`); `sub_824D88D8`
+     is its vector/refcount setup. `WATCHDOGSLEEP caller_lr=82585230` is the
+     sleep inside this loop.
+- **Forcing the pending counter does not end the loop.** Clearing the counter
+  in `sub_824D8A68` lets each iteration proceed (`stopwait force n=200..207`)
+  but the outer loop condition stays true, so tid 6 keeps iterating.
+- **The stop routine's global vtable call is a no-op.** `0x8397D4AC` holds
+  `0x824050E0`, which is a bare `blr`; it cannot be the re-entrant script
+  path. `sub_824D85F8` itself ignores r3 (reads globals only), so the queued
+  APC context 0 is valid.
+- **One delivery run advanced a different script frame.** After delivery the
+  log showed `delivered after ptr=409F2400 byte=7` and the accessor fired on
+  that frame; the original F1 wait (frame `7018C1E0`, ptr `416E9508`, byte
+  22) remained and the pump spin resumed. So the stop routine completes some
+  movie-side script work but not the sitting latent callback.
+- **TEMP hooks in this build:** `bl_movie_stop_apc_deliver`,
+  `bl_movie_stop_force_pending_done`, `bl_movie_wait_bypass`,
+  `bl_movie_f1_wait_skip` (all default false; device toml has them true for
+  the test). The F1 skip is the current experiment: skip `sub_82445530` at
+  LR `0x824454C4` when the pending opcode is `0x16` after delivery, so the
+  frame tick is not blocked by the dead latent callback.
+
+## 2026-11-20 late #3: F1 advance falsified; the wait is the streaming/level-load queue
+
+- **`bl_movie_f1_wait_skip` (advance the stuck frame past opcode `0x16`)
+  falsified.** The run logged `[f1adv] n=1 tid=6 obj=7018C1E0 ptr=416E9308
+  -> 416E9309 ok=true`, then immediately `[loadfail] ... code=162 ...
+  stC=00000004 s3='appErrorf' s4='...UnCorSc.cpp'` and the deliberate
+  `write of guest 0x00000003` crash. This reproduces the documented Run 32
+  fatal: the wait must be completed by the real sender, not skipped or forced.
+- **The internal loop cannot be broken from `sub_82445530`'s entry.** One
+  invocation of `sub_82445530` runs the whole `while (*Code != 4) pump()` loop,
+  so an entry hook only sees the call before the spin. `f1entry` logged the
+  early menu calls at LR `0x824459B4`; the movie-phase call is a single
+  long-running invocation.
+- **`sub_82584EF0` is the texture-streaming manager's drain loop, not a movie
+  wait.** Static trace: its vtable (`0x8213F420`, slot `+0x10`) is installed by
+  the constructor `sub_82580870`, which registers the `[TextureStreaming]`
+  config keys (TextureStreaming, MemoryMargin, HysteresisLimit, PoolSize, …).
+  The drain returns the count of outstanding async work; `0` means drained, and
+  every caller discards the value. Call chain:
+  `sub_8266D2F8` (level load; issues "DEMOSTOP", flushes streaming) ->
+  `sub_824F1320` -> registry `sub_8257FEA8` (sums slot `+0x10` of each manager)
+  -> `sub_82584EF0` with `f1=0` (wait indefinitely). The global `0x83A0971C` it
+  consumes is an async streaming handle, not the movie player object.
+- **Conclusion: after the movie the game is in the level load**, matching the
+  expected handoff to character control. The remaining blocker is the async
+  streaming/package completion that should release the F1 `0x16` wait; the
+  waiting script never receives its result object, so it re-executes the wait
+  forever. `bl_movie_wait_bypass` (return 0 from `sub_82584EF0`) is safe for
+  the caller but does not release the F1 wait.
+- **New probe:** the watchdog now re-sets the event for any guest thread still
+  parked on an Event (`WATCHDOGEVKICK`, capped at 2000 kicks), to test whether
+  the async workers lost their auto-reset wakeup. This is TEMP.
+- **Device state:** `bl_intro_frameskip=true`; after the falsification
+  `bl_movie_f1_wait_skip=false`, `bl_movie_wait_bypass=false`. The stop/APC
+  delivery CVARs stay true for diagnostics.
+
+## 2026-11-20 late #4: event wakeup starts the async load; load-path gaps appear
+
+- The `WATCHDOGEVKICK` probe re-set events for every guest thread still parked
+  on one (`status=1` = previously signaled). It woke tid 28 (`F80000F8`) and
+  other workers.
+- The async loader then executed the package-loading path and produced a burst
+  of `MISSING_FUNC` on that thread (stack `0x833C6AC8 0x833CB8D8 0x833CC204
+  0x83371D80 ... 0x833C85D8 0x833C8740 0x833D6CB0 0x83464668`), followed by
+  the deliberate `write of guest 0x3` trap (`lr=0x8316CA1C`, loader thread
+  `F80003D4`). This is the normal gap-registration situation, not a new
+  deadlock: the load path runs once the worker is awake.
+- Registered four verified leaf/helper functions from that burst in
+  `borderlands_goty_manifest.toml`:
+  `0x833C85D8`, `0x833C8740` (pointer/field copy), `0x833D6CB0` (float getter),
+  `0x83464668` (object getter). Android codegen then a rebuild follows.
+- So the post-movie path needs both: (a) waking the async worker, and (b)
+  closing the loader's function gaps. The F1 `0x16` wait itself remains
+  untouched; it may clear once the load can complete.
+
+## 2026-11-20 late #5: A/B falsified; async read completion is a user APC on the calling thread
+
+- **The missing-gap release hypothesis is falsified.** Re-running with
+  `0x834632D8`/`0x83464D28` unregistered brought back the loader's
+  `MISSING_FUNC` burst but the F1 wait still persisted (`WATCHDOG tid=6 lr=
+  0x82445690`), so the one earlier drain observation was not caused by the
+  loader error path. Both functions are genuine load-path callees and are
+  re-registered in `borderlands_goty_manifest.toml`; codegen regenerated.
+- **New, concrete mechanism found in the SDK.** `NtReadFile`
+  (`tools/rexglue-sdk-android/src/kernel/xboxkrnl/xboxkrnl_io.cpp:588`) is
+  synchronous (`true || file->is_synchronous()`), but when an APC routine is
+  supplied it queues the completion with
+  `thread->EnqueueApc(...)` on the **calling thread** (`:674`), and
+  `XThread::EnqueueApc` notes "APCs are delivered via alertable wait handling"
+  (`xthread.cpp:820-822`). The async-load workers observed at the stall wait
+  **non-alertably** (`WATCHDOGPARK ... alert=0`), and the game thread spins in
+  the F1 wait instead of waiting at all. Either way the read-completion APC has
+  no delivery point, which would explain why the load never reports completion
+  and the F1 stream stays on opcode 0x16.
+- **New probes:** `WATCHDOGAPC` dumps `KTHREAD.user_apc_pending` (+0x8A), the
+  user APC queue head (+0x7C), and `apc_disable_count` (+0xB0) per guest thread;
+  `bl_async_apc_deliver` performs a one-shot `DeliverAPCs()` on tid 6 from the
+  F1 pump hook. Device toml for the test: `bl_async_apc_deliver=true`,
+  `bl_movie_stop_apc_deliver=true`, `bl_movie_stop_force_pending_done=true`,
+  `bl_intro_frameskip=true`; the cursor-advance and drain-bypass CVARs stay off.
+- **v0.11.0 checked:** it is a three-instruction correctness release
+  (`fctid`/`fctidz` 2^63 saturation, `srad`/`sraw` CA when all bits shift out,
+  `vcmpbfp` NaN/CR6), plus cumulative nightly build/settings fixes and the
+  v0.10.1 movie pack fix. It does not add codegen discovery and does not
+  address this wait; an upgrade is only worth testing on a separate tree for
+  the movie-pack fix and future-proofing.
+
+## 2026-11-20 late #6: F1 wait clears late in run 794; drain is the next gate
+
+- In the APC-probe run (794), the one-shot `asyncapc` delivery fired early with
+  `pending=0`; `WATCHDOGAPC` found no pending user APCs on any thread at the
+  stall, so the read-APC backlog hypothesis is not supported.
+- After the stop APC delivery and the pending-counter force
+  (`stopwait force n=200..207`), tid 6 left `sub_824D8A68` and, by 22:40:37,
+  reached `sub_82584EF0` (`WATCHDOGSLEEP caller_lr=82585230`) — the texture
+  streaming drain. The F1 `0x16` wait did clear; it took roughly 95 s after the
+  movie stop.
+- The drain bypass was **off** for that run. Editing
+  `bl_movie_wait_bypass=true` in the device toml did not apply live (no cvar
+  reload log), so the bypass needs a restart to take effect.
+- Next run: boot with `bl_movie_wait_bypass=true` and wait several minutes for
+  the late F1 release. If the drain returns 0 and the load proceeds, this is
+  the first configuration that reaches the level. If the F1 wait does not
+  clear, the release is timing-dependent and needs a deterministic trigger.
+
+## 2026-11-20 late #7: loader-only kick does not release the F1 wait
+
+- Run 796 (drain bypass on, post-stop loader-only event kick for starts
+  `0x83386708`/`0x831CBA78`): tid 28 was kicked every 5 s (`WATCHDOGEVKICK`,
+  `status=1`), but tid 6 stayed in the F1 spin (`lr=0x82445690`) for >4 min
+  after the stop. The drain was never reached, so the bypass was never
+  exercised.
+- The one late release (run 794) happened with the unrestricted event kick
+  active. The next run gates the unrestricted kick on `BinkStopApcPending()`
+  (avoids the pre-stop wakeup crash seen in the earlier restart) to test
+  whether waking threads beyond the loader is what unblocks the F1 stream.
+- State so far: the F1 `0x16` release is not deterministic. The only proven
+  releaser of that particular frame is still the game's own sender, which has
+  not been observed. No pending user APCs were found at the stall.
+
+## 2026-11-20 late #8: the stop-call "no stop object" skip was a race; deterministic MegaIntro stop
+
+- Run 797 (unrestricted post-stop event kick, drain bypass on): the F1 wait
+  still did not clear in 4.5 min. The unrestricted-vs-loader-only kick is not
+  the deciding factor.
+- The decisive difference was in the logs: run 797 had
+  `[stopcall] n=2 tid=22 skip: no stop object` at 22:53:46.632, then the
+  accessor at 22:53:50. The movie thread cleared the guest stop global
+  `0x83A0971C` before the `sub_824D84B8` hook read it, so **no stop APC was
+  ever queued** in that run. Runs where it was queued (e.g. 794) reached the
+  drain; runs where it was skipped stayed in the F1 spin. That race explains
+  the flakiness.
+- Fix: `BinkIsMegaIntroMovie()` in the SDK uses the same identity test as the
+  frameskip (`g_bink_movie_obj` size field `[200] == 1754380`; Attract is
+  1538216). The stopcall hook now skips only when the stop object is zero
+  **and** the noted movie is not MegaIntro, so the post-movie stop is queued
+  deterministically while startup/Attract is still skipped. The stop routine
+  reads globals only, so a zero stop object is acceptable.
+- Next run: deterministic stop delivery + drain bypass (`bl_movie_wait_bypass`
+  is a boot setting; hot reload did not apply on device).
+
+## 2026-11-20 late #9: deterministic stop still does not release the F1 wait
+
+- Run 798 with the deterministic MegaIntro stop was clean on the race: no
+  `skip: no stop object`; `[stopcall] n=2 tid=22 queue game-thread APC
+  obj=42BCA480` and `[stopapc] delivered ... byte=22`. The stop routine ran.
+- The F1 wait still did not clear in 3+ minutes (`WATCHDOG tid=6 lr=0x82445690`).
+  Tid 6's last other wait is the stop routine's thread join, which timed out
+  (`status=0x102` = WAIT_TIMEOUT); the loader threads are idle on their events.
+- So the stop delivery is necessary but not sufficient. The single late release
+  seen in run 794 is not reproducible from the stop/APC/event levers. The
+  remaining unknown is the **script object the F1 opcode-0x16 wait expects**:
+  the sender that would advance `FFrame.Code` and deliver the result has never
+  been observed. No pending user APCs exist at the stall.
+- Runtime levers exhausted for this session: stop APC (works), pending-counter
+  force (works but loop continues), cursor advance (fatal, code-162),
+  sampling gaps (closed), drain bypass (safe, never reached in the stuck runs),
+  event kick (wakes workers, does not deliver the result). Next work should be
+  static: resolve the F1 frame's `+0x10` node / `0x82A29D08` field94 object to
+  the awaited script function, or test natural movie playback on 0.10.1/0.11
+  (movie pack fix) so the completion path runs normally.
+- Device left force-stopped; experimental CVARs off; `bl_intro_frameskip` still
+  true on the device for the fast path.

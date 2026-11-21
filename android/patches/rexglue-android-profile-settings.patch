@@ -1,0 +1,171 @@
+--- a/include/rex/system/xam/user_profile.h
++++ b/include/rex/system/xam/user_profile.h
+@@ -11,6 +11,7 @@
+ 
+ #pragma once
+ 
++#include <cstring>
+ #include <memory>
+ #include <string>
+ #include <unordered_map>
+@@ -120,6 +121,24 @@
+     virtual std::vector<uint8_t> Serialize() const { return std::vector<uint8_t>(); }
+     virtual void Deserialize(std::vector<uint8_t>) {}
+     bool is_title_specific() const { return (setting_id & 0x3F00) == 0x3F00; }
++
++    // Scalar settings are host-local and only read back by this runtime. Both
++    // supported hosts are little-endian; keep the raw value for a stable,
++    // dependency-free on-disk format.
++    template <typename T>
++    static std::vector<uint8_t> SerializeScalar(const T& value) {
++      std::vector<uint8_t> data(sizeof(T));
++      std::memcpy(data.data(), &value, sizeof(T));
++      return data;
++    }
++    template <typename T>
++    static bool DeserializeScalar(const std::vector<uint8_t>& data, T& value) {
++      if (data.size() != sizeof(T)) {
++        return false;
++      }
++      std::memcpy(&value, data.data(), sizeof(T));
++      return true;
++    }
+   };
+   struct Int32Setting : public Setting {
+     Int32Setting(uint32_t setting_id, int32_t value)
+@@ -129,6 +148,12 @@
+       Setting::Append(data, stream);
+       data->s32 = value;
+     }
++    std::vector<uint8_t> Serialize() const override { return SerializeScalar(value); }
++    void Deserialize(std::vector<uint8_t> data) override {
++      if (DeserializeScalar(data, value)) {
++        is_set = true;
++      }
++    }
+   };
+   struct Int64Setting : public Setting {
+     Int64Setting(uint32_t setting_id, int64_t value)
+@@ -138,6 +163,12 @@
+       Setting::Append(data, stream);
+       data->s64 = value;
+     }
++    std::vector<uint8_t> Serialize() const override { return SerializeScalar(value); }
++    void Deserialize(std::vector<uint8_t> data) override {
++      if (DeserializeScalar(data, value)) {
++        is_set = true;
++      }
++    }
+   };
+   struct DoubleSetting : public Setting {
+     DoubleSetting(uint32_t setting_id, double value)
+@@ -147,6 +178,12 @@
+       Setting::Append(data, stream);
+       data->f64 = value;
+     }
++    std::vector<uint8_t> Serialize() const override { return SerializeScalar(value); }
++    void Deserialize(std::vector<uint8_t> data) override {
++      if (DeserializeScalar(data, value)) {
++        is_set = true;
++      }
++    }
+   };
+   struct UnicodeSetting : public Setting {
+     UnicodeSetting(uint32_t setting_id, const std::u16string& value)
+@@ -177,6 +214,12 @@
+       Setting::Append(data, stream);
+       data->f32 = value;
+     }
++    std::vector<uint8_t> Serialize() const override { return SerializeScalar(value); }
++    void Deserialize(std::vector<uint8_t> data) override {
++      if (DeserializeScalar(data, value)) {
++        is_set = true;
++      }
++    }
+   };
+   struct BinarySetting : public Setting {
+     BinarySetting(uint32_t setting_id) : Setting(setting_id, Type::BINARY, 8, false), value() {}
+@@ -212,6 +255,12 @@
+       Setting::Append(data, stream);
+       data->filetime = value;
+     }
++    std::vector<uint8_t> Serialize() const override { return SerializeScalar(value); }
++    void Deserialize(std::vector<uint8_t> data) override {
++      if (DeserializeScalar(data, value)) {
++        is_set = true;
++      }
++    }
+   };
+ 
+   UserProfile();
+--- a/src/kernel/xam/xam_user.cpp
++++ b/src/kernel/xam/xam_user.cpp
+@@ -360,11 +360,23 @@
+         user_profile->AddSetting(
+             std::make_unique<xam::UserProfile::BinarySetting>(setting.setting_id, bytes));
+       } break;
++      case UserProfile::Setting::Type::INT32: {
++        user_profile->AddSetting(std::make_unique<xam::UserProfile::Int32Setting>(
++            setting.setting_id, static_cast<int32_t>(setting.data.s32)));
++      } break;
++      case UserProfile::Setting::Type::INT64: {
++        user_profile->AddSetting(std::make_unique<xam::UserProfile::Int64Setting>(
++            setting.setting_id, static_cast<int64_t>(setting.data.s64)));
++      } break;
++      case UserProfile::Setting::Type::FLOAT: {
++        user_profile->AddSetting(std::make_unique<xam::UserProfile::FloatSetting>(
++            setting.setting_id, static_cast<float>(setting.data.f32)));
++      } break;
++      case UserProfile::Setting::Type::DOUBLE: {
++        user_profile->AddSetting(std::make_unique<xam::UserProfile::DoubleSetting>(
++            setting.setting_id, static_cast<double>(setting.data.f64)));
++      } break;
+       case UserProfile::Setting::Type::WSTRING:
+-      case UserProfile::Setting::Type::DOUBLE:
+-      case UserProfile::Setting::Type::FLOAT:
+-      case UserProfile::Setting::Type::INT32:
+-      case UserProfile::Setting::Type::INT64:
+       case UserProfile::Setting::Type::DATETIME:
+       default: {
+         REXKRNL_ERROR("XamUserWriteProfileSettings: Unimplemented data type {}", setting_type);
+--- a/src/system/xam/user_profile.cpp
++++ b/src/system/xam/user_profile.cpp
+@@ -10,6 +10,7 @@
+  */
+ 
+ #include <sstream>
++#include <system_error>
+ 
+ #include <fmt/format.h>
+ 
+@@ -158,11 +159,29 @@
+ void UserProfile::SaveSetting(UserProfile::Setting* setting) {
+   if (setting->is_title_specific()) {
+     auto serialized_setting = setting->Serialize();
++    if (serialized_setting.empty()) {
++      REXSYS_WARN("Profile setting {:08X} serialized empty; not saved",
++                  setting->setting_id);
++      return;
++    }
++
+     auto content_dir = kernel_state_->content_manager()->ResolveGameUserContentPath();
+-    std::filesystem::create_directories(content_dir);
++    std::error_code ec;
++    std::filesystem::create_directories(content_dir, ec);
++    if (ec) {
++      REXSYS_WARN("Profile setting {:08X} save failed: cannot create {}: {}",
++                  setting->setting_id, content_dir.string(), ec.message());
++      return;
++    }
++
+     auto setting_id = fmt::format("{:08X}", setting->setting_id);
+     auto file_path = content_dir / setting_id;
+     auto file = rex::filesystem::OpenFile(file_path, "wb");
++    if (!file) {
++      REXSYS_WARN("Profile setting {:08X} save failed: cannot open {}",
++                  setting->setting_id, file_path.string());
++      return;
++    }
+     fwrite(serialized_setting.data(), 1, serialized_setting.size(), file);
+     fclose(file);
+   } else {

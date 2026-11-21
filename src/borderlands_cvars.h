@@ -9,6 +9,21 @@
 
 // Startup/intro movie playlist skip (movies_intro_skip.cpp).
 REXCVAR_DECLARE(bool, bl_intro_skip);
+// Diagnostic MegaIntro EOS frame-jump (SDK watchdog); off: play the movie out.
+REXCVAR_DECLARE(bool, bl_intro_frameskip);
+// Deliver the queued movie-stop APC from the game thread's F1 wait loop.
+REXCVAR_DECLARE(bool, bl_movie_stop_apc_deliver);
+// Clear the dead pending-task counter in the movie-stop teardown wait.
+REXCVAR_DECLARE(bool, bl_movie_stop_force_pending_done);
+// Bypass the engine movie-wait entry once the movie-stop APC is pending.
+REXCVAR_DECLARE(bool, bl_movie_wait_bypass);
+// Skip the F1 consumer call after the movie stop; never block on the dead
+// movie-callback wait.
+REXCVAR_DECLARE(bool, bl_movie_f1_wait_skip);
+// Re-set the event for guest threads still parked on one (async wakeup loss).
+REXCVAR_DECLARE(bool, bl_async_event_kick);
+// Deliver pending user APCs (async read completions) from the F1 spin.
+REXCVAR_DECLARE(bool, bl_async_apc_deliver);
 // Empty Movies\.bik -> Attract.bik rewrite (movies_empty_basename_guard.cpp).
 REXCVAR_DECLARE(bool, bl_movie_basename_rewrite);
 // MenuMap.umap -> CookedXbox360/Menumap.xxx rewrite.
