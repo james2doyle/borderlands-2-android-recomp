@@ -18,7 +18,7 @@ separate. Follow [AGENTS.md](../AGENTS.md) and use the
   and `texture_cache.cpp` (M18–M20), running the clean-EDRAM baseline settings
   (`gpu_depth_no_color_steal = false`, `execute_unclipped_draw_vs_on_cpu = true`),
   and applying the driver-gated Turnip native BC1 compute-pipeline rebind
-  (`android/patches/turnip-native-bc1-rebind.patch`, M35–M36) restore the 3D
+  (`android/patches/05-turnip-native-bc1-rebind.patch`, M35–M36) restore the 3D
   Claptrap's Place backdrop and cloudy sky on durable APK `39618171…dc06`
   (`librexgpu-xenos.so` `9d458403…51a2`).
 - **Remaining foreground defects:** Cyan stippling on foreground snow patches

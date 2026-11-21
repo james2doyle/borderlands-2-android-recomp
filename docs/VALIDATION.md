@@ -27,7 +27,7 @@ force-stops the app and clears logcat — never use mid-session.
 
 - **3D MAIN MENU backdrop and cloudy sky restored (M18–M36):**
   - Hoisting `command_processor_.SubmitBarriers(true)` before compute pipeline/descriptor/push-constant binds in `DumpRenderTargets`, `Resolve`, `LoadTextureData`, and remaining `render_target_cache.cpp` sites (M18–M20) restored the full 3D Claptrap's Place vista and natural color grading.
-  - Combined with the clean-EDRAM baseline (`gpu_depth_no_color_steal = false`, `execute_unclipped_draw_vs_on_cpu = true`; see [Android menu test baseline](#android-menu-test-baseline-device-30c1f958)) and the driver-gated Mesa Turnip native BC1 compute-pipeline rebind (`android/patches/turnip-native-bc1-rebind.patch`, M35–M36), the vertical sky stripes are cleared and the cloudy sky renders cleanly on APK `39618171…dc06` (`librexgpu-xenos.so` `9d458403…51a2`).
+  - Combined with the clean-EDRAM baseline (`gpu_depth_no_color_steal = false`, `execute_unclipped_draw_vs_on_cpu = true`; see [Android menu test baseline](#android-menu-test-baseline-device-30c1f958)) and the driver-gated Mesa Turnip native BC1 compute-pipeline rebind (`android/patches/05-turnip-native-bc1-rebind.patch`, M35–M36), the vertical sky stripes are cleared and the cloudy sky renders cleanly on APK `39618171…dc06` (`librexgpu-xenos.so` `9d458403…51a2`).
 - **Remaining open visual issues:** Cyan foreground stipple persists after
   frame-verified suppression of PS `34F94EBD99EB04A1` (M40). The candidate
   did not change the sampled color region (M42). The dot pattern is already
@@ -1516,7 +1516,7 @@ logs); pristine SDK files alongside.
     needed. This is at most one extra bind per qualifying upload that would
     otherwise skip it; broader Turnip versions and performance are untested.
   - **Reproducibility:** The local Android SDK retains the change. The
-    [SDK patch](../android/patches/turnip-native-bc1-rebind.patch) preserves
+    [SDK patch](../android/patches/05-turnip-native-bc1-rebind.patch) preserves
     it outside the ignored SDK tree. Independently checked forward and
     reverse dry runs with no fuzz and that application to the three
     pre-edit backups reproduces the built SDK files byte-for-byte. It does
@@ -2563,7 +2563,7 @@ milestone.
     (old or forked snapshot). Unverifiable remotely; the validated
     shader compensation is driver-independent and works regardless.
   - **State:** the probe + fix diff is saved durably as
-    `android/patches/present-rb-swap-turnip.patch` (134 lines,
+    `android/patches/06-present-rb-swap-turnip.patch` (134 lines,
     reverse-apply-verified against the live tree) and left applied in
     the SDK tree (the
     BC1-rebind precedent); **the user approved promotion and the fix is
@@ -3391,7 +3391,7 @@ milestone.
 ## 2026-11-20: BioShock-informed Android SDK hardening — four fixes, menu-verified
 
 Adapted from the BioShock 1 native-recomp Android port and kept as patches in
-`android/patches/rexglue-android-*.patch` (application order and rationale in
+`android/patches/0[1-4]-rexglue-android-*.patch` (application order and rationale in
 `android/patches/README.md`):
 
 1. Skip guest-thread renaming on Android (`threading_posix.cpp`).

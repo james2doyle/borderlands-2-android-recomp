@@ -30,20 +30,20 @@ android/fetch_sdk.sh          # clones that tree into tools/rexglue-sdk-android
 `REXSDK_DIR` overrides the location. This script replaces the destination, so
 back up local SDK work before running it.
 
-The [Turnip BC1 rebind patch](patches/turnip-native-bc1-rebind.patch) preserves
+The [Turnip BC1 rebind patch](patches/05-turnip-native-bc1-rebind.patch) preserves
 the sky workaround outside the local SDK tree. To apply it to a compatible
 pre-workaround SDK, run the dry run first, then apply it from the repo root:
 
 ```sh
 sdk=${REXSDK_DIR:-tools/rexglue-sdk-android}
-patch --dry-run --forward --fuzz=0 -d "$sdk" -p1 < android/patches/turnip-native-bc1-rebind.patch
-patch --forward --fuzz=0 -d "$sdk" -p1 < android/patches/turnip-native-bc1-rebind.patch
+patch --dry-run --forward --fuzz=0 -d "$sdk" -p1 < android/patches/05-turnip-native-bc1-rebind.patch
+patch --forward --fuzz=0 -d "$sdk" -p1 < android/patches/05-turnip-native-bc1-rebind.patch
 ```
 
 `fetch_sdk.sh` does not apply the patch. It was tested against the port's
 pre-M36 SDK and does not reproduce the other local rendering fixes.
 
-The runtime hardening patches in `patches/rexglue-android-*.patch` are also
+The runtime hardening patches in `patches/0[1-4]-rexglue-android-*.patch` are also
 required for the save/profile and Android stability fixes. Apply them after
 `fetch_sdk.sh` in the order documented in
 [patches/README.md](patches/README.md).
