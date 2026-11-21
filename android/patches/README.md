@@ -76,3 +76,28 @@ conflicts in the graphics files. It is a diagnostic/working-tree snapshot, not
 a release-quality patch: the new CVARs default to off, and the probes are TEMP.
 A fresh SDK fetch still needs this file (or an intentional removal of the probe
 dependencies in `src/`).
+
+## 0.11 codegen semantics (08, apply after 07)
+
+`08-rexglue-codegen-0.11-semantics.patch` ports the upstream 0.10.1/0.11
+code-generator fixes onto the Android tree:
+
+- `fctid`/`fctidz` saturate at exactly 2^63 (v0.11, upstream PR #577).
+- `srad`/`sraw` set CA from the sign when the shift moves out every bit.
+- `vpkuwus`/`vpkuhus` pack through `vTemp` when the destination aliases a
+  source (v0.10.1 movie fix, upstream #449).
+- `stwcx.`/`stdcx.` use `std::atomic` compare-exchange and drop the redundant
+  CR0/fence emission (v0.10.1, upstream #450).
+
+`vcmpbfp` already carried an equivalent NaN/CR6 fix in this Android tree, so it
+is intentionally not in this patch.
+
+```sh
+patch --dry-run --forward --fuzz=0 -d "$sdk" -p1 \
+  < android/patches/08-rexglue-codegen-0.11-semantics.patch
+patch --forward --fuzz=0 -d "$sdk" -p1 \
+  < android/patches/08-rexglue-codegen-0.11-semantics.patch
+```
+
+Rebuild the host `rexglue` code generator after applying it; the prebuilt
+`out/linux-amd64/rexglue` is 0.10.0 and will not emit the new forms.

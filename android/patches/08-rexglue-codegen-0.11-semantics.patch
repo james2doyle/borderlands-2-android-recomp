@@ -1,0 +1,146 @@
+diff -ruN '--exclude=thirdparty' '--exclude=out' '--exclude=*.bak*' '--exclude=*.orig' '--exclude=.git' a/src/codegen/builders/floating_point.cpp b/src/codegen/builders/floating_point.cpp
+--- a/src/codegen/builders/floating_point.cpp	2026-11-20 23:16:38.858346032 -0700
++++ b/src/codegen/builders/floating_point.cpp	2026-11-20 23:27:40.408875909 -0700
+@@ -60,7 +60,7 @@
+   ctx.emit_set_flush_mode(false);
+   ctx.println(
+       "\t{0}.s64 = std::isnan({1}.f64) ? int64_t(0x8000000000000000ULL) : "
+-      "({1}.f64 > double(LLONG_MAX)) ? LLONG_MAX : "
++      "({1}.f64 >= 0x1p63) ? LLONG_MAX : "
+       "simde_mm_cvtsd_si64(simde_mm_load_sd(&{1}.f64));",
+       ctx.f(ctx.insn.operands[0]), ctx.f(ctx.insn.operands[1]));
+   return true;
+@@ -70,7 +70,7 @@
+   ctx.emit_set_flush_mode(false);
+   ctx.println(
+       "\t{0}.s64 = std::isnan({1}.f64) ? int64_t(0x8000000000000000ULL) : "
+-      "({1}.f64 > double(LLONG_MAX)) ? LLONG_MAX : "
++      "({1}.f64 >= 0x1p63) ? LLONG_MAX : "
+       "simde_mm_cvttsd_si64(simde_mm_load_sd(&{1}.f64));",
+       ctx.f(ctx.insn.operands[0]), ctx.f(ctx.insn.operands[1]));
+   return true;
+diff -ruN '--exclude=thirdparty' '--exclude=out' '--exclude=*.bak*' '--exclude=*.orig' '--exclude=.git' a/src/codegen/builders/helpers.h b/src/codegen/builders/helpers.h
+--- a/src/codegen/builders/helpers.h	2026-11-20 23:16:38.858346032 -0700
++++ b/src/codegen/builders/helpers.h	2026-11-20 23:27:28.504738492 -0700
+@@ -305,11 +305,11 @@
+   ctx.println("\t{}.lt = 0;", ctx.cr(0));
+   ctx.println("\t{}.gt = 0;", ctx.cr(0));
+   ctx.println(
+-      "\t{}.eq = __sync_bool_compare_and_swap(reinterpret_cast<{}*>(REX_RAW_ADDR({})), "
+-      "{}.{}, {}({}.{}));",
++      "\t{}.eq = reinterpret_cast<std::atomic<{}>*>(REX_RAW_ADDR({}))"
++      "->compare_exchange_strong({}.{}, {}({}.{}), "
++      "std::memory_order_acq_rel, std::memory_order_acquire);",
+       ctx.cr(0), ptr_type, ctx.ea(), ctx.reserved(), field, bswap_func, ctx.r(ctx.insn.operands[0]),
+       field);
+-  ctx.println("\t{}.so = {}.so;", ctx.cr(0), ctx.xer());
+ }
+ 
+ //=============================================================================
+diff -ruN '--exclude=thirdparty' '--exclude=out' '--exclude=*.bak*' '--exclude=*.orig' '--exclude=.git' a/src/codegen/builders/logical.cpp b/src/codegen/builders/logical.cpp
+--- a/src/codegen/builders/logical.cpp	2026-11-20 23:16:38.858346032 -0700
++++ b/src/codegen/builders/logical.cpp	2026-11-20 23:27:40.412875903 -0700
+@@ -351,6 +351,9 @@
+   ctx.println("\t{}.ca = ({}.s64 < 0) & ((({}.s64 >> {}.u64) << {}.u64) != {}.s64);", ctx.xer(),
+               ctx.r(ctx.insn.operands[1]), ctx.r(ctx.insn.operands[1]), ctx.temp(), ctx.temp(),
+               ctx.r(ctx.insn.operands[1]));
++  // Shift amount of 64 or more: CA is the sign bit
++  ctx.println("\tif (({}.u8 & 0x40) != 0) {}.ca = {}.s64 < 0;", ctx.r(ctx.insn.operands[2]),
++              ctx.xer(), ctx.r(ctx.insn.operands[1]));
+   ctx.println("\t{}.s64 = {}.s64 >> {}.u64;", ctx.r(ctx.insn.operands[0]),
+               ctx.r(ctx.insn.operands[1]), ctx.temp());
+   emitRecordFormCompare(ctx);
+@@ -378,6 +381,9 @@
+   ctx.println("\t{}.ca = ({}.s32 < 0) & ((({}.s32 >> {}.u32) << {}.u32) != {}.s32);", ctx.xer(),
+               ctx.r(ctx.insn.operands[1]), ctx.r(ctx.insn.operands[1]), ctx.temp(), ctx.temp(),
+               ctx.r(ctx.insn.operands[1]));
++  // Shift amount of 32 or more: CA is the sign bit
++  ctx.println("\tif (({}.u8 & 0x20) != 0) {}.ca = {}.s32 < 0;", ctx.r(ctx.insn.operands[2]),
++              ctx.xer(), ctx.r(ctx.insn.operands[1]));
+   ctx.println("\t{}.s64 = {}.s32 >> {}.u32;", ctx.r(ctx.insn.operands[0]),
+               ctx.r(ctx.insn.operands[1]), ctx.temp());
+   emitRecordFormCompare(ctx);
+diff -ruN '--exclude=thirdparty' '--exclude=out' '--exclude=*.bak*' '--exclude=*.orig' '--exclude=.git' a/src/codegen/builders/memory.cpp b/src/codegen/builders/memory.cpp
+--- a/src/codegen/builders/memory.cpp	2026-11-20 23:16:38.858346032 -0700
++++ b/src/codegen/builders/memory.cpp	2026-11-20 23:35:48.383231218 -0700
+@@ -409,12 +409,12 @@
+ //=============================================================================
+ 
+ bool build_stwcx(BuilderContext& ctx) {
+-  emitAtomicStoreConditional(ctx, "uint32_t", "__builtin_bswap32", "s32");
++  emitAtomicStoreConditional(ctx, "uint32_t", "__builtin_bswap32", "u32");
+   return true;
+ }
+ 
+ bool build_stdcx(BuilderContext& ctx) {
+-  emitAtomicStoreConditional(ctx, "uint64_t", "__builtin_bswap64", "s64");
++  emitAtomicStoreConditional(ctx, "uint64_t", "__builtin_bswap64", "u64");
+   return true;
+ }
+ 
+diff -ruN '--exclude=thirdparty' '--exclude=out' '--exclude=*.bak*' '--exclude=*.orig' '--exclude=.git' a/src/codegen/builders/system.cpp b/src/codegen/builders/system.cpp
+--- a/src/codegen/builders/system.cpp	2026-11-20 23:16:38.858346032 -0700
++++ b/src/codegen/builders/system.cpp	2026-11-20 23:27:28.504822409 -0700
+@@ -252,8 +252,6 @@
+ 
+ bool build_mfmsr(BuilderContext& ctx) {
+   if (!ctx.config().skipMsr) {
+-    // Memory barrier for MSR read
+-    ctx.println("\tstd::atomic_thread_fence(std::memory_order_seq_cst);");
+     // Check global lock and return appropriate value
+     // Returns 0x8000 if unlocked (interrupts enabled), 0 if locked
+     ctx.println("\t{}.u64 = REX_CHECK_GLOBAL_LOCK();", ctx.r(ctx.insn.operands[0]));
+@@ -320,8 +318,6 @@
+ 
+ bool build_mtmsrd(BuilderContext& ctx) {
+   if (!ctx.config().skipMsr) {
+-    // Memory barrier for MSR write
+-    ctx.println("\tstd::atomic_thread_fence(std::memory_order_seq_cst);");
+     // Update MSR bits
+     ctx.println("\tctx.msr = ({}.u32 & 0x8020) | (ctx.msr & ~0x8020);",
+                 ctx.r(ctx.insn.operands[0]));
+diff -ruN '--exclude=thirdparty' '--exclude=out' '--exclude=*.bak*' '--exclude=*.orig' '--exclude=.git' a/src/codegen/builders/vector.cpp b/src/codegen/builders/vector.cpp
+--- a/src/codegen/builders/vector.cpp	2026-11-20 23:16:38.858346032 -0700
++++ b/src/codegen/builders/vector.cpp	2026-11-20 23:27:28.503437345 -0700
+@@ -1131,14 +1131,14 @@
+   // NOTE(tomc): _mm_packus_epi16 treats inputs as signed, so we need custom saturation for
+   // unsigned. Unsigned halfwords >= 0x8000 would be interpreted as negative and clamped to 0
+   // instead of 0xFF.
++  // vD can alias vA/vB, so pack into vTemp first.
+   for (size_t i = 0; i < 8; i++) {
+-    ctx.println("\t{}.u8[{}] = {}.u16[{}] > 0xFF ? 0xFF : (uint8_t){}.u16[{}];",
+-                ctx.v(ctx.insn.operands[0]), 15 - i, ctx.v(ctx.insn.operands[1]), 7 - i,
+-                ctx.v(ctx.insn.operands[1]), 7 - i);
+-    ctx.println("\t{}.u8[{}] = {}.u16[{}] > 0xFF ? 0xFF : (uint8_t){}.u16[{}];",
+-                ctx.v(ctx.insn.operands[0]), 7 - i, ctx.v(ctx.insn.operands[2]), 7 - i,
+-                ctx.v(ctx.insn.operands[2]), 7 - i);
++    ctx.println("\t{}.u8[{}] = {}.u16[{}] > 0xFF ? 0xFF : (uint8_t){}.u16[{}];", ctx.v_temp(),
++                15 - i, ctx.v(ctx.insn.operands[1]), 7 - i, ctx.v(ctx.insn.operands[1]), 7 - i);
++    ctx.println("\t{}.u8[{}] = {}.u16[{}] > 0xFF ? 0xFF : (uint8_t){}.u16[{}];", ctx.v_temp(),
++                7 - i, ctx.v(ctx.insn.operands[2]), 7 - i, ctx.v(ctx.insn.operands[2]), 7 - i);
+   }
++  ctx.println("\t{} = {};", ctx.v(ctx.insn.operands[0]), ctx.v_temp());
+   return true;
+ }
+ 
+@@ -1159,14 +1159,14 @@
+ 
+   // NOTE(tomc): _mm_packus_epi32 treats inputs as signed, so we need custom saturation for unsigned
+   // Saturate each u32 to [0, 0xFFFF], then pack to u16
++  // vD can alias vA/vB, so pack into vTemp first.
+   for (size_t i = 0; i < 4; i++) {
+-    ctx.println("\t{}.u16[{}] = {}.u32[{}] > 0xFFFF ? 0xFFFF : (uint16_t){}.u32[{}];",
+-                ctx.v(ctx.insn.operands[0]), 7 - i, ctx.v(ctx.insn.operands[1]), 3 - i,
+-                ctx.v(ctx.insn.operands[1]), 3 - i);
+-    ctx.println("\t{}.u16[{}] = {}.u32[{}] > 0xFFFF ? 0xFFFF : (uint16_t){}.u32[{}];",
+-                ctx.v(ctx.insn.operands[0]), 3 - i, ctx.v(ctx.insn.operands[2]), 3 - i,
+-                ctx.v(ctx.insn.operands[2]), 3 - i);
++    ctx.println("\t{}.u16[{}] = {}.u32[{}] > 0xFFFF ? 0xFFFF : (uint16_t){}.u32[{}];", ctx.v_temp(),
++                7 - i, ctx.v(ctx.insn.operands[1]), 3 - i, ctx.v(ctx.insn.operands[1]), 3 - i);
++    ctx.println("\t{}.u16[{}] = {}.u32[{}] > 0xFFFF ? 0xFFFF : (uint16_t){}.u32[{}];", ctx.v_temp(),
++                3 - i, ctx.v(ctx.insn.operands[2]), 3 - i, ctx.v(ctx.insn.operands[2]), 3 - i);
+   }
++  ctx.println("\t{} = {};", ctx.v(ctx.insn.operands[0]), ctx.v_temp());
+   return true;
+ }
+ 
