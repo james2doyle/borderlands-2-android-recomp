@@ -3022,6 +3022,105 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-11-22 Windshear Waste Claptrap intro +35s gaps (borderlands_883.log)
+[entrypoint.functions.0x82A78780]
+name = "sub_82A78780"
+
+[entrypoint.functions.0x82AFA4C0]
+name = "sub_82AFA4C0"
+
+[entrypoint.functions.0x82AFBF20]
+name = "sub_82AFBF20"
+
+[entrypoint.functions.0x82B0D6A0]
+name = "sub_82B0D6A0"
+
+[entrypoint.functions.0x82B181D0]
+name = "sub_82B181D0"
+
+[entrypoint.functions.0x82BBF260]
+name = "sub_82BBF260"
+
+[entrypoint.functions.0x82BBFEE8]
+name = "sub_82BBFEE8"
+
+[entrypoint.functions.0x82BD5EC8]
+name = "sub_82BD5EC8"
+
+[entrypoint.functions.0x82BDA6A8]
+name = "sub_82BDA6A8"
+
+[entrypoint.functions.0x82BDF4E0]
+name = "sub_82BDF4E0"
+
+[entrypoint.functions.0x82BDF600]
+name = "sub_82BDF600"
+
+[entrypoint.functions.0x82BDF800]
+name = "sub_82BDF800"
+
+[entrypoint.functions.0x82BDF848]
+name = "sub_82BDF848"
+
+[entrypoint.functions.0x82BE0AB0]
+name = "sub_82BE0AB0"
+
+[entrypoint.functions.0x82BE0AD0]
+name = "sub_82BE0AD0"
+
+[entrypoint.functions.0x82BE12D8]
+name = "sub_82BE12D8"
+
+[entrypoint.functions.0x82BE1360]
+name = "sub_82BE1360"
+
+# tail target
+[entrypoint.functions.0x82BE138C]
+name = "sub_82BE138C"
+
+[entrypoint.functions.0x82BFF610]
+name = "sub_82BFF610"
+
+[entrypoint.functions.0x82BFF618]
+name = "sub_82BFF618"
+
+[entrypoint.functions.0x82BFF620]
+name = "sub_82BFF620"
+
+[entrypoint.functions.0x82BFF6A0]
+name = "sub_82BFF6A0"
+
+[entrypoint.functions.0x82C03CA0]
+name = "sub_82C03CA0"
+
+[entrypoint.functions.0x82C77510]
+name = "sub_82C77510"
+
+[entrypoint.functions.0x82C7E588]
+name = "sub_82C7E588"
+
+[entrypoint.functions.0x82C99CA8]
+name = "sub_82C99CA8"
+
+[entrypoint.functions.0x82CA7FA0]
+name = "sub_82CA7FA0"
+
+[entrypoint.functions.0x82FFD038]
+name = "sub_82FFD038"
+
+[entrypoint.functions.0x83024438]
+name = "sub_83024438"
+
+[entrypoint.functions.0x8306B6C8]
+name = "sub_8306B6C8"
+
+[entrypoint.functions.0x830714D8]
+name = "sub_830714D8"
+
+[entrypoint.functions.0x830716A0]
+name = "sub_830716A0"
+
+
 # 2026-11-22 Windshear Waste Claptrap intro +25s gaps (borderlands_881.log)
 [entrypoint.functions.0x82A5CA10]
 name = "sub_82A5CA10"
