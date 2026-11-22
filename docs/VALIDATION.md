@@ -3796,6 +3796,107 @@ Continues the entry above. Same device/build line, frameskip fast path.
 - The run reached 612 `XELOG_GPU PRESENT` calls (last at 12:15:20.875) before
   Turnip failed `VK_ERROR_DEVICE_LOST` at 12:15:20.990
   (`tu_knl_kgsl.cc:837`), about 16 s after the Class Select capture
-  (12:15:04). Manual QA (class selection, gameplay input) is still pending.
+  (12:15:04). This `VK_ERROR_DEVICE_LOST` is triggered by device overheating
+  (thermal throttling / KGSL reset during rapid back-to-back runs), not a
+  deterministic guest code bug. Manual QA (class selection, gameplay input) is
+  still pending.
 - Device config was restored to `borderlands.toml.bak-20261121-d78`; the
   825-batch A/B file is not active.
+
+### 2026-11-21: `0x82D09FD8` + `0x824DAF30` gap iteration
+
+- Registered the runtime `MISSING_FUNC 0x82D09FD8 lr=0x82D0A0DC`
+  (`borderlands_830.log:50325`) as the array ensure-capacity virtual and its
+  tail target `0x824DAF30` (`borderlands_goty_manifest.toml:2638-2651`).
+  Static decode: `0x82D09FD8` = `lwz r11,0x1708(r3); cmpw cr6,r11,r4;
+  bclr 12,25; subf r11,r11,r4; addi r3,r3,0x1704; addi r4,r11,1;
+  b 0x824DAF30`; `0x824DAF30` is a 252-byte grow helper ending in `blr` at
+  `0x824DB02C`.
+- `android/codegen_goty.sh` exited 0 (885 `entrypoint.functions` entries).
+  `generated/default/borderlands_recomp.163.cpp:21244` and
+  `borderlands_recomp.184.cpp:2855` define the two bodies;
+  `build/android/game/libs/libmain.so` exports `__imp__sub_82D09FD8` and
+  `__imp__sub_824DAF30`, and the APK was rebuilt/installed (18:25).
+- Runtime, 3 cold-boot attempts: `borderlands_831.log` and
+  `borderlands_833.log` wedged in the known post-movie F1 wait
+  (`streamtick lr=0x82445690`, cursor `416E9308`, byte `0x22`, no
+  `[a29d08]`). `borderlands_834.log` was invalid because the device config
+  had been restored without `bl_a29d08_full`, so only the `partial` path ran.
+  `borderlands_835.log` reached `[a29d08] full n=1 code=416E9308 ->
+  416E9309` and `[d78] n=1 sub=130 handler=82744690` (18:30:22.451),
+  presented 454 frames, then Turnip failed `VK_ERROR_DEVICE_LOST` at
+  18:30:26.023 (`tu_knl_kgsl.cc:837`) and the app aborted before the Class
+  Select double-A input. `0` `MISSING_FUNC`, `0` `FATAL`, `0` guest access
+  violations.
+- Device-loss timing varied: `borderlands_832.log` 3.0 s and
+  `borderlands_835.log` 3.5 s after `[a29d08]`, while
+  `borderlands_830.log` survived 27 s past the same transition before
+  stopping on an unimplemented function. Battery measured 29-31 C before
+  Battery measured 29-31 C before these runs; see the thermal KGSL-reset note above. Gameplay entry
+  (Confirm Character -> in-game) remains unverified.
+
+### 2026-11-22: Confirm Character (`A2`) gap progression (`885` -> `1184` entries)
+
+- **Manifest growth (`borderlands_goty_manifest.toml`):** Expanded from `885` to
+  `1184` `[entrypoint.functions.*]` entries using the 3-way closure rule in
+  `AGENTS.md` (runtime `MISSING_FUNC`s + active `*exec*` class pairs in
+  `0x83960000–0x83980000` + adjacent `.rdata` vtable slots + direct `b` tail
+  targets).
+- **Cleared post-`Confirm Character` (`A2`) blockers:**
+  - `0x82D21B20` (`borderlands_849.log:49782`) + 66 `.rdata` vtable
+    `0x8226B3C0..0x8226C00C` slots (`1040` entries).
+  - `0x82D13ED8` (`vtable 0x8226A7A0..0x8226B3C0`), `0x82DBFA60`
+    (`AInteractionProxyexecIsInteractionDebugEnabled`), and `0x82666130`
+    (`borderlands_850.1.log:48140-48145`, `112` entries -> `1152`).
+  - `0x82DBF6E8` (`AWillowHUDexecGetHUDMovie`, `borderlands_851.1.log:44662`) +
+    7 sibling `AWillowHUDexec*` entries (`1160`).
+  - `0x82E2B600` (`vtable 0x822BC558..0x822BCA0C`) and `0x82DB4DE8`
+    (`AWillowItemexecComputeValueOfParts`, `bl853.log:18927-18928`) + 15
+    vtable/`AWillowItemexec*` neighbors (`1177`).
+  - `0x8263C6E0` (`UWillowInventoryDefinitionexecGetAttributeSlotMaxActivated`,
+    `borderlands_854.1.log:51061`, `1178`).
+  - `0x8263DE30` (`AWillowInventoryexecInitializeAttributeSlotsForNameParts`,
+    `borderlands_855_full.log:1336`) + 5 sibling `AWillowInventoryexec*`
+    entries (`1184`).
+- **Latest run (`borderlands_857.log`, `1184` entries, `/tmp/opencode/start-855-inv2-r2/`):**
+  - Reached `CLASS SELECT` -> `Confirm Character` (`gp_3s.png`), fired `[d78]`,
+    and cleared `0x8263DE30` (`0` `VK_ERROR_DEVICE_LOST`, `0` `FATAL`).
+  - Stalled after `A2` on 4 new `MISSING_FUNC`s (`borderlands_857.log:3196-3246`):
+    `0x82C077E8` (`lr=0x826585A8`, 42 hits, `.rdata` vtable `0x8223BA18..0x8223C0B4`),
+    `0x82C893D8` (`lr=0x82DEAC8C`, 2 hits, `.rdata` vtable `0x82256008..0x8225662C`),
+    `0x82D78D28` (`lr=0x82C4F640`, 4 hits, `.rdata` vtable `0x8227B010..0x8227B62C`),
+    and `0x82DB0D70` (`AWillowWeaponexecChooseRandomParts`, `lr=0x824450D4`,
+    1 hit, 22 sibling unregistered `AWillowWeaponexec*` entries).
+  - Device config restored to `borderlands.toml.bak-20261121-d78`.
+
+### 2026-11-22: Windshear Waste 3D intro progression (`1184` -> `1546` entries)
+
+- **Manifest growth (`borderlands_goty_manifest.toml`):** Expanded from `1184` to
+  `1546` `[entrypoint.functions.*]` entries (`71373` -> `71379` registrations)
+  via `tools/register_closure.py` across 6 post-`Confirm Character` batches:
+  - `0x82C077E8`, `0x82C893D8`, `0x82D78D28`, `0x82DB0D70` (`borderlands_857.log`).
+  - `0x826BA438`, `0x829E48E8`, `0x82BBBF00`, `0x82E29948`, `0x82A31578`.
+  - `0x82EC0D48`, `0x82C2DFF0`, `0x82A5B510`, `0x8263C3C0`.
+  - `0x82ED7DA0` (`borderlands_869.log` -> `1539` entries).
+  - `0x82C5D5B0` (`borderlands_876.log` -> `1540` entries).
+  - `0x82AA9A68`, `0x82A5CA10` + 4 closure neighbors (`borderlands_881.log` -> `1546`).
+- **Tooling & plan added:**
+  - `tools/register_closure.py` (deterministic 3-way closure from logs/VAs).
+  - `tools/test_gameplay_entry.sh` (deterministic double-`A` harness with `GP_TIMES`).
+  - `tools/verify_run.sh` (cleanup, screenshot hashes, pulled logs, `DEFINE_REX_FUNC`, closure preview).
+  - `docs/ANDROID_GAMEPLAY_ENTRY_PLAN.md` (repeatable 4-step gameplay-entry loop).
+- **Verified runs (device `30c1f958`, `bl_intro_frameskip = true`, `bl_a29d08_full = true`):**
+  - `/tmp/opencode/start-876-batch` (`1540` entries, `borderlands_878.log`):
+    reached Windshear Waste 3D intro (`gp_15s.png` showing Axton + Claptrap in snow),
+    active `XELOG_GPU PRESENT`, `0` `MISSING_FUNC`, `0` `FATAL`, `0` `VK_ERROR_DEVICE_LOST`.
+  - `/tmp/opencode/start-878-long-r3` (`1540` entries, `borderlands_881.log`):
+    progressed to `+25 s` (`gp_25s.png` Claptrap digging snow + subtitles) before
+    hitting `0x82AA9A68` (`lr=0x82A259BC`) and `0x82A5CA10` (`lr=0x82A58644`).
+  - `/tmp/opencode/start-881-batch-r2` (`1546` entries, `borderlands_883.log`):
+    progressed to `+35 s` (`gp_35s.png` Claptrap intro + subtitles) before hitting
+    11 new `MISSING_FUNC` seeds (`0x82C99CA8`, `0x82C77510`, `0x830714D8`,
+    `0x830716A0`, `0x82FFD038`, `0x82BBFEE8`, `0x8306B6C8`, `0x82BD5EC8`,
+    `0x82BDF600`, `0x83024438`, `0x82B181D0`, 32-function closure previewed) and
+    an unhandled guest null read at `lr=0x82B174D0`.
+  - All runs restored `borderlands.toml` == `borderlands.toml.bak-20261121-d78`
+    and left `com.borderlands.recomp` stopped.

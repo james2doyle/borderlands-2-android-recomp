@@ -2617,6 +2617,2239 @@ name = "sub_82EEA0E8"
 [entrypoint.functions.0x82EEA0F0]
 name = "sub_82EEA0F0"
 
+# 2026-11-21 class-select gaps (borderlands_828): runtime MISSING_FUNC after
+# the Confirm Character press. All four are statically verified in
+# artifacts/gaps/default_image.pe (linear file_offset = VA - 0x82000000):
+#   82BAD018: leaf sort comparator, reached from lr=0x8316D908..DAC8
+#   82AC7F80/82AC7FB0/82AC8040: free-list release stubs called from
+#     lr=0x82AB1DB4, pools 0x83A2D2A0 / 0x83A2D2A4 / 0x83A2D388
+[entrypoint.functions.0x82BAD018]
+name = "sub_82BAD018"
+
+[entrypoint.functions.0x82AC7F80]
+name = "sub_82AC7F80"
+
+[entrypoint.functions.0x82AC7FB0]
+name = "sub_82AC7FB0"
+
+[entrypoint.functions.0x82AC8040]
+name = "sub_82AC8040"
+
+# 2026-11-21 class-select/gameplay-entry gap, borderlands_830.log:50325:
+# MISSING_FUNC 0x82D09FD8 lr=0x82D0A0DC. The caller (__imp__sub_82D0A098)
+# returns from a vtable+0x764 bctrl and indexes the object array based at
+# [this+0x1704]. 0x82D09FD8 is the matching virtual ensure-capacity stub:
+#   lwz r11,0x1708(r3); cmpw cr6,r11,r4; bclr 12,25; subf r11,r11,r4;
+#   addi r3,r3,0x1704; addi r4,r11,1; b 0x824DAF30
+# 0x824DAF30 is a real 252-byte grow helper (blr at 0x824DB02C, calls
+# 0x823426B0/0x823A91C0/0x824D8F48), reachable only via that tail branch,
+# so both must be registered.
+[entrypoint.functions.0x82D09FD8]
+name = "sub_82D09FD8"
+
+[entrypoint.functions.0x824DAF30]
+name = "sub_824DAF30"
+
+# 2026-11-21 gameplay-entry gap, borderlands_836.3.log:47439:
+# MISSING_FUNC 0x8263E868 lr=0x824450D4. The shim target is a 16-byte frame
+# trampoline: lwz r11,0x18(r4); addi r11,r11,1; stw r11,0x18(r4);
+# b 0x829E52E8. 0x829E52E8 is the real leaf body (blr at +0x54) that
+# refreshes [this+0xDC]/[this+0x6C] caches when the [this+0x104] flag bit
+# is clear. Both the trampoline and its tail target must be registered.
+[entrypoint.functions.0x8263E868]
+name = "sub_8263E868"
+
+[entrypoint.functions.0x829E52E8]
+name = "sub_829E52E8"
+
+# 2026-11-21 Confirm Character -> gameplay load gap (borderlands_837.3.log:52069):
+# MISSING_FUNC 0x8263E8C8 lr=0x824450D4. Native table 0x8397B320:
+# {name 0x821411EC 'UResourcePoolexecResetIdleTimer', func 0x8263E8C8}.
+# Advances FFrame.Code, updates [r3+0xE0] float, tail-calls vtable+0x160.
+[entrypoint.functions.0x8263E8C8]
+name = "sub_8263E8C8"
+
+# 2026-11-21 Confirm Character -> gameplay load gap (borderlands_838.log:1782 / 841.3:49495):
+# MISSING_FUNC 0x8263E838 lr=0x824450D4. Native table 0x8397B338:
+# {name 0x82141178 'UResourcePoolexecPoolIsNowFull', func 0x8263E838}.
+# 11-instruction blr-terminated leaf advancing FFrame.Code and setting
+# 0x20000000 in [this+0x104] when [this+0x58] > [this+0x44].
+[entrypoint.functions.0x8263E838]
+name = "sub_8263E838"
+
+# 2026-11-21 Confirm Character -> gameplay load gap (borderlands_844.log:4516):
+# MISSING_FUNC 0x82DDFD10 lr=0x824450D4. Native table 0x8396DFB0:
+# {name 0x8229A7EC 'AWillowPlayerControllerexecInitPlayerSkillTree', func 0x82DDFD10}.
+# lwz r11,0x18(r4); addi r11,r11,1; stw r11,0x18(r4); b 0x82CFD1F0
+# (tail target 0x82CFD1F0 already registered).
+[entrypoint.functions.0x82DDFD10]
+name = "sub_82DDFD10"
+
+# 2026-11-21 Confirm Character -> gameplay load gaps (borderlands_845.1.log:49561-49563):
+# borderlands_845.1.log:49561 (addi r3,r3,184; b 0x82CF4FB0)
+[entrypoint.functions.0x82C05C60]
+name = "sub_82C05C60"
+
+# borderlands_845.1.log:49562 (b 0x82CE9540)
+[entrypoint.functions.0x82D146F8]
+name = "sub_82D146F8"
+
+# 2026-11-21 Pre-registered clean *exec* natives (0x8396-0x8398 tables):
+# UResourcePool, USkill*, UWillowHUDGFxMovie, UBodyClass, AWillowPlayerController/Pawn.
+# UResourcePoolexecGetCurrentValue
+[entrypoint.functions.0x8263E690]
+name = "sub_8263E690"
+
+# UResourcePoolexecGetMinValue
+[entrypoint.functions.0x8263E820]
+name = "sub_8263E820"
+
+# UResourcePoolexecUpdateCreatedAndNotModified
+[entrypoint.functions.0x8263E878]
+name = "sub_8263E878"
+
+# UResourcePoolexecGetTimeSeconds
+[entrypoint.functions.0x8263EA60]
+name = "sub_8263EA60"
+
+# USkillTreeGFxObjectexecFlash_SendInitialSkillData
+[entrypoint.functions.0x82665660]
+name = "sub_82665660"
+
+# AWillowPlayerControllerexecDebugDiscoverAllAreasInCurrentMap
+[entrypoint.functions.0x827DE2A8]
+name = "sub_827DE2A8"
+
+# USkillTreeGFxObjectexecClearCellMap
+[entrypoint.functions.0x82A4DC30]
+name = "sub_82A4DC30"
+
+# UBodyClassDefinitionexecGetKnockbackBody
+[entrypoint.functions.0x82DADEE0]
+name = "sub_82DADEE0"
+
+# USkillexecGetSkillState
+[entrypoint.functions.0x82DDCC28]
+name = "sub_82DDCC28"
+
+# USkillexecGetSkillInstigator
+[entrypoint.functions.0x82DDCC40]
+name = "sub_82DDCC40"
+
+# AWillowPlayerControllerexecMarkStationsAsVisited
+[entrypoint.functions.0x82DDDC00]
+name = "sub_82DDDC00"
+
+# AWillowPlayerControllerexecStopAnyBinkMovie
+[entrypoint.functions.0x82DDE0B0]
+name = "sub_82DDE0B0"
+
+# AWillowPlayerControllerexecGetExpLevelLoadedFromSavedGame
+[entrypoint.functions.0x82DDF700]
+name = "sub_82DDF700"
+
+# AWillowPlayerControllerexecHasSentFullSaveGame
+[entrypoint.functions.0x82DDF718]
+name = "sub_82DDF718"
+
+# AWillowPlayerControllerexecRequestNewStatsChannel
+[entrypoint.functions.0x82DDFCF0]
+name = "sub_82DDFCF0"
+
+# AWillowPlayerControllerexecFlushNetDriver
+[entrypoint.functions.0x82DF2200]
+name = "sub_82DF2200"
+
+# AWillowPlayerPawnexecRefreshCustomizationsOnInstanceData
+[entrypoint.functions.0x82DF35E8]
+name = "sub_82DF35E8"
+
+# AWillowPlayerPawnexecMarkDLEsForUpdate
+[entrypoint.functions.0x82DF3660]
+name = "sub_82DF3660"
+
+# AWillowPlayerPawnexecOnNativeApplyBodyClassStartingValuesHook
+[entrypoint.functions.0x82DF3738]
+name = "sub_82DF3738"
+
+# AWillowPlayerPawnexecSetArmPosition
+[entrypoint.functions.0x82DF3758]
+name = "sub_82DF3758"
+
+# AWillowPlayerPawnexecCheckLowHealthState
+[entrypoint.functions.0x82DF3778]
+name = "sub_82DF3778"
+
+# AWillowPlayerPawnexecProtectionTimerElapsed
+[entrypoint.functions.0x82DF3C78]
+name = "sub_82DF3C78"
+
+# AWillowPlayerPawnexecResetArmsLeadingRotationHistory
+[entrypoint.functions.0x82DF3D08]
+name = "sub_82DF3D08"
+
+# AWillowPlayerPawnexecComputeIronsightsTransformOffset
+[entrypoint.functions.0x82DF3D28]
+name = "sub_82DF3D28"
+
+# USkillTreeGFxObjectexecUpdateAllSkillIcons
+[entrypoint.functions.0x82DFA978]
+name = "sub_82DFA978"
+
+# UWillowHUDGFxMovieexecInitFromDefinition
+[entrypoint.functions.0x82E0A080]
+name = "sub_82E0A080"
+
+# UWillowHUDGFxMovieexecDoInitialSetupStuff
+[entrypoint.functions.0x82E147E8]
+name = "sub_82E147E8"
+
+# UWillowHUDGFxMovieexecInitCachedValues
+[entrypoint.functions.0x82E14808]
+name = "sub_82E14808"
+
+# UWillowHUDGFxMovieexecApplyElementScaling
+[entrypoint.functions.0x82E149F8]
+name = "sub_82E149F8"
+
+# UWillowHUDGFxMovieexecUpdateDebug
+[entrypoint.functions.0x82E15D10]
+name = "sub_82E15D10"
+
+# UWillowHUDGFxMovieexecUpdateCachedPlayerInfo
+[entrypoint.functions.0x82E163E8]
+name = "sub_82E163E8"
+
+# UWillowHUDGFxMovieexecUpdateHealth
+[entrypoint.functions.0x82E16428]
+name = "sub_82E16428"
+
+# UWillowHUDGFxMovieexecUpdateShield
+[entrypoint.functions.0x82E16438]
+name = "sub_82E16438"
+
+# UWillowHUDGFxMovieexecUpdateXP
+[entrypoint.functions.0x82E16448]
+name = "sub_82E16448"
+
+# UWillowHUDGFxMovieexecUpdateActionSkill
+[entrypoint.functions.0x82E16458]
+name = "sub_82E16458"
+
+# UWillowHUDGFxMovieexecUpdateActionSkillPortrait
+[entrypoint.functions.0x82E16468]
+name = "sub_82E16468"
+
+# UWillowHUDGFxMovieexecUpdateGrenades
+[entrypoint.functions.0x82E166B0]
+name = "sub_82E166B0"
+
+# UWillowHUDGFxMovieexecUpdateLevel
+[entrypoint.functions.0x82E166C0]
+name = "sub_82E166C0"
+
+# UWillowHUDGFxMovieexecUpdateClassMod
+[entrypoint.functions.0x82E166D0]
+name = "sub_82E166D0"
+
+# UWillowHUDGFxMovieexecUpdateCharacter
+[entrypoint.functions.0x82E166E0]
+name = "sub_82E166E0"
+
+# UWillowHUDGFxMovieexecUpdateSkillPoints
+[entrypoint.functions.0x82E166F0]
+name = "sub_82E166F0"
+
+# UWillowHUDGFxMovieexecUpdateAfterburner
+[entrypoint.functions.0x82E16700]
+name = "sub_82E16700"
+
+# UWillowHUDGFxMovieexecUpdateCredits
+[entrypoint.functions.0x82E16710]
+name = "sub_82E16710"
+
+# UWillowHUDGFxMovieexecUpdateExCurrency
+[entrypoint.functions.0x82E16720]
+name = "sub_82E16720"
+
+# UWillowHUDGFxMovieexecUpdateInjured
+[entrypoint.functions.0x82E16730]
+name = "sub_82E16730"
+
+# UWillowHUDGFxMovieexecUpdateBootup
+[entrypoint.functions.0x82E16740]
+name = "sub_82E16740"
+
+# UWillowHUDGFxMovieexecUpdateCrouched
+[entrypoint.functions.0x82E16750]
+name = "sub_82E16750"
+
+# UWillowHUDGFxMovieexecUpdateInteractionIcon
+[entrypoint.functions.0x82E16760]
+name = "sub_82E16760"
+
+# UWillowHUDGFxMovieexecextResAnimFinished
+[entrypoint.functions.0x82E170C8]
+name = "sub_82E170C8"
+
+# UWillowHUDGFxMovieexecUpdateMainFrame
+[entrypoint.functions.0x82E170D8]
+name = "sub_82E170D8"
+
+# UWillowHUDGFxMovieexecRefresh
+[entrypoint.functions.0x82E170E8]
+name = "sub_82E170E8"
+
+# UWillowHUDGFxMovieexecUpdateSplitRegion
+[entrypoint.functions.0x82E17100]
+name = "sub_82E17100"
+
+# UWillowHUDGFxMovieexecHideEchoCaller
+[entrypoint.functions.0x82E17218]
+name = "sub_82E17218"
+
+# UWillowHUDGFxMovieexecextEnemyRingFadeInFinished
+[entrypoint.functions.0x82E17460]
+name = "sub_82E17460"
+
+# UWillowHUDGFxMovieexecDrawCriticalText
+[entrypoint.functions.0x82E177D8]
+name = "sub_82E177D8"
+
+# UWillowHUDGFxMovieexecDrawChatText
+[entrypoint.functions.0x82E177E8]
+name = "sub_82E177E8"
+
+# UWillowHUDGFxMovieexecextTrainingTextBoxOpened
+[entrypoint.functions.0x82E177F8]
+name = "sub_82E177F8"
+
+# UWillowHUDGFxMovieexecOpenTrainingTextBox
+[entrypoint.functions.0x82E17808]
+name = "sub_82E17808"
+
+# UWillowHUDGFxMovieexecCloseTrainingTextBox
+[entrypoint.functions.0x82E17818]
+name = "sub_82E17818"
+
+# UWillowHUDGFxMovieexecTickDisplayLevelUp
+[entrypoint.functions.0x82E17870]
+name = "sub_82E17870"
+
+# UWillowHUDGFxMovieexecDisplayDuel
+[entrypoint.functions.0x82E17890]
+name = "sub_82E17890"
+
+# UWillowHUDGFxMovieexecDisplaySecondWind
+[entrypoint.functions.0x82E178A0]
+name = "sub_82E178A0"
+
+# UWillowHUDGFxMovieexecextEquippedCardOpened
+[entrypoint.functions.0x82E179C0]
+name = "sub_82E179C0"
+
+# UWillowHUDGFxMovieexecUpdateBoundaryWarning
+[entrypoint.functions.0x82E17B78]
+name = "sub_82E17B78"
+
+# UWillowHUDGFxMovieexecHideActionSkillGuides
+[entrypoint.functions.0x82E17D20]
+name = "sub_82E17D20"
+
+# UWillowHUDGFxMovieexecResumeActionSkillGuides
+[entrypoint.functions.0x82E17D30]
+name = "sub_82E17D30"
+
+# UWillowHUDGFxMovieexecUpdateBossBar
+[entrypoint.functions.0x82E18050]
+name = "sub_82E18050"
+
+# UWillowHUDGFxMovieexecUpdateRecording
+[entrypoint.functions.0x82E18060]
+name = "sub_82E18060"
+
+# UWillowHUDGFxMovieexecSortAvailableTrackedSkills
+[entrypoint.functions.0x82E18070]
+name = "sub_82E18070"
+
+# UWillowHUDGFxMovieexecUpdateSkillIcons
+[entrypoint.functions.0x82E18118]
+name = "sub_82E18118"
+
+# 2026-11-21 Confirm Character -> gameplay load gaps (borderlands_847.3.log:49365-49463)
+# plus adjacent .rdata vtable slots near 0x82C05C60 (0x82236688..0x822366F0):
+# borderlands_847.3.log:49365 (30 hits, leaf flag/index predicate)
+[entrypoint.functions.0x82C0FAE0]
+name = "sub_82C0FAE0"
+
+# borderlands_847.3.log:49368 (45 hits, lfs f1,60(r3); blr)
+[entrypoint.functions.0x8257C5F8]
+name = "sub_8257C5F8"
+
+# borderlands_847.3.log:49370 (7 hits, lwz r3,232(r3); blr)
+[entrypoint.functions.0x833BED20]
+name = "sub_833BED20"
+
+# borderlands_847.3.log:49452 (4 hits, addi r3,r3,-4220; blr)
+[entrypoint.functions.0x82D1FA58]
+name = "sub_82D1FA58"
+
+# borderlands_847.3.log:49456 (2 hits, addi r3,r3,1208; blr)
+[entrypoint.functions.0x82CEEEA8]
+name = "sub_82CEEEA8"
+
+# borderlands_847.3.log:49460 (1 hit, lwz/oris/stw [r3+460]; blr)
+[entrypoint.functions.0x82D178D0]
+name = "sub_82D178D0"
+
+# borderlands_847.3.log:49463 (AGearboxPlayerControllerexecSetNoTargetPlayers)
+[entrypoint.functions.0x82A2BA10]
+name = "sub_82A2BA10"
+
+# .rdata vtable neighbor 0x82236688 near 0x82C05C60
+[entrypoint.functions.0x82C05C18]
+name = "sub_82C05C18"
+
+# .rdata vtable neighbor 0x8223668C near 0x82C05C60
+[entrypoint.functions.0x82C072F8]
+name = "sub_82C072F8"
+
+# .rdata vtable neighbor 0x822366A4 near 0x82C05C60
+[entrypoint.functions.0x82C05C68]
+name = "sub_82C05C68"
+
+# .rdata vtable neighbor 0x822366F0 near 0x82C05C60
+[entrypoint.functions.0x823AC800]
+name = "sub_823AC800"
+
+# 2026-11-22 Windshear Waste Claptrap intro +25s gaps (borderlands_881.log)
+[entrypoint.functions.0x82A5CA10]
+name = "sub_82A5CA10"
+
+[entrypoint.functions.0x82AA9A68]
+name = "sub_82AA9A68"
+
+[entrypoint.functions.0x82AA9BE0]
+name = "sub_82AA9BE0"
+
+[entrypoint.functions.0x82AA9C20]
+name = "sub_82AA9C20"
+
+[entrypoint.functions.0x82C4A2E8]
+name = "sub_82C4A2E8"
+
+# tail target
+[entrypoint.functions.0x82C4A310]
+name = "sub_82C4A310"
+
+
+# 2026-11-22 Windshear Waste intro gap (borderlands_876.log:1594)
+[entrypoint.functions.0x82C5D5B0]
+name = "sub_82C5D5B0"
+
+
+# 2026-11-22 Windshear Waste intro gap (borderlands_869.1.log:42566)
+[entrypoint.functions.0x82ED7DA0]
+name = "sub_82ED7DA0"
+
+
+# 2026-11-22 In-engine Windshear Waste intro gaps (borderlands_868.1.log:42067-51593)
+[entrypoint.functions.0x8254C968]
+name = "sub_8254C968"
+
+# UActorComponentexecDetachFromAny
+[entrypoint.functions.0x8263C3C0]
+name = "sub_8263C3C0"
+
+[entrypoint.functions.0x82A492E8]
+name = "sub_82A492E8"
+
+[entrypoint.functions.0x82A5B510]
+name = "sub_82A5B510"
+
+[entrypoint.functions.0x82C2DFF0]
+name = "sub_82C2DFF0"
+
+[entrypoint.functions.0x82EC0D48]
+name = "sub_82EC0D48"
+
+
+# 2026-11-22 Post-Confirm Character fade-out gaps (borderlands_867.log:42574-42620)
+[entrypoint.functions.0x824D0EC0]
+name = "sub_824D0EC0"
+
+[entrypoint.functions.0x824D1C78]
+name = "sub_824D1C78"
+
+[entrypoint.functions.0x82535210]
+name = "sub_82535210"
+
+[entrypoint.functions.0x825553B8]
+name = "sub_825553B8"
+
+[entrypoint.functions.0x8255CBA8]
+name = "sub_8255CBA8"
+
+[entrypoint.functions.0x8259B040]
+name = "sub_8259B040"
+
+# UWillowPlayerInputexecPostChangeInputContext
+[entrypoint.functions.0x825A0F00]
+name = "sub_825A0F00"
+
+[entrypoint.functions.0x8272F5C8]
+name = "sub_8272F5C8"
+
+[entrypoint.functions.0x8278A518]
+name = "sub_8278A518"
+
+[entrypoint.functions.0x827E1C70]
+name = "sub_827E1C70"
+
+[entrypoint.functions.0x82800290]
+name = "sub_82800290"
+
+[entrypoint.functions.0x8286EDE8]
+name = "sub_8286EDE8"
+
+[entrypoint.functions.0x82876808]
+name = "sub_82876808"
+
+[entrypoint.functions.0x82A13940]
+name = "sub_82A13940"
+
+[entrypoint.functions.0x82A145D0]
+name = "sub_82A145D0"
+
+[entrypoint.functions.0x82A15600]
+name = "sub_82A15600"
+
+[entrypoint.functions.0x82A85118]
+name = "sub_82A85118"
+
+[entrypoint.functions.0x82AA2388]
+name = "sub_82AA2388"
+
+[entrypoint.functions.0x82AA47F8]
+name = "sub_82AA47F8"
+
+[entrypoint.functions.0x82AA4B10]
+name = "sub_82AA4B10"
+
+[entrypoint.functions.0x82AA4EC8]
+name = "sub_82AA4EC8"
+
+[entrypoint.functions.0x82AA50D0]
+name = "sub_82AA50D0"
+
+[entrypoint.functions.0x82AC0CD8]
+name = "sub_82AC0CD8"
+
+[entrypoint.functions.0x82AC0F58]
+name = "sub_82AC0F58"
+
+[entrypoint.functions.0x82AC0FC0]
+name = "sub_82AC0FC0"
+
+[entrypoint.functions.0x82AC0FD8]
+name = "sub_82AC0FD8"
+
+[entrypoint.functions.0x82AC1008]
+name = "sub_82AC1008"
+
+[entrypoint.functions.0x82AC14E0]
+name = "sub_82AC14E0"
+
+[entrypoint.functions.0x82AC1500]
+name = "sub_82AC1500"
+
+[entrypoint.functions.0x82AC1520]
+name = "sub_82AC1520"
+
+[entrypoint.functions.0x82BB2528]
+name = "sub_82BB2528"
+
+[entrypoint.functions.0x82BB2560]
+name = "sub_82BB2560"
+
+[entrypoint.functions.0x82BCD960]
+name = "sub_82BCD960"
+
+[entrypoint.functions.0x82BCDA38]
+name = "sub_82BCDA38"
+
+[entrypoint.functions.0x82BCDA98]
+name = "sub_82BCDA98"
+
+[entrypoint.functions.0x82BCDB70]
+name = "sub_82BCDB70"
+
+[entrypoint.functions.0x82BF8470]
+name = "sub_82BF8470"
+
+[entrypoint.functions.0x82BF8548]
+name = "sub_82BF8548"
+
+[entrypoint.functions.0x82BF86E8]
+name = "sub_82BF86E8"
+
+[entrypoint.functions.0x82BF8738]
+name = "sub_82BF8738"
+
+[entrypoint.functions.0x82BFEA58]
+name = "sub_82BFEA58"
+
+[entrypoint.functions.0x82BFEC78]
+name = "sub_82BFEC78"
+
+[entrypoint.functions.0x82BFEC80]
+name = "sub_82BFEC80"
+
+[entrypoint.functions.0x82BFEC88]
+name = "sub_82BFEC88"
+
+[entrypoint.functions.0x82BFEC90]
+name = "sub_82BFEC90"
+
+[entrypoint.functions.0x82BFEC98]
+name = "sub_82BFEC98"
+
+[entrypoint.functions.0x82BFECA0]
+name = "sub_82BFECA0"
+
+[entrypoint.functions.0x82BFECA8]
+name = "sub_82BFECA8"
+
+[entrypoint.functions.0x82BFECB0]
+name = "sub_82BFECB0"
+
+[entrypoint.functions.0x82BFEE18]
+name = "sub_82BFEE18"
+
+[entrypoint.functions.0x82C0BB28]
+name = "sub_82C0BB28"
+
+[entrypoint.functions.0x82C0FAC8]
+name = "sub_82C0FAC8"
+
+[entrypoint.functions.0x82C12178]
+name = "sub_82C12178"
+
+[entrypoint.functions.0x82C12200]
+name = "sub_82C12200"
+
+[entrypoint.functions.0x82C16200]
+name = "sub_82C16200"
+
+[entrypoint.functions.0x82C31240]
+name = "sub_82C31240"
+
+[entrypoint.functions.0x82C31D90]
+name = "sub_82C31D90"
+
+[entrypoint.functions.0x82C31E90]
+name = "sub_82C31E90"
+
+[entrypoint.functions.0x82C35308]
+name = "sub_82C35308"
+
+[entrypoint.functions.0x82C35310]
+name = "sub_82C35310"
+
+[entrypoint.functions.0x82C35428]
+name = "sub_82C35428"
+
+[entrypoint.functions.0x82C35788]
+name = "sub_82C35788"
+
+[entrypoint.functions.0x82C38BD8]
+name = "sub_82C38BD8"
+
+[entrypoint.functions.0x82C38BE0]
+name = "sub_82C38BE0"
+
+[entrypoint.functions.0x82C38CC8]
+name = "sub_82C38CC8"
+
+[entrypoint.functions.0x82C39758]
+name = "sub_82C39758"
+
+[entrypoint.functions.0x82C39760]
+name = "sub_82C39760"
+
+[entrypoint.functions.0x82C39768]
+name = "sub_82C39768"
+
+[entrypoint.functions.0x82C39868]
+name = "sub_82C39868"
+
+[entrypoint.functions.0x82C3ED48]
+name = "sub_82C3ED48"
+
+[entrypoint.functions.0x82C3F480]
+name = "sub_82C3F480"
+
+[entrypoint.functions.0x82C3F840]
+name = "sub_82C3F840"
+
+[entrypoint.functions.0x82C3F848]
+name = "sub_82C3F848"
+
+[entrypoint.functions.0x82C3F850]
+name = "sub_82C3F850"
+
+[entrypoint.functions.0x82C3F858]
+name = "sub_82C3F858"
+
+[entrypoint.functions.0x82C3F958]
+name = "sub_82C3F958"
+
+[entrypoint.functions.0x82C4E848]
+name = "sub_82C4E848"
+
+[entrypoint.functions.0x82C4EB00]
+name = "sub_82C4EB00"
+
+[entrypoint.functions.0x82C6B590]
+name = "sub_82C6B590"
+
+[entrypoint.functions.0x82C6B598]
+name = "sub_82C6B598"
+
+[entrypoint.functions.0x82C6B5A0]
+name = "sub_82C6B5A0"
+
+[entrypoint.functions.0x82C6B6B8]
+name = "sub_82C6B6B8"
+
+[entrypoint.functions.0x82C6B808]
+name = "sub_82C6B808"
+
+[entrypoint.functions.0x82C6B850]
+name = "sub_82C6B850"
+
+[entrypoint.functions.0x82C6B858]
+name = "sub_82C6B858"
+
+[entrypoint.functions.0x82C6B860]
+name = "sub_82C6B860"
+
+[entrypoint.functions.0x82C6B998]
+name = "sub_82C6B998"
+
+[entrypoint.functions.0x82C6F368]
+name = "sub_82C6F368"
+
+[entrypoint.functions.0x82C70F28]
+name = "sub_82C70F28"
+
+[entrypoint.functions.0x82C70FA8]
+name = "sub_82C70FA8"
+
+[entrypoint.functions.0x82C71588]
+name = "sub_82C71588"
+
+[entrypoint.functions.0x82C71590]
+name = "sub_82C71590"
+
+[entrypoint.functions.0x82C71598]
+name = "sub_82C71598"
+
+[entrypoint.functions.0x82C715A0]
+name = "sub_82C715A0"
+
+[entrypoint.functions.0x82C715A8]
+name = "sub_82C715A8"
+
+[entrypoint.functions.0x82C715B0]
+name = "sub_82C715B0"
+
+[entrypoint.functions.0x82C715B8]
+name = "sub_82C715B8"
+
+[entrypoint.functions.0x82C715C0]
+name = "sub_82C715C0"
+
+[entrypoint.functions.0x82C71640]
+name = "sub_82C71640"
+
+[entrypoint.functions.0x82C71938]
+name = "sub_82C71938"
+
+[entrypoint.functions.0x82CB2328]
+name = "sub_82CB2328"
+
+[entrypoint.functions.0x82CB2808]
+name = "sub_82CB2808"
+
+[entrypoint.functions.0x82CB2B28]
+name = "sub_82CB2B28"
+
+[entrypoint.functions.0x82CC4708]
+name = "sub_82CC4708"
+
+[entrypoint.functions.0x82CCC778]
+name = "sub_82CCC778"
+
+[entrypoint.functions.0x82CE4930]
+name = "sub_82CE4930"
+
+[entrypoint.functions.0x82D19D90]
+name = "sub_82D19D90"
+
+[entrypoint.functions.0x82D19DE0]
+name = "sub_82D19DE0"
+
+[entrypoint.functions.0x82D19E48]
+name = "sub_82D19E48"
+
+[entrypoint.functions.0x82D1BC80]
+name = "sub_82D1BC80"
+
+[entrypoint.functions.0x82D1E150]
+name = "sub_82D1E150"
+
+[entrypoint.functions.0x82D1ECE0]
+name = "sub_82D1ECE0"
+
+[entrypoint.functions.0x82D1ECE8]
+name = "sub_82D1ECE8"
+
+[entrypoint.functions.0x82D1ECF0]
+name = "sub_82D1ECF0"
+
+[entrypoint.functions.0x82D1ECF8]
+name = "sub_82D1ECF8"
+
+[entrypoint.functions.0x82D1EDF8]
+name = "sub_82D1EDF8"
+
+[entrypoint.functions.0x82D21728]
+name = "sub_82D21728"
+
+[entrypoint.functions.0x82D218B8]
+name = "sub_82D218B8"
+
+[entrypoint.functions.0x82D218C0]
+name = "sub_82D218C0"
+
+[entrypoint.functions.0x82D4A848]
+name = "sub_82D4A848"
+
+[entrypoint.functions.0x82D4A8C8]
+name = "sub_82D4A8C8"
+
+[entrypoint.functions.0x82D4A928]
+name = "sub_82D4A928"
+
+[entrypoint.functions.0x82D4AA00]
+name = "sub_82D4AA00"
+
+[entrypoint.functions.0x82D50240]
+name = "sub_82D50240"
+
+[entrypoint.functions.0x82D51D58]
+name = "sub_82D51D58"
+
+[entrypoint.functions.0x82D53340]
+name = "sub_82D53340"
+
+[entrypoint.functions.0x82D737E8]
+name = "sub_82D737E8"
+
+[entrypoint.functions.0x82D73B90]
+name = "sub_82D73B90"
+
+[entrypoint.functions.0x82D73B98]
+name = "sub_82D73B98"
+
+[entrypoint.functions.0x82D73C80]
+name = "sub_82D73C80"
+
+[entrypoint.functions.0x82D74A38]
+name = "sub_82D74A38"
+
+[entrypoint.functions.0x82D74D28]
+name = "sub_82D74D28"
+
+[entrypoint.functions.0x82D76550]
+name = "sub_82D76550"
+
+[entrypoint.functions.0x82D78600]
+name = "sub_82D78600"
+
+[entrypoint.functions.0x82D791B8]
+name = "sub_82D791B8"
+
+[entrypoint.functions.0x82D791C0]
+name = "sub_82D791C0"
+
+[entrypoint.functions.0x82D792E8]
+name = "sub_82D792E8"
+
+[entrypoint.functions.0x82D7A518]
+name = "sub_82D7A518"
+
+[entrypoint.functions.0x82D7A530]
+name = "sub_82D7A530"
+
+[entrypoint.functions.0x82D7A540]
+name = "sub_82D7A540"
+
+[entrypoint.functions.0x82D7A550]
+name = "sub_82D7A550"
+
+# UWillowPlayerInputexecReleasePressedButtons
+[entrypoint.functions.0x82DBDE50]
+name = "sub_82DBDE50"
+
+[entrypoint.functions.0x82E34F50]
+name = "sub_82E34F50"
+
+
+# 2026-11-22 Confirm Character -> gameplay load gaps (borderlands_858.log:39150-39207)
+[entrypoint.functions.0x8268AEE8]
+name = "sub_8268AEE8"
+
+[entrypoint.functions.0x826BA438]
+name = "sub_826BA438"
+
+[entrypoint.functions.0x829E48E8]
+name = "sub_829E48E8"
+
+[entrypoint.functions.0x829E4EA0]
+name = "sub_829E4EA0"
+
+# USpecialMoveComponentexecIsPlayingAny
+[entrypoint.functions.0x82A31578]
+name = "sub_82A31578"
+
+# USpecialMoveComponentexecClearQueue
+[entrypoint.functions.0x82A31D68]
+name = "sub_82A31D68"
+
+# USpecialMoveComponentexecGetData
+[entrypoint.functions.0x82A31EF8]
+name = "sub_82A31EF8"
+
+# USpecialMoveComponentexecGetDuration
+[entrypoint.functions.0x82A31F10]
+name = "sub_82A31F10"
+
+# USpecialMoveComponentexecGetPlayRateScale
+[entrypoint.functions.0x82A31F28]
+name = "sub_82A31F28"
+
+# USpecialMoveComponentexecGetCurrent
+[entrypoint.functions.0x82A31F40]
+name = "sub_82A31F40"
+
+# USpecialMoveComponentexecIsOwnerAlwaysNetRelevant
+[entrypoint.functions.0x82A320A0]
+name = "sub_82A320A0"
+
+[entrypoint.functions.0x82BBBF00]
+name = "sub_82BBBF00"
+
+[entrypoint.functions.0x82BCE2E0]
+name = "sub_82BCE2E0"
+
+[entrypoint.functions.0x82C347F8]
+name = "sub_82C347F8"
+
+[entrypoint.functions.0x82C34800]
+name = "sub_82C34800"
+
+[entrypoint.functions.0x82C34808]
+name = "sub_82C34808"
+
+[entrypoint.functions.0x82C34810]
+name = "sub_82C34810"
+
+[entrypoint.functions.0x82C34818]
+name = "sub_82C34818"
+
+[entrypoint.functions.0x82C34820]
+name = "sub_82C34820"
+
+[entrypoint.functions.0x82C34828]
+name = "sub_82C34828"
+
+[entrypoint.functions.0x82C34830]
+name = "sub_82C34830"
+
+[entrypoint.functions.0x82C34838]
+name = "sub_82C34838"
+
+[entrypoint.functions.0x82C34840]
+name = "sub_82C34840"
+
+[entrypoint.functions.0x82C34848]
+name = "sub_82C34848"
+
+[entrypoint.functions.0x82C34850]
+name = "sub_82C34850"
+
+[entrypoint.functions.0x82C34858]
+name = "sub_82C34858"
+
+[entrypoint.functions.0x82C34860]
+name = "sub_82C34860"
+
+[entrypoint.functions.0x82C34868]
+name = "sub_82C34868"
+
+[entrypoint.functions.0x82C34870]
+name = "sub_82C34870"
+
+[entrypoint.functions.0x82C34878]
+name = "sub_82C34878"
+
+[entrypoint.functions.0x82C34880]
+name = "sub_82C34880"
+
+[entrypoint.functions.0x82C34888]
+name = "sub_82C34888"
+
+[entrypoint.functions.0x82C34A98]
+name = "sub_82C34A98"
+
+[entrypoint.functions.0x82C37830]
+name = "sub_82C37830"
+
+[entrypoint.functions.0x82C37840]
+name = "sub_82C37840"
+
+[entrypoint.functions.0x82C37950]
+name = "sub_82C37950"
+
+[entrypoint.functions.0x82C379F0]
+name = "sub_82C379F0"
+
+[entrypoint.functions.0x82C37A00]
+name = "sub_82C37A00"
+
+[entrypoint.functions.0x82C37C88]
+name = "sub_82C37C88"
+
+[entrypoint.functions.0x82C37C98]
+name = "sub_82C37C98"
+
+[entrypoint.functions.0x82C37CA8]
+name = "sub_82C37CA8"
+
+[entrypoint.functions.0x82C37D78]
+name = "sub_82C37D78"
+
+[entrypoint.functions.0x82C3EE68]
+name = "sub_82C3EE68"
+
+[entrypoint.functions.0x82C3EE70]
+name = "sub_82C3EE70"
+
+[entrypoint.functions.0x82C3EF88]
+name = "sub_82C3EF88"
+
+[entrypoint.functions.0x82CA94E8]
+name = "sub_82CA94E8"
+
+[entrypoint.functions.0x82CA96E8]
+name = "sub_82CA96E8"
+
+[entrypoint.functions.0x82CAB710]
+name = "sub_82CAB710"
+
+[entrypoint.functions.0x82CABBE8]
+name = "sub_82CABBE8"
+
+[entrypoint.functions.0x82CAD5D0]
+name = "sub_82CAD5D0"
+
+[entrypoint.functions.0x82CADE10]
+name = "sub_82CADE10"
+
+[entrypoint.functions.0x82D1EAC0]
+name = "sub_82D1EAC0"
+
+[entrypoint.functions.0x82D1EAD0]
+name = "sub_82D1EAD0"
+
+[entrypoint.functions.0x82E29948]
+name = "sub_82E29948"
+
+[entrypoint.functions.0x82E29BE8]
+name = "sub_82E29BE8"
+
+[entrypoint.functions.0x82E2C428]
+name = "sub_82E2C428"
+
+[entrypoint.functions.0x82E34E10]
+name = "sub_82E34E10"
+
+[entrypoint.functions.0x82E34E50]
+name = "sub_82E34E50"
+
+[entrypoint.functions.0x82E34E58]
+name = "sub_82E34E58"
+
+[entrypoint.functions.0x82E34E70]
+name = "sub_82E34E70"
+
+[entrypoint.functions.0x82E34E90]
+name = "sub_82E34E90"
+
+[entrypoint.functions.0x82E34EA0]
+name = "sub_82E34EA0"
+
+[entrypoint.functions.0x82E34EC0]
+name = "sub_82E34EC0"
+
+[entrypoint.functions.0x82E34ED8]
+name = "sub_82E34ED8"
+
+[entrypoint.functions.0x82E34EE0]
+name = "sub_82E34EE0"
+
+[entrypoint.functions.0x82E34EF0]
+name = "sub_82E34EF0"
+
+[entrypoint.functions.0x82E34F08]
+name = "sub_82E34F08"
+
+[entrypoint.functions.0x82E34F18]
+name = "sub_82E34F18"
+
+[entrypoint.functions.0x82E34F38]
+name = "sub_82E34F38"
+
+[entrypoint.functions.0x82E34F70]
+name = "sub_82E34F70"
+
+[entrypoint.functions.0x82E34F78]
+name = "sub_82E34F78"
+
+
+# 2026-11-22 Confirm Character -> gameplay load gaps (borderlands_857.log:3196-3246)
+[entrypoint.functions.0x82479628]
+name = "sub_82479628"
+
+[entrypoint.functions.0x824797E8]
+name = "sub_824797E8"
+
+[entrypoint.functions.0x824799A0]
+name = "sub_824799A0"
+
+[entrypoint.functions.0x8251A308]
+name = "sub_8251A308"
+
+[entrypoint.functions.0x82539590]
+name = "sub_82539590"
+
+# AWillowWeaponexecMuzzleFlashTimer
+[entrypoint.functions.0x8265CF20]
+name = "sub_8265CF20"
+
+[entrypoint.functions.0x82741F40]
+name = "sub_82741F40"
+
+[entrypoint.functions.0x82742CC8]
+name = "sub_82742CC8"
+
+[entrypoint.functions.0x82744090]
+name = "sub_82744090"
+
+[entrypoint.functions.0x8274D458]
+name = "sub_8274D458"
+
+[entrypoint.functions.0x8282E780]
+name = "sub_8282E780"
+
+[entrypoint.functions.0x82830358]
+name = "sub_82830358"
+
+# tail target
+[entrypoint.functions.0x82830364]
+name = "sub_82830364"
+
+[entrypoint.functions.0x8283EF78]
+name = "sub_8283EF78"
+
+[entrypoint.functions.0x8283F2F0]
+name = "sub_8283F2F0"
+
+[entrypoint.functions.0x8283FEB0]
+name = "sub_8283FEB0"
+
+[entrypoint.functions.0x82840520]
+name = "sub_82840520"
+
+[entrypoint.functions.0x82A68B18]
+name = "sub_82A68B18"
+
+[entrypoint.functions.0x82A690A8]
+name = "sub_82A690A8"
+
+# tail target
+[entrypoint.functions.0x82A690D0]
+name = "sub_82A690D0"
+
+[entrypoint.functions.0x82A69448]
+name = "sub_82A69448"
+
+[entrypoint.functions.0x82A69450]
+name = "sub_82A69450"
+
+[entrypoint.functions.0x82A696A8]
+name = "sub_82A696A8"
+
+[entrypoint.functions.0x82A696C0]
+name = "sub_82A696C0"
+
+[entrypoint.functions.0x82A88810]
+name = "sub_82A88810"
+
+[entrypoint.functions.0x82C077E8]
+name = "sub_82C077E8"
+
+[entrypoint.functions.0x82C07800]
+name = "sub_82C07800"
+
+[entrypoint.functions.0x82C366E0]
+name = "sub_82C366E0"
+
+[entrypoint.functions.0x82C366E8]
+name = "sub_82C366E8"
+
+[entrypoint.functions.0x82C366F0]
+name = "sub_82C366F0"
+
+[entrypoint.functions.0x82C366F8]
+name = "sub_82C366F8"
+
+[entrypoint.functions.0x82C36700]
+name = "sub_82C36700"
+
+[entrypoint.functions.0x82C36708]
+name = "sub_82C36708"
+
+[entrypoint.functions.0x82C36710]
+name = "sub_82C36710"
+
+[entrypoint.functions.0x82C36718]
+name = "sub_82C36718"
+
+[entrypoint.functions.0x82C80388]
+name = "sub_82C80388"
+
+[entrypoint.functions.0x82C80E80]
+name = "sub_82C80E80"
+
+[entrypoint.functions.0x82C81098]
+name = "sub_82C81098"
+
+[entrypoint.functions.0x82C87E70]
+name = "sub_82C87E70"
+
+[entrypoint.functions.0x82C893C8]
+name = "sub_82C893C8"
+
+[entrypoint.functions.0x82C893D8]
+name = "sub_82C893D8"
+
+[entrypoint.functions.0x82C8A918]
+name = "sub_82C8A918"
+
+[entrypoint.functions.0x82C8ABF0]
+name = "sub_82C8ABF0"
+
+[entrypoint.functions.0x82CAC270]
+name = "sub_82CAC270"
+
+[entrypoint.functions.0x82CAD2F0]
+name = "sub_82CAD2F0"
+
+[entrypoint.functions.0x82D1E910]
+name = "sub_82D1E910"
+
+[entrypoint.functions.0x82D40558]
+name = "sub_82D40558"
+
+[entrypoint.functions.0x82D40668]
+name = "sub_82D40668"
+
+[entrypoint.functions.0x82D4AA08]
+name = "sub_82D4AA08"
+
+[entrypoint.functions.0x82D5A4A0]
+name = "sub_82D5A4A0"
+
+[entrypoint.functions.0x82D68C10]
+name = "sub_82D68C10"
+
+[entrypoint.functions.0x82D69050]
+name = "sub_82D69050"
+
+[entrypoint.functions.0x82D69710]
+name = "sub_82D69710"
+
+[entrypoint.functions.0x82D69D38]
+name = "sub_82D69D38"
+
+[entrypoint.functions.0x82D6ADD0]
+name = "sub_82D6ADD0"
+
+[entrypoint.functions.0x82D6ADD8]
+name = "sub_82D6ADD8"
+
+[entrypoint.functions.0x82D6ADE0]
+name = "sub_82D6ADE0"
+
+[entrypoint.functions.0x82D6BD60]
+name = "sub_82D6BD60"
+
+[entrypoint.functions.0x82D74278]
+name = "sub_82D74278"
+
+[entrypoint.functions.0x82D74280]
+name = "sub_82D74280"
+
+[entrypoint.functions.0x82D74288]
+name = "sub_82D74288"
+
+[entrypoint.functions.0x82D74290]
+name = "sub_82D74290"
+
+[entrypoint.functions.0x82D74298]
+name = "sub_82D74298"
+
+[entrypoint.functions.0x82D742A0]
+name = "sub_82D742A0"
+
+[entrypoint.functions.0x82D742A8]
+name = "sub_82D742A8"
+
+[entrypoint.functions.0x82D742B0]
+name = "sub_82D742B0"
+
+[entrypoint.functions.0x82D742B8]
+name = "sub_82D742B8"
+
+[entrypoint.functions.0x82D74410]
+name = "sub_82D74410"
+
+[entrypoint.functions.0x82D755F8]
+name = "sub_82D755F8"
+
+[entrypoint.functions.0x82D75600]
+name = "sub_82D75600"
+
+[entrypoint.functions.0x82D75608]
+name = "sub_82D75608"
+
+[entrypoint.functions.0x82D75610]
+name = "sub_82D75610"
+
+[entrypoint.functions.0x82D75750]
+name = "sub_82D75750"
+
+[entrypoint.functions.0x82D75758]
+name = "sub_82D75758"
+
+[entrypoint.functions.0x82D77C98]
+name = "sub_82D77C98"
+
+[entrypoint.functions.0x82D787A8]
+name = "sub_82D787A8"
+
+[entrypoint.functions.0x82D787B0]
+name = "sub_82D787B0"
+
+[entrypoint.functions.0x82D787B8]
+name = "sub_82D787B8"
+
+[entrypoint.functions.0x82D787C0]
+name = "sub_82D787C0"
+
+[entrypoint.functions.0x82D787C8]
+name = "sub_82D787C8"
+
+[entrypoint.functions.0x82D787D0]
+name = "sub_82D787D0"
+
+[entrypoint.functions.0x82D787D8]
+name = "sub_82D787D8"
+
+[entrypoint.functions.0x82D787E0]
+name = "sub_82D787E0"
+
+[entrypoint.functions.0x82D787E8]
+name = "sub_82D787E8"
+
+[entrypoint.functions.0x82D78868]
+name = "sub_82D78868"
+
+[entrypoint.functions.0x82D78D28]
+name = "sub_82D78D28"
+
+[entrypoint.functions.0x82D78D48]
+name = "sub_82D78D48"
+
+[entrypoint.functions.0x82D78D88]
+name = "sub_82D78D88"
+
+[entrypoint.functions.0x82D78D90]
+name = "sub_82D78D90"
+
+[entrypoint.functions.0x82D78D98]
+name = "sub_82D78D98"
+
+[entrypoint.functions.0x82D78DA0]
+name = "sub_82D78DA0"
+
+[entrypoint.functions.0x82D78DA8]
+name = "sub_82D78DA8"
+
+[entrypoint.functions.0x82D78DB0]
+name = "sub_82D78DB0"
+
+[entrypoint.functions.0x82D78DB8]
+name = "sub_82D78DB8"
+
+[entrypoint.functions.0x82D78F48]
+name = "sub_82D78F48"
+
+[entrypoint.functions.0x82D78F50]
+name = "sub_82D78F50"
+
+[entrypoint.functions.0x82D78F58]
+name = "sub_82D78F58"
+
+[entrypoint.functions.0x82D78F60]
+name = "sub_82D78F60"
+
+[entrypoint.functions.0x82D78F68]
+name = "sub_82D78F68"
+
+[entrypoint.functions.0x82D78F70]
+name = "sub_82D78F70"
+
+[entrypoint.functions.0x82D790C8]
+name = "sub_82D790C8"
+
+[entrypoint.functions.0x82D790D0]
+name = "sub_82D790D0"
+
+[entrypoint.functions.0x82D7AC90]
+name = "sub_82D7AC90"
+
+[entrypoint.functions.0x82D7AC98]
+name = "sub_82D7AC98"
+
+[entrypoint.functions.0x82D7ACA0]
+name = "sub_82D7ACA0"
+
+[entrypoint.functions.0x82D7ACA8]
+name = "sub_82D7ACA8"
+
+[entrypoint.functions.0x82D7ACB0]
+name = "sub_82D7ACB0"
+
+[entrypoint.functions.0x82D7ACB8]
+name = "sub_82D7ACB8"
+
+[entrypoint.functions.0x82D7ACC0]
+name = "sub_82D7ACC0"
+
+[entrypoint.functions.0x82D7ACC8]
+name = "sub_82D7ACC8"
+
+[entrypoint.functions.0x82D7AD48]
+name = "sub_82D7AD48"
+
+[entrypoint.functions.0x82D7AD50]
+name = "sub_82D7AD50"
+
+# AWillowWeaponexecToggleZoomDebug
+[entrypoint.functions.0x82DAFB70]
+name = "sub_82DAFB70"
+
+# AWillowWeaponexecIsZoomDebugEnabled
+[entrypoint.functions.0x82DAFB98]
+name = "sub_82DAFB98"
+
+# AWillowWeaponexecIsZoomSocketsDebugEnabled
+[entrypoint.functions.0x82DAFBB8]
+name = "sub_82DAFBB8"
+
+# AWillowWeaponexecRecomputeAttributeBaseValues
+[entrypoint.functions.0x82DB0A70]
+name = "sub_82DB0A70"
+
+# AWillowWeaponexecChooseRandomNameParts
+[entrypoint.functions.0x82DB0D70]
+name = "sub_82DB0D70"
+
+# AWillowWeaponexecToggleAllPartsDebug
+[entrypoint.functions.0x82DB0E30]
+name = "sub_82DB0E30"
+
+# AWillowWeaponexecIsAllPartsDebugEnabled
+[entrypoint.functions.0x82DB0E58]
+name = "sub_82DB0E58"
+
+# AWillowWeaponexecShakeView
+[entrypoint.functions.0x82DB1270]
+name = "sub_82DB1270"
+
+# AWillowWeaponexecPlayFiringSound
+[entrypoint.functions.0x82DB1280]
+name = "sub_82DB1280"
+
+# AWillowWeaponexecPlayStoppedFiringSound
+[entrypoint.functions.0x82DB1290]
+name = "sub_82DB1290"
+
+# AWillowWeaponexecUpdateVisibleAmmoBones
+[entrypoint.functions.0x82DB15B0]
+name = "sub_82DB15B0"
+
+# AWillowWeaponexecbZoomed
+[entrypoint.functions.0x82DB1968]
+name = "sub_82DB1968"
+
+# AWillowWeaponexecGetZoomBasisTime
+[entrypoint.functions.0x82DB1B38]
+name = "sub_82DB1B38"
+
+# AWillowWeaponexecNotifyWeaponBoneControlFiredShot
+[entrypoint.functions.0x82DB2648]
+name = "sub_82DB2648"
+
+# AWillowWeaponexecNotifyWeaponBoneControlStoppedFiring
+[entrypoint.functions.0x82DB2658]
+name = "sub_82DB2658"
+
+# AWillowWeaponexecGetBarrelSpinMode
+[entrypoint.functions.0x82DB2668]
+name = "sub_82DB2668"
+
+# AWillowWeaponexecGetBarrelRotationsPerSecondAtFullFireRate
+[entrypoint.functions.0x82DB26B8]
+name = "sub_82DB26B8"
+
+# AWillowWeaponexecLockOnInProgress
+[entrypoint.functions.0x82DB2C20]
+name = "sub_82DB2C20"
+
+# AWillowWeaponexecGetLockOnRequiredTime
+[entrypoint.functions.0x82DB2C40]
+name = "sub_82DB2C40"
+
+# AWillowWeaponexecGetLockOnStartTime
+[entrypoint.functions.0x82DB2C78]
+name = "sub_82DB2C78"
+
+# APopulationOpportunityDenexecFindRallyPoints
+[entrypoint.functions.0x82DD7568]
+name = "sub_82DD7568"
+
+# APopulationOpportunityDenexecTriggerProvokedEvents
+[entrypoint.functions.0x82DD7760]
+name = "sub_82DD7760"
+
+
+# 2026-11-22 Confirm Character -> gameplay load gap (borderlands_855.log:1336):
+# MISSING_FUNC 0x8263DE30 (AWillowInventoryexecInitializeAttributeSlotsForNameParts)
+# + 5 sibling unregistered AWillowInventoryexec* functions.
+# AWillowInventoryexecToggleLevelRequirementsDebug
+[entrypoint.functions.0x8263D230]
+name = "sub_8263D230"
+
+# AWillowInventoryexecIsLevelRequirementsDebugEnabled
+[entrypoint.functions.0x8263D258]
+name = "sub_8263D258"
+
+# AWillowInventoryexecGetMonetaryValue
+[entrypoint.functions.0x8263D8B0]
+name = "sub_8263D8B0"
+
+# AWillowInventoryexecToggleFindMissingAttributeSlotPresentationsDebugEnabled
+[entrypoint.functions.0x8263DD20]
+name = "sub_8263DD20"
+
+# AWillowInventoryexecIsFindMissingAttributeSlotPresentationsDebugEnabled
+[entrypoint.functions.0x8263DD48]
+name = "sub_8263DD48"
+
+# AWillowInventoryexecInitializeAttributeSlotsForNameParts
+[entrypoint.functions.0x8263DE30]
+name = "sub_8263DE30"
+
+
+# 2026-11-22 Confirm Character -> gameplay load gap (borderlands_854.1.log:51061):
+# UWillowInventoryDefinitionexecGetAttributeSlotMaxActivated (lone UNREG in 0x8397709C..C4).
+[entrypoint.functions.0x8263C6E0]
+name = "sub_8263C6E0"
+
+
+# 2026-11-22 Confirm Character -> gameplay load gaps (bl853.log:18927-18928):
+# 0x82E2B600 + vtable 0x822BC558..0x822BCA0C, 0x82DB4DE8 (AWillowItemexecComputeValueOfParts)
+# + sibling AWillowItemexec* pairs + tail targets.
+# AWillowItemexecRecomputeAttributeBaseValues
+[entrypoint.functions.0x82DB4AD8]
+name = "sub_82DB4AD8"
+
+# AWillowItemexecChooseRandomNameParts
+[entrypoint.functions.0x82DB4C58]
+name = "sub_82DB4C58"
+
+# AWillowItemexecToggleAllPartsDebug
+[entrypoint.functions.0x82DB4D18]
+name = "sub_82DB4D18"
+
+# AWillowItemexecIsAllPartsDebugEnabled
+[entrypoint.functions.0x82DB4D40]
+name = "sub_82DB4D40"
+
+# AWillowItemexecComputeValueOfParts
+[entrypoint.functions.0x82DB4DE8]
+name = "sub_82DB4DE8"
+
+# AWillowItemexecInitUIStats
+[entrypoint.functions.0x82DB4DF8]
+name = "sub_82DB4DF8"
+
+# AWillowItemexecUpdateUIStateModifierCompareValues
+[entrypoint.functions.0x82DB4E68]
+name = "sub_82DB4E68"
+
+# AWillowItemexecCacheItemCard
+[entrypoint.functions.0x82DB5018]
+name = "sub_82DB5018"
+
+[entrypoint.functions.0x82DF5128]
+name = "sub_82DF5128"
+
+[entrypoint.functions.0x82DF5130]
+name = "sub_82DF5130"
+
+[entrypoint.functions.0x82E2B600]
+name = "sub_82E2B600"
+
+[entrypoint.functions.0x82E2B638]
+name = "sub_82E2B638"
+
+[entrypoint.functions.0x82E2B8A8]
+name = "sub_82E2B8A8"
+
+[entrypoint.functions.0x82E34E28]
+name = "sub_82E34E28"
+
+[entrypoint.functions.0x82E34E68]
+name = "sub_82E34E68"
+
+[entrypoint.functions.0x82E34E78]
+name = "sub_82E34E78"
+
+[entrypoint.functions.0x82E34F90]
+name = "sub_82E34F90"
+
+
+# 2026-11-22 Confirm Character -> gameplay load gap (borderlands_851.1.log:44662):
+# MISSING_FUNC 0x82DBF6E8 (AWillowHUDexecGetHUDMovie) + 7 sibling unregistered
+# AWillowHUDexec* functions from 0x83960000-0x83980000.
+# AWillowHUDexecDrawItemFeedbackInfo
+[entrypoint.functions.0x82DBF108]
+name = "sub_82DBF108"
+
+# AWillowHUDexecDrawSpectatorHud
+[entrypoint.functions.0x82DBF6B8]
+name = "sub_82DBF6B8"
+
+# AWillowHUDexecUpdatePickupParticles
+[entrypoint.functions.0x82DBF6C8]
+name = "sub_82DBF6C8"
+
+# AWillowHUDexecDisplayTargetPopupInfo
+[entrypoint.functions.0x82DBF6D8]
+name = "sub_82DBF6D8"
+
+# AWillowHUDexecGetHUDMovie
+[entrypoint.functions.0x82DBF6E8]
+name = "sub_82DBF6E8"
+
+# AWillowHUDexecGetWeaponScopeMovie
+[entrypoint.functions.0x82DBF700]
+name = "sub_82DBF700"
+
+# AWillowHUDexecDrawAlwaysOnTopItems
+[entrypoint.functions.0x82DBF968]
+name = "sub_82DBF968"
+
+# AWillowHUDexecDrawbShowHUDIsFalseHUD
+[entrypoint.functions.0x82DF4898]
+name = "sub_82DF4898"
+
+
+# 2026-11-21 Confirm Character -> gameplay load gaps (borderlands_850.1.log:48140-48145):
+# 0x82D13ED8 + vtable 0x8226A7A0..0x8226B3C0, 0x82DBFA60, 0x82666130, and active
+# *exec* pairs (AInteractionProxy, USequenceOp, UStatusEffectsComponent,
+# UDownloadableContentManager, UDrunkenBaseComponent).
+[entrypoint.functions.0x825395B0]
+name = "sub_825395B0"
+
+[entrypoint.functions.0x825395E0]
+name = "sub_825395E0"
+
+# UDrunkenBaseComponentexecGenerateRandomNumberSeed
+[entrypoint.functions.0x82666130]
+name = "sub_82666130"
+
+[entrypoint.functions.0x82737C80]
+name = "sub_82737C80"
+
+[entrypoint.functions.0x82739460]
+name = "sub_82739460"
+
+[entrypoint.functions.0x827407A8]
+name = "sub_827407A8"
+
+[entrypoint.functions.0x82740B18]
+name = "sub_82740B18"
+
+[entrypoint.functions.0x82742AC0]
+name = "sub_82742AC0"
+
+[entrypoint.functions.0x82743038]
+name = "sub_82743038"
+
+[entrypoint.functions.0x82743108]
+name = "sub_82743108"
+
+[entrypoint.functions.0x82743AA8]
+name = "sub_82743AA8"
+
+[entrypoint.functions.0x82746408]
+name = "sub_82746408"
+
+[entrypoint.functions.0x82751EE0]
+name = "sub_82751EE0"
+
+[entrypoint.functions.0x82A4CE00]
+name = "sub_82A4CE00"
+
+# UDownloadableContentManagerexecClearDLC
+[entrypoint.functions.0x82A4DC50]
+name = "sub_82A4DC50"
+
+[entrypoint.functions.0x82C3CB88]
+name = "sub_82C3CB88"
+
+[entrypoint.functions.0x82C3CD20]
+name = "sub_82C3CD20"
+
+[entrypoint.functions.0x82C3CDB0]
+name = "sub_82C3CDB0"
+
+[entrypoint.functions.0x82C3CDC0]
+name = "sub_82C3CDC0"
+
+[entrypoint.functions.0x82C3CED8]
+name = "sub_82C3CED8"
+
+[entrypoint.functions.0x82C3CEE8]
+name = "sub_82C3CEE8"
+
+[entrypoint.functions.0x82C3CF60]
+name = "sub_82C3CF60"
+
+[entrypoint.functions.0x82C3CF70]
+name = "sub_82C3CF70"
+
+[entrypoint.functions.0x82C3CF80]
+name = "sub_82C3CF80"
+
+[entrypoint.functions.0x82C3CF90]
+name = "sub_82C3CF90"
+
+[entrypoint.functions.0x82C3CFA8]
+name = "sub_82C3CFA8"
+
+[entrypoint.functions.0x82C3CFB8]
+name = "sub_82C3CFB8"
+
+[entrypoint.functions.0x82C3CFC8]
+name = "sub_82C3CFC8"
+
+[entrypoint.functions.0x82C3CFD8]
+name = "sub_82C3CFD8"
+
+[entrypoint.functions.0x82C3CFE8]
+name = "sub_82C3CFE8"
+
+[entrypoint.functions.0x82C3CFF8]
+name = "sub_82C3CFF8"
+
+[entrypoint.functions.0x82C3D018]
+name = "sub_82C3D018"
+
+[entrypoint.functions.0x82C3D028]
+name = "sub_82C3D028"
+
+[entrypoint.functions.0x82C3D038]
+name = "sub_82C3D038"
+
+[entrypoint.functions.0x82C3D098]
+name = "sub_82C3D098"
+
+[entrypoint.functions.0x82C3D0B8]
+name = "sub_82C3D0B8"
+
+[entrypoint.functions.0x82C3D0C8]
+name = "sub_82C3D0C8"
+
+[entrypoint.functions.0x82C5CEC0]
+name = "sub_82C5CEC0"
+
+[entrypoint.functions.0x82CE5A88]
+name = "sub_82CE5A88"
+
+[entrypoint.functions.0x82CE7070]
+name = "sub_82CE7070"
+
+[entrypoint.functions.0x82CEAFA0]
+name = "sub_82CEAFA0"
+
+[entrypoint.functions.0x82CEBE60]
+name = "sub_82CEBE60"
+
+[entrypoint.functions.0x82CEC7D0]
+name = "sub_82CEC7D0"
+
+[entrypoint.functions.0x82CEC908]
+name = "sub_82CEC908"
+
+[entrypoint.functions.0x82CEECB0]
+name = "sub_82CEECB0"
+
+[entrypoint.functions.0x82CEEE98]
+name = "sub_82CEEE98"
+
+[entrypoint.functions.0x82CEF0A0]
+name = "sub_82CEF0A0"
+
+[entrypoint.functions.0x82CF1B08]
+name = "sub_82CF1B08"
+
+[entrypoint.functions.0x82CF3A20]
+name = "sub_82CF3A20"
+
+[entrypoint.functions.0x82CF3A28]
+name = "sub_82CF3A28"
+
+[entrypoint.functions.0x82CF3A30]
+name = "sub_82CF3A30"
+
+[entrypoint.functions.0x82CF3A38]
+name = "sub_82CF3A38"
+
+[entrypoint.functions.0x82CF3A40]
+name = "sub_82CF3A40"
+
+[entrypoint.functions.0x82D13ED8]
+name = "sub_82D13ED8"
+
+[entrypoint.functions.0x82D142A8]
+name = "sub_82D142A8"
+
+[entrypoint.functions.0x82D143E0]
+name = "sub_82D143E0"
+
+[entrypoint.functions.0x82D143F0]
+name = "sub_82D143F0"
+
+[entrypoint.functions.0x82D14858]
+name = "sub_82D14858"
+
+[entrypoint.functions.0x82D17740]
+name = "sub_82D17740"
+
+[entrypoint.functions.0x82D17810]
+name = "sub_82D17810"
+
+[entrypoint.functions.0x82D1F5F8]
+name = "sub_82D1F5F8"
+
+[entrypoint.functions.0x82D1F600]
+name = "sub_82D1F600"
+
+[entrypoint.functions.0x82D1F608]
+name = "sub_82D1F608"
+
+[entrypoint.functions.0x82D1F610]
+name = "sub_82D1F610"
+
+[entrypoint.functions.0x82D1F618]
+name = "sub_82D1F618"
+
+[entrypoint.functions.0x82D1F620]
+name = "sub_82D1F620"
+
+[entrypoint.functions.0x82D1F628]
+name = "sub_82D1F628"
+
+[entrypoint.functions.0x82D1F630]
+name = "sub_82D1F630"
+
+[entrypoint.functions.0x82D1F638]
+name = "sub_82D1F638"
+
+[entrypoint.functions.0x82D1F640]
+name = "sub_82D1F640"
+
+[entrypoint.functions.0x82D1F648]
+name = "sub_82D1F648"
+
+[entrypoint.functions.0x82D1F650]
+name = "sub_82D1F650"
+
+[entrypoint.functions.0x82D1F658]
+name = "sub_82D1F658"
+
+[entrypoint.functions.0x82D1F660]
+name = "sub_82D1F660"
+
+[entrypoint.functions.0x82D1F668]
+name = "sub_82D1F668"
+
+[entrypoint.functions.0x82D1F670]
+name = "sub_82D1F670"
+
+[entrypoint.functions.0x82D1F678]
+name = "sub_82D1F678"
+
+[entrypoint.functions.0x82D1F680]
+name = "sub_82D1F680"
+
+[entrypoint.functions.0x82D1F688]
+name = "sub_82D1F688"
+
+[entrypoint.functions.0x82D1F690]
+name = "sub_82D1F690"
+
+[entrypoint.functions.0x82D1F698]
+name = "sub_82D1F698"
+
+[entrypoint.functions.0x82D1F6A0]
+name = "sub_82D1F6A0"
+
+[entrypoint.functions.0x82D1F6A8]
+name = "sub_82D1F6A8"
+
+[entrypoint.functions.0x82D1F6B0]
+name = "sub_82D1F6B0"
+
+[entrypoint.functions.0x82D1F6B8]
+name = "sub_82D1F6B8"
+
+[entrypoint.functions.0x82D1F6C0]
+name = "sub_82D1F6C0"
+
+[entrypoint.functions.0x82D1F6C8]
+name = "sub_82D1F6C8"
+
+[entrypoint.functions.0x82D1F6D0]
+name = "sub_82D1F6D0"
+
+[entrypoint.functions.0x82D1F6D8]
+name = "sub_82D1F6D8"
+
+[entrypoint.functions.0x82D1F6E0]
+name = "sub_82D1F6E0"
+
+[entrypoint.functions.0x82D1F6E8]
+name = "sub_82D1F6E8"
+
+[entrypoint.functions.0x82D1F6F0]
+name = "sub_82D1F6F0"
+
+[entrypoint.functions.0x82D1F6F8]
+name = "sub_82D1F6F8"
+
+[entrypoint.functions.0x82D1F700]
+name = "sub_82D1F700"
+
+[entrypoint.functions.0x82D1F708]
+name = "sub_82D1F708"
+
+[entrypoint.functions.0x82D1F710]
+name = "sub_82D1F710"
+
+[entrypoint.functions.0x82D1F718]
+name = "sub_82D1F718"
+
+[entrypoint.functions.0x82D1F720]
+name = "sub_82D1F720"
+
+[entrypoint.functions.0x82D1F728]
+name = "sub_82D1F728"
+
+[entrypoint.functions.0x82D1F730]
+name = "sub_82D1F730"
+
+[entrypoint.functions.0x82D1F738]
+name = "sub_82D1F738"
+
+[entrypoint.functions.0x82D1FA50]
+name = "sub_82D1FA50"
+
+# UStatusEffectsComponentexecHasActiveStatusEffects
+[entrypoint.functions.0x82DBE518]
+name = "sub_82DBE518"
+
+# UStatusEffectsComponentexecUpdateBodyConsumptionPercent
+[entrypoint.functions.0x82DBEB50]
+name = "sub_82DBEB50"
+
+# UStatusEffectsComponentexecIsEnabled
+[entrypoint.functions.0x82DBEB60]
+name = "sub_82DBEB60"
+
+# UStatusEffectsComponentexecToggleStatusEffectDebug
+[entrypoint.functions.0x82DBEC18]
+name = "sub_82DBEC18"
+
+# UStatusEffectsComponentexecIsStatusEffectDebugEnabled
+[entrypoint.functions.0x82DBED60]
+name = "sub_82DBED60"
+
+# UStatusEffectsComponentexecIsLogOnlyInspectedTargetsEnabled
+[entrypoint.functions.0x82DBED80]
+name = "sub_82DBED80"
+
+# UStatusEffectsComponentexecIsEnableLogSpreadingEnabled
+[entrypoint.functions.0x82DBEDA0]
+name = "sub_82DBEDA0"
+
+# AInteractionProxyexecToggleInteractionDebug
+[entrypoint.functions.0x82DBFA38]
+name = "sub_82DBFA38"
+
+# AInteractionProxyexecIsInteractionDebugEnabled
+[entrypoint.functions.0x82DBFA60]
+name = "sub_82DBFA60"
+
+# UDrunkenBaseComponentexecInit
+[entrypoint.functions.0x82E0C8C8]
+name = "sub_82E0C8C8"
+
+
+# 2026-11-21 Confirm Character -> gameplay load gap (borderlands_849.log:49782):
+# MISSING_FUNC 0x82D21B20 lr=0x82C4F268 plus all 66 other unregistered slots in
+# .rdata vtable 0x8226B3C0..0x8226C00C (0 unregistered tail targets).
+[entrypoint.functions.0x82357840]
+name = "sub_82357840"
+
+[entrypoint.functions.0x823B3D90]
+name = "sub_823B3D90"
+
+[entrypoint.functions.0x82404930]
+name = "sub_82404930"
+
+[entrypoint.functions.0x824049B8]
+name = "sub_824049B8"
+
+[entrypoint.functions.0x8248F328]
+name = "sub_8248F328"
+
+[entrypoint.functions.0x82519EE8]
+name = "sub_82519EE8"
+
+[entrypoint.functions.0x8251AAE0]
+name = "sub_8251AAE0"
+
+[entrypoint.functions.0x8251B8A0]
+name = "sub_8251B8A0"
+
+[entrypoint.functions.0x8251C368]
+name = "sub_8251C368"
+
+[entrypoint.functions.0x8251E928]
+name = "sub_8251E928"
+
+[entrypoint.functions.0x8258B948]
+name = "sub_8258B948"
+
+[entrypoint.functions.0x8258D610]
+name = "sub_8258D610"
+
+[entrypoint.functions.0x8258E258]
+name = "sub_8258E258"
+
+[entrypoint.functions.0x8258FE70]
+name = "sub_8258FE70"
+
+[entrypoint.functions.0x826AF460]
+name = "sub_826AF460"
+
+[entrypoint.functions.0x826B04D8]
+name = "sub_826B04D8"
+
+[entrypoint.functions.0x82744DC8]
+name = "sub_82744DC8"
+
+[entrypoint.functions.0x8274F368]
+name = "sub_8274F368"
+
+[entrypoint.functions.0x82787DF8]
+name = "sub_82787DF8"
+
+[entrypoint.functions.0x8283D570]
+name = "sub_8283D570"
+
+[entrypoint.functions.0x82A4F418]
+name = "sub_82A4F418"
+
+[entrypoint.functions.0x82AA7E70]
+name = "sub_82AA7E70"
+
+[entrypoint.functions.0x82CFA3A8]
+name = "sub_82CFA3A8"
+
+[entrypoint.functions.0x82CFD548]
+name = "sub_82CFD548"
+
+[entrypoint.functions.0x82CFFE38]
+name = "sub_82CFFE38"
+
+[entrypoint.functions.0x82D00778]
+name = "sub_82D00778"
+
+[entrypoint.functions.0x82D027A8]
+name = "sub_82D027A8"
+
+[entrypoint.functions.0x82D02818]
+name = "sub_82D02818"
+
+[entrypoint.functions.0x82D02908]
+name = "sub_82D02908"
+
+[entrypoint.functions.0x82D02910]
+name = "sub_82D02910"
+
+[entrypoint.functions.0x82D07778]
+name = "sub_82D07778"
+
+[entrypoint.functions.0x82D07798]
+name = "sub_82D07798"
+
+[entrypoint.functions.0x82D07BC8]
+name = "sub_82D07BC8"
+
+[entrypoint.functions.0x82D098D0]
+name = "sub_82D098D0"
+
+[entrypoint.functions.0x82D09F88]
+name = "sub_82D09F88"
+
+[entrypoint.functions.0x82D0A648]
+name = "sub_82D0A648"
+
+[entrypoint.functions.0x82D0A660]
+name = "sub_82D0A660"
+
+[entrypoint.functions.0x82D0D638]
+name = "sub_82D0D638"
+
+[entrypoint.functions.0x82D0D890]
+name = "sub_82D0D890"
+
+[entrypoint.functions.0x82D1F170]
+name = "sub_82D1F170"
+
+[entrypoint.functions.0x82D21AE0]
+name = "sub_82D21AE0"
+
+[entrypoint.functions.0x82D21AE8]
+name = "sub_82D21AE8"
+
+[entrypoint.functions.0x82D21AF0]
+name = "sub_82D21AF0"
+
+[entrypoint.functions.0x82D21AF8]
+name = "sub_82D21AF8"
+
+[entrypoint.functions.0x82D21B00]
+name = "sub_82D21B00"
+
+[entrypoint.functions.0x82D21B08]
+name = "sub_82D21B08"
+
+[entrypoint.functions.0x82D21B10]
+name = "sub_82D21B10"
+
+[entrypoint.functions.0x82D21B18]
+name = "sub_82D21B18"
+
+[entrypoint.functions.0x82D21B20]
+name = "sub_82D21B20"
+
+[entrypoint.functions.0x82D21B28]
+name = "sub_82D21B28"
+
+[entrypoint.functions.0x82D21B30]
+name = "sub_82D21B30"
+
+[entrypoint.functions.0x82D21B38]
+name = "sub_82D21B38"
+
+[entrypoint.functions.0x82D21B40]
+name = "sub_82D21B40"
+
+[entrypoint.functions.0x82D21B48]
+name = "sub_82D21B48"
+
+[entrypoint.functions.0x82D21B50]
+name = "sub_82D21B50"
+
+[entrypoint.functions.0x82D21B58]
+name = "sub_82D21B58"
+
+[entrypoint.functions.0x82D21B60]
+name = "sub_82D21B60"
+
+[entrypoint.functions.0x82D21B68]
+name = "sub_82D21B68"
+
+[entrypoint.functions.0x82D21B70]
+name = "sub_82D21B70"
+
+[entrypoint.functions.0x82D21B78]
+name = "sub_82D21B78"
+
+[entrypoint.functions.0x82D21B80]
+name = "sub_82D21B80"
+
+[entrypoint.functions.0x82D21B88]
+name = "sub_82D21B88"
+
+[entrypoint.functions.0x82D21B90]
+name = "sub_82D21B90"
+
+[entrypoint.functions.0x82D225C8]
+name = "sub_82D225C8"
+
+[entrypoint.functions.0x82D25C78]
+name = "sub_82D25C78"
+
+[entrypoint.functions.0x82D77020]
+name = "sub_82D77020"
+
+[entrypoint.functions.0x82D90008]
+name = "sub_82D90008"
+
+
+
 # 2026-11-21 A/B follow-up 2: after SetDefaultPhysics, the VM invokes another
 # shared native shim. MISSING_FUNC 0x82DF7C60 lr=0x824450D4. Static proof:
 #   0x82DF7C60: lwz r11,0x18(r4); addi r11,r11,1; stw r11,0x18(r4);
