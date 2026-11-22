@@ -33,28 +33,44 @@ ANDROID_HOME=/opt/android-sdk ANDROID_NDK_HOME=/opt/android-sdk/ndk/29.0.1420686
 
 Verify the newly registered symbol(s) appear as `DEFINE_REX_FUNC(sub_XXXXXXXX)` in `generated/default/borderlands_recomp*.cpp`.
 
-## 3. Double-`A` Gameplay-Entry Test
+## 3. State-Driven Gameplay-Entry Test
 
 ```sh
-GP_TIMES="3 8 15 25 35 45" BOOT_WAIT=30 bash tools/test_gameplay_entry.sh /tmp/opencode/<run>
+GP_TIMES="3 8 15 25 35 45" bash tools/test_gameplay_entry.sh /tmp/opencode/<run>
+# Optional: one treatment CVAR and a specific device.
+ADB_SERIAL=30c1f958 BL_TEST_CVAR=bl_a29d08_full BL_TEST_VALUE=false \
+  bash tools/test_gameplay_entry.sh /tmp/opencode/<run>
 ```
 
-`tools/test_gameplay_entry.sh` deterministically:
-1. Ensures `bl_intro_frameskip = true` and `bl_a29d08_full = true` on device `borderlands.toml` (leaving `borderlands.toml.bak-20261121-d78` untouched).
-2. Cold-boots via `tools/start_new_game.sh` (`BOOT_WAIT=30` recommended) to `CLASS SELECT`.
-3. Sends `A1` (`654,1239`) -> captures `confirm_char.png`, then `A2` (`654,1239`) -> captures `gp_<t>s.png` across `GP_TIMES` (stopping early if `pidof` exits) and checks `pidof com.borderlands.recomp`.
-4. Pulls the newest `borderlands_*.log` (plus rotated segments) to `<outdir>/logs/` and prints `[a29d08]`, `[d78]`, `MISSING_FUNC`, `FATAL`, `VK_ERROR_DEVICE_LOST`, and guest AV summaries.
-5. Always force-stops `com.borderlands.recomp` and restores `borderlands.toml` from `borderlands.toml.bak-20261121-d78` (`cmp -s` verified) in its `EXIT` trap.
+`tools/test_gameplay_entry.sh` now:
+1. Copies the current device `borderlands.toml` to the run directory, applies `bl_intro_frameskip = true` and `bl_a29d08_full = true` idempotently, and optionally changes one `BL_TEST_CVAR`. It pulls the effective file back and requires a byte-for-byte match.
+2. Cold-boots through `tools/start_new_game.sh` and `tools/gameplay_watch.py`. Input is sent only after two matching MAIN MENU, CLASS SELECT, or CONFIRM CHARACTER screen classifications; unknown screens and white transitions never receive input. A missed poll is retried only while the same verified source screen remains visible. The app is stopped before the pre-run config is captured, and the launch config is rechecked after the final stop.
+3. Requires a fresh output directory. Captures `ng_intro.png`, `confirm_char.png`, and `gp_<t>s.png` across `GP_TIMES`. `post_confirm` requires the positive blue Windshear Waste intro signature after a delivered confirm; black, loading, launcher, and arbitrary unknown screens do not qualify. Observation timing starts after that signature and records actual as well as scheduled elapsed times. This still does **not** prove gameplay or HUD reach.
+4. Uses `tools/run_log.py` to collect every new/touched log stem and rotation from the run snapshot, writes chronological composites and a manifest, and records machine-readable milestones in `run_result.json`.
+5. Force-stops the app and restores the actual pre-run TOML (not a hardcoded backup), verifying the restored bytes before returning the verdict.
 
-If `VK_ERROR_DEVICE_LOST` (`tu_knl_kgsl.cc:837`) occurs due to device thermal throttling, wait 60–90 s to cool down between runs. If a run wedges before `CLASS SELECT` (`binkwake ok=false` / `WATCHDOGSLEEP` with identical black frames), re-run once.
+`BOOT_WAIT` and fixed START/A delays are no longer used. If `VK_ERROR_DEVICE_LOST` (`tu_knl_kgsl.cc:837`) occurs due to device thermal throttling, wait 60–90 s to cool down between runs. A timeout or `stuck` result is a harness/navigation failure to investigate, not evidence that the game passed.
 
 ## 4. Verify & Milestone Commit
 
-- Run deterministic post-run checks:
+- Require the explicit verdict and milestones:
   ```sh
   bash tools/verify_run.sh /tmp/opencode/<run> [0xADDR ...]
   ```
-- Inspect `<outdir>/ng_intro.png`, `<outdir>/confirm_char.png`, and `<outdir>/gp_*.png` visually.
+  Missing `run_result.json` is legacy **UNVERIFIED** evidence, not a pass. New `MISSING_FUNC` regressions require a baseline; an existing known seed is not automatically treated as a new regression.
+- Inspect `<outdir>/ng_intro.png`, `<outdir>/confirm_char.png`, and `<outdir>/gp_*.png` visually alongside `run_result.json` and the complete log manifest.
 - If new `MISSING_FUNC`s appear, repeat from Step 1.
 - Current frontier (`1546` entries): Windshear Waste 3D intro reached through `+35 s` (`start-881-batch-r2`); next 32-function closure is queued in `borderlands_883.log`.
+
+## 5. Repeated One-CVAR A/B
+
+Use an isolated campaign directory and keep the same APK, driver, data, and observation settings:
+
+```sh
+python3 -B tools/ab_test.py \
+  --cvar bl_a29d08_full --treatment-value false --pairs 2 \
+  --out /tmp/opencode/ab_a29d08
+```
+
+Pair count must be even; two pairs run control → treatment → treatment → control (ABBA). Control omits the override; treatment changes only that CVAR from the common harness config. Names and value types are checked against `src/borderlands_cvars.*`, and the installed device APK must match `build/android/borderlands.apk`. `summary.json` records per-role milestone distributions and per-pair outcomes, effective/restored config hashes, APK identity, and infrastructure validity. Parsed configs must differ in exactly the selected key. A crash, navigator timeout, or milestone failure can be an experiment outcome; an outer harness timeout, config drift, incomplete logs, invalid records, or failed cleanup makes the paired evidence unusable. `post_confirm` remains a blue-intro milestone, not gameplay.
 - On milestone completion (e.g. gameplay HUD / movement / save load), update `docs/VALIDATION.md`, run `pwsh -NoProfile -File scripts/check-publish.ps1 -All`, and commit locally (`git commit`) without pushing.

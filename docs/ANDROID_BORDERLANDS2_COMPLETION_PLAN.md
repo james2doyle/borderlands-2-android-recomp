@@ -305,7 +305,7 @@ Ownership: `tools/rexglue-sdk-android/src/graphics/pipeline/render_target/cache.
 
 ## Phase 4 — Integration and gameplay validation
 
-Run these tests sequentially on the same final candidate. Use `run_test.sh` for cold boots only; for interactive navigation, keep the app running and capture additional screenshots with `adb exec-out screencap -p`.
+Run these tests sequentially on the same final candidate. Use `run_test.sh` for cold boots only; for interactive navigation, keep the app running and capture additional screenshots with `adb exec-out screencap -p`. For the automated NEW GAME path, use the [state-driven gameplay-entry harness](ANDROID_GAMEPLAY_ENTRY_PLAN.md#3-state-driven-gameplay-entry-test): it verifies each source screen, collects complete run logs, restores the pre-run TOML, and emits an explicit milestone verdict. Its `post_confirm` milestone is not a gameplay claim.
 
 1. **Cold boot, three runs:** each reaches the same correct menu. No new `MISSING_FUNC`, `FATAL`, native crash, device-lost error, or unbounded wait appears.
 2. **Menu input:** verify D-pad/stick navigation, accept, cancel, and menu scrolling with a physical controller. Then verify touch controls independently. If using `adb shell input`, prove the action with before/after screenshots rather than assuming the guest received it.

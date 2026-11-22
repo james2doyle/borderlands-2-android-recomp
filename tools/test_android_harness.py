@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Offline integration tests for the Android shell gameplay harness."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+
+
+REPO_TOOLS = Path(__file__).resolve().parent
+ORIGINAL_TOML = "bl_intro_frameskip = false\nbl_a29d08_full = false\n"
+
+FAKE_ADB = r'''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import shutil
+import sys
+
+root = Path(os.environ["FAKE_DEVICE_ROOT"])
+config = root / "borderlands.toml"
+pid = root / "pid"
+args = sys.argv[1:]
+if args[:1] == ["-s"]:
+    args = args[2:]
+
+def out(text=""):
+    sys.stdout.write(text)
+
+if args == ["get-state"]:
+    out("device\n")
+    raise SystemExit(0)
+if args[:2] == ["shell", "am"] and args[2:3] == ["force-stop"]:
+    pid.write_text("")
+    if os.environ.get("FAKE_MUTATE_ON_STOP") == "1" and os.environ.get("EXPECTED_CONFIG"):
+        config.write_text("bl_intro_frameskip = true\nbl_a29d08_full = true\nbl_tampered = true\n")
+    raise SystemExit(0)
+if args[:2] == ["shell", "am"] and args[2:3] == ["start"]:
+    pid.write_text("12345\n")
+    raise SystemExit(0)
+if args[:2] == ["shell", "date"] or (len(args) == 2 and args[0] == "shell" and args[1].startswith("date ")):
+    out("11-22 15:00:00.000\n")
+    raise SystemExit(0)
+if args[:2] == ["shell", "pidof"]:
+    out(pid.read_text() if pid.exists() else "")
+    raise SystemExit(0)
+if args and args[0] == "pull":
+    if args[1].endswith("borderlands.toml"):
+        shutil.copyfile(config, args[2])
+    raise SystemExit(0)
+if args and args[0] == "push":
+    if os.environ.get("FAKE_FAIL_RESTORE") == "1" and args[1].endswith("config.before.toml"):
+        raise SystemExit(1)
+    shutil.copyfile(args[1], config)
+    raise SystemExit(0)
+if args and args[0] == "logcat":
+    raise SystemExit(0)
+raise SystemExit(0)
+'''
+
+FAKE_GAMEPLAY = r'''#!/usr/bin/env python3
+import argparse
+import json
+import os
+from pathlib import Path
+
+p = argparse.ArgumentParser()
+p.add_argument("--out", type=Path, required=True)
+p.add_argument("--target", required=True)
+args, _ = p.parse_known_args()
+args.out.mkdir(parents=True, exist_ok=True)
+mode = os.environ.get("FAKE_GAMEPLAY_MODE", "pass")
+if args.target == "post-confirm" and mode == "stage2-no-result":
+    raise SystemExit(1)
+if args.target == "post-confirm":
+    milestones = ["class_select", "confirm_character", "post_confirm"]
+    observations = [3.0]
+else:
+    milestones = ["main_menu", "class_select"]
+    observations = []
+result = {
+    "status": "passed",
+    "target": args.target,
+    "milestones": milestones,
+    "pid": "12345",
+    "presses": [],
+    "observations": observations,
+    "details": {"message": "fake", "gp_times": observations},
+}
+(args.out / "gameplay_result.json").write_text(json.dumps(result))
+(args.out / "events.jsonl").write_text("{}\n")
+for name in ("ng_before_start.png", "ng_before_a.png", "ng_intro.png",
+             "confirm_char.png", "post_confirm.png", "gp_3s.png"):
+    (args.out / name).write_bytes(b"fake-" + name.encode())
+'''
+
+FAKE_RUN_LOG = r'''#!/usr/bin/env python3
+import json
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+if args and args[0] == "snapshot":
+    out = Path(args[args.index("--out") + 1])
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "log_snapshot.json").write_text(json.dumps({"schema_version": 1}))
+elif args and args[0] == "collect":
+    out = Path(args[args.index("--out") + 1])
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "borderlands_fake.log").write_text("clean\n")
+    (out / "manifest.json").write_text(json.dumps({
+        "status": "complete", "errors": [],
+        "stems": [{"output": "borderlands_fake.log"}],
+    }))
+else:
+    raise SystemExit(2)
+'''
+
+
+class HarnessIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="android-harness-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.tools = self.root / "tools"
+        self.tools.mkdir()
+        for name in ("start_new_game.sh", "test_gameplay_entry.sh", "android_cvar.py"):
+            shutil.copyfile(REPO_TOOLS / name, self.tools / name)
+        self.device = self.root / "device"
+        self.device.mkdir()
+        (self.device / "borderlands.toml").write_text(ORIGINAL_TOML)
+        (self.device / "pid").write_text("")
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.write_executable(self.bin / "adb", FAKE_ADB)
+        self.write_executable(self.tools / "gameplay_watch.py", FAKE_GAMEPLAY)
+        self.write_executable(self.tools / "run_log.py", FAKE_RUN_LOG)
+
+    @staticmethod
+    def write_executable(path, content):
+        path.write_text(content)
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+    def run_harness(self, name="run", extra_env=None, precreate=False):
+        out = self.root / name
+        if precreate:
+            out.mkdir()
+            (out / "config.before.toml").write_text("stale = true\n")
+        env = os.environ.copy()
+        env.update({
+            "PATH": str(self.bin) + os.pathsep + env["PATH"],
+            "FAKE_DEVICE_ROOT": str(self.device),
+            "VERIFY_RUN": "0",
+            "GP_TIMES": "3",
+        })
+        if extra_env:
+            env.update(extra_env)
+        result = subprocess.run(
+            ["bash", str(self.tools / "test_gameplay_entry.sh"), str(out)],
+            env=env, text=True, capture_output=True, check=False, timeout=20)
+        return result, out
+
+    def read_result(self, out):
+        return json.loads((out / "run_result.json").read_text())
+
+    def test_success_restores_original_and_emits_pass(self):
+        completed, out = self.run_harness()
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        result = self.read_result(out)
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(result["milestones"], [
+            "main_menu", "class_select", "confirm_character", "post_confirm"])
+        self.assertTrue(result["config_restore_ok"])
+        self.assertTrue(result["app_stopped"])
+        self.assertTrue(result["log_collection_ok"])
+        self.assertEqual((self.device / "borderlands.toml").read_text(), ORIGINAL_TOML)
+
+    def test_missing_stage_two_result_cannot_reuse_stage_one_pass(self):
+        completed, out = self.run_harness(
+            extra_env={"FAKE_GAMEPLAY_MODE": "stage2-no-result"})
+        self.assertNotEqual(completed.returncode, 0, completed.stdout)
+        self.assertEqual(self.read_result(out)["status"], "harness_error")
+
+    def test_restore_failure_is_nonzero_even_without_verifier(self):
+        completed, out = self.run_harness(extra_env={"FAKE_FAIL_RESTORE": "1"})
+        self.assertNotEqual(completed.returncode, 0, completed.stdout)
+        result = self.read_result(out)
+        self.assertEqual(result["status"], "harness_error")
+        self.assertFalse(result["config_restore_ok"])
+        self.assertFalse(result["details"]["cleaned_up"])
+
+    def test_launch_config_mutation_fails_closed(self):
+        completed, out = self.run_harness(extra_env={"FAKE_MUTATE_ON_STOP": "1"})
+        self.assertNotEqual(completed.returncode, 0, completed.stdout)
+        self.assertEqual(self.read_result(out)["status"], "harness_error")
+
+    def test_nonempty_output_is_rejected_before_adb(self):
+        completed, out = self.run_harness(precreate=True)
+        self.assertEqual(completed.returncode, 64, completed.stdout + completed.stderr)
+        self.assertEqual((out / "config.before.toml").read_text(), "stale = true\n")
+        self.assertFalse((out / "run_result.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

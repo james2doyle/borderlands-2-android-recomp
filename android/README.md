@@ -59,9 +59,14 @@ android/codegen_goty.sh
 
 The legacy-named wrapper uses `borderlands_goty_manifest.toml` and defaults to
 `tools/rexglue-sdk-android/out/linux-amd64/rexglue`; set `REXGLUE` to override
-the host binary. It forces a full run, writes `generated/default/` (gitignored),
-splits the registry, applies required post-codegen branch fixes, and preserves
-unchanged timestamps for incremental builds.
+the host binary. Before touching `generated/previous`, it resolves the XEX from
+the manifest and requires both the documented Borderlands 2 SHA-256 and Title ID
+`0x5454087C`; a valid but different title update therefore fails closed. It then
+forces a full run, writes `generated/default/` (gitignored), splits the registry,
+applies required post-codegen branch fixes, and preserves unchanged timestamps
+for incremental builds. Use `python3 -B tools/xex_info.py --manifest
+borderlands_goty_manifest.toml` for a read-only identity inspection without
+codegen.
 
 ## 3. Build and install
 
@@ -94,6 +99,8 @@ config, saves, shader cache and logs land under
 and the files under that folder. Use `android/run_test.sh 45` to capture a
 screenshot and logs under `artifacts/android/`; it force-stops the app and clears
 logcat, and the capture itself is not proof that the title screen was reached.
+For automated NEW GAME navigation, complete run-log collection, config restoration,
+and milestone verdicts, use the [state-driven gameplay-entry harness](../docs/ANDROID_GAMEPLAY_ENTRY_PLAN.md#3-state-driven-gameplay-entry-test).
 
 ## GPU
 

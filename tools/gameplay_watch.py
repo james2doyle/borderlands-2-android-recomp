@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+"""State-driven Borderlands 2 Android menu/gameplay-entry navigator.
+
+Only sends input on a recognized source screen. Unknown screens and white
+transitions are never clicked. A post_confirm milestone means the post-confirm
+transition was observed while the app stayed alive; it is not a gameplay claim.
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict, dataclass
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+import time
+import traceback
+
+from PIL import Image, ImageStat
+
+import title_watch
+
+ROOT = Path(__file__).resolve().parent.parent
+TARGETS = ("main-menu", "class-select", "confirm-character", "post-confirm")
+TARGET_RANK = {"main-menu": 1, "class-select": 2,
+               "confirm-character": 3, "post-confirm": 4}
+STATE_RANK = {"main_menu": 1, "class_select": 2,
+              "confirm_character": 3, "post_confirm": 4}
+STATE_FILE = {
+    "main_menu": "ng_before_a.png",
+    "class_select": "ng_intro.png",
+    "confirm_character": "confirm_char.png",
+    "post_confirm": "post_confirm.png",
+}
+
+
+@dataclass(frozen=True)
+class ScreenFeatures:
+    warm_center: float
+    warm_outer: float
+    cyan_center: float
+    cyan_outer: float
+    white_center: float
+    mean_luma: float
+    menu_yellow: float
+    class_cyan: float
+    confirm_yellow: float
+    blue_red: float
+
+
+@dataclass(frozen=True)
+class Observation:
+    state: str
+    features: ScreenFeatures
+    luma: list[float]
+
+
+def fraction(im, box, predicate):
+    w, h = im.size
+    x0, y0, x1, y1 = box
+    crop = im.crop((int(x0 * w), int(y0 * h), int(x1 * w), int(y1 * h)))
+    crop = crop.resize((100, 40))
+    px = crop.load()
+    pixels = [px[x, y] for y in range(crop.height) for x in range(crop.width)]
+    return sum(bool(predicate(*p)) for p in pixels) / max(1, len(pixels))
+
+
+def yellow(r, g, b):
+    return r > 140 and g > 105 and b < 150 and r > b + 35 and g > b + 25
+
+
+def light_cyan(r, g, b):
+    return b > 120 and g > 110 and r < 200 and b > r + 5 and g >= r - 5
+
+
+def observe(im):
+    (center, outer, white_center, _white_outer, cyan_center, cyan_outer,
+     luma, mean_luma) = title_watch.features(im)
+    small = im.resize((title_watch.SHOT_W, title_watch.SHOT_H))
+    means = ImageStat.Stat(small).mean
+    features = ScreenFeatures(
+        warm_center=center,
+        warm_outer=outer,
+        cyan_center=cyan_center,
+        cyan_outer=cyan_outer,
+        white_center=white_center,
+        mean_luma=mean_luma,
+        menu_yellow=fraction(im, (0.14, 0.09, 0.29, 0.20), yellow),
+        class_cyan=fraction(im, (0.72, 0.055, 0.87, 0.15), light_cyan),
+        confirm_yellow=fraction(im, (0.14, 0.29, 0.35, 0.38), yellow),
+        blue_red=means[2] - means[0],
+    )
+    return Observation(classify_features(features), features, luma)
+
+
+def classify_features(f):
+    if title_watch.is_title(f.warm_center, f.warm_outer,
+                            f.cyan_center, f.cyan_outer):
+        return "title"
+    # NEW GAME's yellow selection is unique to the main menu; check it before
+    # the noisier cyan ROI so a bright backdrop cannot promote it to CLASS SELECT.
+    if f.menu_yellow > 0.04 and f.class_cyan >= 0.05 and f.confirm_yellow < 0.20:
+        return "main_menu"
+    # The CLASS SELECT title occupies this ROI on both class screens. A blue
+    # intro can fill the same ROI, so reject frames with global blue dominance.
+    class_title = 0.18 <= f.class_cyan <= 0.55 and f.blue_red < 45.0
+    if class_title:
+        return "confirm_character" if f.confirm_yellow > 0.07 else "class_select"
+    if f.mean_luma > 170.0 and f.white_center > 0.45:
+        return "white_flash"
+    return "unknown"
+
+
+def screencap(serial):
+    return title_watch.screencap(serial)
+
+
+def hold_a(args):
+    cmd = title_watch.adb_cmd(
+        args.serial, "shell", "input", "swipe",
+        str(args.a_x), str(args.a_y), str(args.a_x), str(args.a_y),
+        str(args.a_hold_ms),
+    )
+    try:
+        subprocess.run(cmd, check=True,
+                       timeout=max(15.0, args.a_hold_ms / 1000.0 + 10.0))
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        raise title_watch.AdbError(f"A input delivery failed: {exc}") from exc
+
+
+class Navigator:
+    def __init__(self, args):
+        self.args = args
+        self.out = args.out
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.started = time.monotonic()
+        self.deadline = self.started + args.max_seconds
+        self.pid = None
+        self.milestones = []
+        self.presses = []
+        self.press_counts = {}
+        self.last_press = 0.0
+        self.confirm_pressed_at = None
+        self.confirm_luma = None
+        self.confirm_attempt_id = 0
+        self.post_confirmed_at = None
+        self.captured_times = set()
+        self.observation_records = []
+        self.title_runs = 0
+        self.events = []
+        self.last_shot = None
+        self.status = "timeout"
+        self.message = "target not reached"
+        self.final_state = "unknown"
+
+    def elapsed(self):
+        return time.monotonic() - self.started
+
+    def event(self, kind, **fields):
+        row = {"t": round(self.elapsed(), 3), "event": kind, **fields}
+        self.events.append(row)
+        print(json.dumps(row, sort_keys=True), flush=True)
+
+    def add_milestone(self, state):
+        if state not in self.milestones:
+            self.milestones.append(state)
+            self.event("milestone", state=state)
+
+    def alive(self, step):
+        if not self.pid:
+            return True
+        current = title_watch.check_alive(
+            self.args.serial, self.args.package, self.pid,
+            str(self.out), step,
+        )
+        if current:
+            return True
+        self.status = "crashed"
+        self.message = "app exited or restarted during " + step
+        return False
+
+    def capture(self, name):
+        im = screencap(self.args.serial)
+        path = self.out / name
+        im.save(path)
+        self.last_shot = str(path)
+        return im
+
+    def target_reached(self):
+        return self.args.target.replace("-", "_") in self.milestones
+
+    def finish(self, status, message):
+        if status == "passed" and not self.args.dry_run:
+            current_pid = title_watch.game_pid(self.args.serial, self.args.package)
+            if not current_pid or current_pid != self.pid:
+                status = "crashed"
+                message = "app exited or restarted before the pass was recorded"
+        if self.args.dry_run and status == "passed":
+            status = "dry_run"
+        self.status = status
+        self.message = message
+        return status == "passed"
+
+    def run_title_watcher(self):
+        self.title_runs += 1
+        cmd = [
+            sys.executable, "-B", str(ROOT / "tools" / "title_watch.py"),
+            "--out", str(self.out / "title"),
+            "--max-seconds", str(min(self.args.title_timeout,
+                                     max(1, self.deadline - time.monotonic()))),
+            "--package", self.args.package,
+        ]
+        if self.args.serial:
+            cmd += ["--serial", self.args.serial]
+        if self.args.dry_run:
+            cmd += ["--dry-run"]
+        self.event("title_watch_start")
+        result = subprocess.run(cmd, check=False)
+        self.event("title_watch_exit", returncode=result.returncode)
+        return result.returncode
+
+    def fail_title(self, returncode):
+        if returncode == 2:
+            self.finish("crashed", "app exited during title navigation")
+        elif returncode == 3:
+            self.finish("harness_error", "title watcher ADB/harness failure")
+        else:
+            self.finish("timeout", "title watcher did not produce a menu candidate")
+        return self.write_result()
+
+    def press_a(self, state):
+        count = self.press_counts.get(state, 0)
+        if count >= self.args.max_presses_per_state:
+            self.finish("stuck", f"no transition after {count} A presses on {state}")
+            return False
+        self.press_counts[state] = count + 1
+        self.last_press = time.monotonic()
+        if self.args.dry_run:
+            self.event("would_press", button="A", source_state=state,
+                       attempt=count + 1, hold_ms=self.args.a_hold_ms)
+            return True
+        try:
+            hold_a(self.args)
+        except title_watch.AdbError as exc:
+            self.event("input_error", error=str(exc))
+            self.finish("harness_error", str(exc))
+            return False
+        self.event("press", button="A", source_state=state,
+                   attempt=count + 1, hold_ms=self.args.a_hold_ms)
+        self.presses.append({"source_state": state, "button": "A",
+                             "t": round(self.elapsed(), 3)})
+        if state == "confirm_character":
+            # Each delivered confirm starts a new causal attempt. Observations
+            # belong only to the positively identified transition that follows.
+            self.confirm_attempt_id += 1
+            self.confirm_pressed_at = time.monotonic()
+            self.post_confirmed_at = None
+            self.captured_times = set()
+            self.observation_records = []
+        return True
+
+    def capture_observations(self):
+        if self.post_confirmed_at is None or "post_confirm" not in self.milestones:
+            return
+        elapsed = time.monotonic() - self.post_confirmed_at
+        for value in self.args.gp_times:
+            if value not in self.captured_times and elapsed >= value:
+                self.capture(f"gp_{value:g}s.png")
+                self.captured_times.add(value)
+                record = {
+                    "scheduled_seconds": value,
+                    "actual_seconds": round(elapsed, 3),
+                    "confirm_attempt": self.confirm_attempt_id,
+                    "pid": title_watch.game_pid(self.args.serial, self.args.package),
+                }
+                self.observation_records.append(record)
+                self.event("observation", **record)
+
+    def observations_done(self):
+        return set(self.args.gp_times) == self.captured_times
+
+    def run(self):
+        self.pid = title_watch.wait_for_pid(self.args.serial, self.args.package)
+        if not self.pid:
+            self.finish("timeout", "app did not appear during the startup grace period")
+            return self.write_result()
+        self.pid = title_watch.check_alive(
+            self.args.serial, self.args.package, self.pid, str(self.out), "startup")
+        if not self.pid:
+            self.finish("crashed", "app exited during startup")
+            return self.write_result()
+
+        initial_im = screencap(self.args.serial)
+        initial_path = self.out / "ng_before_start.png"
+        if not initial_path.exists():
+            initial_im.save(initial_path)
+            self.last_shot = str(initial_path)
+        initial = observe(initial_im)
+        self.event("initial", state=initial.state, features=asdict(initial.features))
+        if initial.state == "title":
+            self.add_milestone("title")
+        needs_title = initial.state in ("title", "unknown", "white_flash")
+        if needs_title and not self.args.skip_title:
+            title_status = self.run_title_watcher()
+            if title_status != 0:
+                return self.fail_title(title_status)
+            if not self.alive("title watcher"):
+                return self.write_result()
+
+        stable_state = None
+        stable_count = 0
+        while time.monotonic() < self.deadline:
+            if not self.alive("navigation"):
+                break
+            im = screencap(self.args.serial)
+            current = observe(im)
+            self.final_state = current.state
+            if current.state == stable_state:
+                stable_count += 1
+            else:
+                stable_state = current.state
+                stable_count = 1
+            self.event("screen", state=current.state, stable=stable_count,
+                       menu_yellow=round(current.features.menu_yellow, 4),
+                       class_cyan=round(current.features.class_cyan, 4),
+                       confirm_yellow=round(current.features.confirm_yellow, 4))
+
+            if stable_count < self.args.confirm_frames:
+                time.sleep(self.args.interval)
+                continue
+
+            if current.state == "title":
+                if self.args.skip_title or self.title_runs >= 2:
+                    self.finish("stuck", "title card remains after bounded title attempts")
+                    break
+                title_status = self.run_title_watcher()
+                if title_status != 0:
+                    return self.fail_title(title_status)
+                stable_state = None
+                stable_count = 0
+                continue
+
+            if (current.state in STATE_RANK and current.state != "post_confirm"
+                    and current.state not in self.milestones):
+                self.add_milestone(current.state)
+                path = self.out / STATE_FILE[current.state]
+                im.save(path)
+                self.last_shot = str(path)
+
+            if self.target_reached():
+                if self.args.target != "post-confirm" or self.observations_done():
+                    self.finish("passed", "reached " + self.args.target)
+                    break
+
+            if (self.args.target == "post-confirm"
+                    and self.confirm_pressed_at is not None
+                    and "post_confirm" not in self.milestones
+                    and current.state == "unknown"
+                    and current.features.blue_red > 45.0
+                    and time.monotonic() - self.confirm_pressed_at >= 2.0
+                    and self.confirm_luma is not None
+                    and title_watch.changed_fraction(
+                        self.confirm_luma, current.luma) > 0.15):
+                self.add_milestone("post_confirm")
+                self.post_confirmed_at = time.monotonic()
+                self.event("post_confirm_signature", signature="blue_windshear_intro",
+                           confirm_attempt=self.confirm_attempt_id)
+                path = self.out / STATE_FILE["post_confirm"]
+                im.save(path)
+                self.last_shot = str(path)
+
+            if current.state in ("main_menu", "class_select", "confirm_character"):
+                state_rank = STATE_RANK[current.state]
+                if (state_rank < TARGET_RANK[self.args.target]
+                        and time.monotonic() - self.last_press >= self.args.retry_after):
+                    if current.state == "confirm_character":
+                        self.confirm_luma = current.luma
+                    if not self.press_a(current.state):
+                        break
+
+            self.capture_observations()
+            if (self.args.target == "post-confirm"
+                    and "post_confirm" in self.milestones
+                    and self.observations_done()):
+                self.finish("passed", "post-confirm transition observed; gameplay not claimed")
+                break
+            time.sleep(self.args.interval)
+
+        if self.status == "timeout":
+            self.message = (f"target {self.args.target} not reached; "
+                            f"last_state={self.final_state}, milestones={self.milestones}")
+            try:
+                self.capture("timeout.png")
+            except Exception as exc:
+                self.event("timeout_capture_failed", error=str(exc))
+        return self.write_result()
+
+    def write_result(self):
+        pid = None
+        pid_error = None
+        try:
+            pid = title_watch.game_pid(self.args.serial, self.args.package)
+        except title_watch.AdbError as exc:
+            pid_error = str(exc)
+        result = {
+            "status": self.status,
+            "target": self.args.target,
+            "milestones": self.milestones,
+            "pid": pid,
+            "presses": self.presses,
+            "observations": sorted(self.captured_times),
+            "observation_records": self.observation_records,
+            "last_state": self.final_state,
+            "last_screenshot": self.last_shot,
+            "details": {"message": self.message,
+                        "gp_times": self.args.gp_times,
+                        "post_confirm_signature": "blue_windshear_intro",
+                        "pid_error": pid_error},
+            "events": self.events,
+        }
+        path = self.out / "gameplay_result.json"
+        path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n",
+                        encoding="utf-8")
+        (self.out / "events.jsonl").write_text(
+            "".join(json.dumps(e, sort_keys=True) + "\n" for e in self.events),
+            encoding="utf-8")
+        print(json.dumps({k: result[k] for k in
+                          ("status", "target", "milestones", "last_state", "details")},
+                         sort_keys=True), flush=True)
+        return 0 if self.status == "passed" else 1
+
+
+def parse_gp_times(value):
+    if not value.strip():
+        return []
+    try:
+        result = [float(v) for v in value.replace(",", " ").split()]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("GP times must be numbers") from exc
+    if any(not math.isfinite(v) or v < 0 for v in result):
+        raise argparse.ArgumentTypeError("GP times must be finite and nonnegative")
+    return result
+
+
+def build_parser():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--out", type=Path, default=Path("/tmp/opencode/gameplay_watch"))
+    p.add_argument("--target", choices=TARGETS, default="post-confirm")
+    p.add_argument("--serial")
+    p.add_argument("--package", default=title_watch.PACKAGE)
+    p.add_argument("--max-seconds", type=float, default=180.0)
+    p.add_argument("--title-timeout", type=float, default=90.0)
+    p.add_argument("--interval", type=float, default=1.0)
+    p.add_argument("--retry-after", type=float, default=6.0)
+    p.add_argument("--confirm-frames", type=int, default=2)
+    p.add_argument("--max-presses-per-state", type=int, default=3)
+    p.add_argument("--a-x", type=int, default=654)
+    p.add_argument("--a-y", type=int, default=1239)
+    p.add_argument("--a-hold-ms", type=int, default=110)
+    p.add_argument("--gp-times", type=parse_gp_times, default=[3.0, 8.0, 15.0],
+                   help="space/comma-separated post-confirm observation times")
+    p.add_argument("--skip-title", action="store_true",
+                   help="never invoke title_watch; fail rather than clicking an unknown screen")
+    p.add_argument("--dry-run", action="store_true", help="observe only; never send input")
+    p.add_argument("--classify", type=Path, metavar="PNG",
+                   help="classify one offline screenshot and exit")
+    p.add_argument("--selftest", action="store_true")
+    return p
+
+
+def selftest():
+    base = dict(warm_center=0.0, warm_outer=0.0, cyan_center=0.0,
+                cyan_outer=0.0, white_center=0.0, mean_luma=50.0,
+                menu_yellow=0.0, class_cyan=0.0, confirm_yellow=0.0,
+                blue_red=17.0)
+    cases = [
+        ({"warm_center": 0.088}, "title"),
+        ({"menu_yellow": 0.1022, "class_cyan": 0.0968}, "main_menu"),
+        ({"menu_yellow": 0.1022, "class_cyan": 0.30}, "main_menu"),
+        ({"menu_yellow": 0.2677, "class_cyan": 0.0, "confirm_yellow": 0.7185}, "unknown"),
+        ({"class_cyan": 0.3157}, "class_select"),
+        ({"class_cyan": 0.318, "confirm_yellow": 0.2238}, "confirm_character"),
+        ({"class_cyan": 0.6773, "blue_red": 85.8}, "unknown"),
+        ({"mean_luma": 200.0, "white_center": 0.8}, "white_flash"),
+        ({}, "unknown"),
+    ]
+    for changes, expected in cases:
+        values = dict(base)
+        values.update(changes)
+        actual = classify_features(ScreenFeatures(**values))
+        if actual != expected:
+            raise AssertionError(f"{changes}: expected {expected}, got {actual}")
+    if parse_gp_times("3, 8 15") != [3.0, 8.0, 15.0]:
+        raise AssertionError("GP time parsing")
+    print(f"selftest: {len(cases) + 1} checks passed")
+    return 0
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    if args.selftest:
+        return selftest()
+    if args.classify:
+        current = observe(Image.open(args.classify).convert("RGB"))
+        print(json.dumps({"state": current.state,
+                          "features": asdict(current.features)}, indent=2))
+        return 0
+    timings = (args.max_seconds, args.title_timeout, args.interval,
+               args.retry_after, args.a_hold_ms)
+    if (not all(math.isfinite(float(value)) for value in timings)
+            or any(value <= 0 for value in timings)):
+        raise SystemExit("all timing values must be finite and positive")
+    if args.confirm_frames < 1 or args.max_presses_per_state < 1:
+        raise SystemExit("confirm-frames and max-presses-per-state must be positive")
+    navigator = Navigator(args)
+    try:
+        return navigator.run()
+    except Exception as exc:
+        # A transport or capture failure must still leave a fresh machine-
+        # readable failure instead of a stale/passed stage result.
+        navigator.event("harness_error", error=str(exc))
+        navigator.finish("harness_error", f"{type(exc).__name__}: {exc}")
+        (navigator.out / "exception.txt").write_text(
+            traceback.format_exc(), encoding="utf-8")
+        return navigator.write_result()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

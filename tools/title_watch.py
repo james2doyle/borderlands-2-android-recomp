@@ -36,12 +36,17 @@ Usage:
 """
 import argparse
 import io
+import math
 import os
 import subprocess
 import sys
 import time
 
 from PIL import Image
+
+
+class AdbError(RuntimeError):
+    pass
 
 SHOT_W, SHOT_H = 200, 90
 START_X, START_Y = 194, 1240
@@ -50,7 +55,7 @@ PACKAGE = "com.borderlands.recomp"
 
 
 def adb_cmd(serial, *args):
-    cmd = ["adb"]
+    cmd = [os.environ.get("ADB", "adb")]
     if serial:
         cmd += ["-s", serial]
     return cmd + list(args)
@@ -59,9 +64,12 @@ def adb_cmd(serial, *args):
 def hold_start(serial, x, y, ms):
     # The title/menu only register a sustained START, not a quick keyevent.
     # A zero-distance swipe is Android's long-press injection.
-    subprocess.run(adb_cmd(serial, "shell", "input", "swipe",
-                           str(x), str(y), str(x), str(y), str(ms)),
-                   check=False)
+    try:
+        subprocess.run(adb_cmd(serial, "shell", "input", "swipe",
+                               str(x), str(y), str(x), str(y), str(ms)),
+                       check=True, timeout=max(15.0, ms / 1000.0 + 10.0))
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        raise AdbError(f"START input delivery failed: {exc}") from exc
 
 
 def sh(*args, **kwargs):
@@ -69,15 +77,32 @@ def sh(*args, **kwargs):
 
 
 def game_pid(serial, package=PACKAGE):
-    res = subprocess.run(adb_cmd(serial, "shell", "pidof", package),
-                         capture_output=True, text=True)
+    try:
+        res = subprocess.run(adb_cmd(serial, "shell", "pidof", package),
+                             capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise AdbError(f"pidof failed: {exc}") from exc
+    if res.returncode == 1 and not res.stdout.strip() and not res.stderr.strip():
+        return None
+    if res.returncode != 0:
+        raise AdbError(f"pidof failed: {res.stderr.strip() or res.stdout.strip()}")
     pid = res.stdout.strip()
     return pid.split()[0] if pid else None
 
 
+def wait_for_pid(serial, package=PACKAGE, timeout=15.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        pid = game_pid(serial, package)
+        if pid:
+            return pid
+        time.sleep(0.5)
+    return None
+
+
 def dump_crash_tail(serial, out_dir):
     res = subprocess.run(adb_cmd(serial, "logcat", "-d", "-t", "200"),
-                         capture_output=True, text=True, errors="replace")
+                         capture_output=True, text=True, errors="replace", timeout=10)
     hits = [
         line for line in res.stdout.splitlines()
         if any(k in line for k in (
@@ -109,7 +134,7 @@ def check_alive(serial, package, expected_pid, out_dir, step):
 
 
 def screencap(serial):
-    png = sh(*adb_cmd(serial, "exec-out", "screencap", "-p")).stdout
+    png = sh(*adb_cmd(serial, "exec-out", "screencap", "-p"), timeout=20).stdout
     return Image.open(io.BytesIO(png)).convert("RGB")
 
 
@@ -170,13 +195,23 @@ def main():
     ap.add_argument("--hold-ms", type=int, default=START_HOLD_MS)
     ap.add_argument("--interval", type=float, default=1.2)
     ap.add_argument("--max-seconds", type=float, default=240.0)
+    ap.add_argument("--max-presses", type=int, default=4)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--no-exit", action="store_true",
                     help="keep watching until max-seconds (still presses only on the title)")
     args = ap.parse_args()
+    timings = (args.interval, args.max_seconds, args.hold_ms)
+    if (not all(math.isfinite(float(v)) for v in timings)
+            or args.interval <= 0 or args.max_seconds <= 0
+            or args.hold_ms <= 0 or args.max_presses < 1):
+        ap.error("interval/max-seconds/hold-ms must be positive; max-presses >= 1")
 
     os.makedirs(args.out, exist_ok=True)
-    pid = check_alive(args.serial, args.package, None, args.out, "startup")
+    pid = wait_for_pid(args.serial, args.package)
+    if not pid:
+        print("launch timeout: package did not appear", flush=True)
+        return 2
+    pid = check_alive(args.serial, args.package, pid, args.out, "startup")
     if not pid:
         return 2
     start = time.monotonic()
@@ -191,12 +226,7 @@ def main():
         n += 1
         if not check_alive(args.serial, args.package, pid, args.out, "loop #%d" % n):
             return 2
-        try:
-            im = screencap(args.serial)
-        except subprocess.CalledProcessError as e:
-            print("screencap failed:", e, flush=True)
-            time.sleep(args.interval)
-            continue
+        im = screencap(args.serial)
         (center, outer, white_center, white_outer, cyan_center, cyan_outer, luma,
          mean_luma) = features(im)
         change = changed_fraction(last_luma, luma) if last_luma is not None else 0.0
@@ -209,6 +239,9 @@ def main():
         if title:
             stable = 0
             menu_like = 0
+            if not args.dry_run and presses >= args.max_presses:
+                print(f"title input limit reached ({presses} START presses)", flush=True)
+                return 1
             if not args.dry_run:
                 im.save(os.path.join(args.out, "title_%02d.png" % (presses + 1)))
                 hold_start(args.serial, args.start_x, args.start_y, args.hold_ms)
@@ -226,18 +259,31 @@ def main():
                     return 2
                 im2 = screencap(args.serial)
                 c2, o2, wc2, wo2, cc2, co2, l2, m2 = features(im2)
+                last_luma = l2
                 if is_title(c2, o2, cc2, co2):
                     time.sleep(1.8)
                     if not check_alive(args.serial, args.package, pid, args.out,
                                        "before second press"):
                         return 2
+                    # The menu can appear during this wait. Require the title
+                    # immediately before the second START, not only at t+1.2s.
+                    im3 = screencap(args.serial)
+                    c3, o3, wc3, wo3, cc3, co3, l3, m3 = features(im3)
+                    if not is_title(c3, o3, cc3, co3):
+                        print("  -> title gone before second press; second withheld", flush=True)
+                        last_luma = l3
+                        time.sleep(args.interval)
+                        continue
+                    if presses >= args.max_presses:
+                        print(f"title input limit reached ({presses} START presses)", flush=True)
+                        return 1
                     hold_start(args.serial, args.start_x, args.start_y, args.hold_ms)
                     presses += 1
+                    last_luma = l3
                     print("  -> still title; held START again at the 3 s mark (press #%d)"
                           % presses, flush=True)
                 else:
                     print("  -> title gone after first press; second press withheld", flush=True)
-                last_luma = l2
             time.sleep(args.interval)
             continue
         # Candidate exits (never press here): a static screen, or the teal/black
@@ -279,4 +325,9 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (AdbError, OSError, subprocess.CalledProcessError,
+            subprocess.TimeoutExpired) as exc:
+        print(f"harness/ADB error: {exc}", file=sys.stderr, flush=True)
+        sys.exit(3)

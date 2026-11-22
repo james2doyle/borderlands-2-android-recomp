@@ -11,8 +11,21 @@ REXGLUE=${REXGLUE:-$ROOT/tools/rexglue-sdk-android/out/linux-amd64/rexglue}
 OUT=$ROOT/generated/default
 PREV=$ROOT/generated/previous
 
-[ -x "$REXGLUE" ] || { echo "missing host rexglue: $REXGLUE" >&2; exit 1; }
 [ -f "$MANIFEST" ] || { echo "missing manifest: $MANIFEST" >&2; exit 1; }
+
+# Refuse a valid but unsupported XEX before replacing generated/previous.
+# Both checks are required: Title ID alone cannot identify the exact build.
+BL2_XEX_SHA256=0C30B8D4B842D5CC4ADCE35826129B9E1EFE1055A7DDCF28194511B45898AF16
+BL2_XEX_TITLE_ID=0x5454087C
+echo "== XEX identity preflight =="
+if ! python3 "$ROOT/tools/xex_info.py" --manifest "$MANIFEST" \
+    --expect-sha256 "$BL2_XEX_SHA256" \
+    --expect-title-id "$BL2_XEX_TITLE_ID"; then
+    echo "XEX identity preflight failed; codegen was not run" >&2
+    exit 1
+fi
+
+[ -x "$REXGLUE" ] || { echo "missing host rexglue: $REXGLUE" >&2; exit 1; }
 
 rm -rf "$PREV"
 if [ -d "$OUT" ]; then

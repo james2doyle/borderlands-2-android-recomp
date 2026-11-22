@@ -1,93 +1,268 @@
 #!/usr/bin/env bash
-# Deterministic Android Borderlands 2 double-A gameplay-entry test harness.
-#
-# Usage: tools/test_gameplay_entry.sh [outdir]
-#
-# Steps:
-#   1. Verifies adb device and baseline borderlands.toml.bak-20261121-d78.
-#   2. Temporarily appends bl_a29d08_full = true (and ensures bl_intro_frameskip = true).
-#   3. Runs tools/start_new_game.sh <outdir> (honor BOOT_WAIT, e.g. 30) to reach CLASS SELECT.
-#   4. Sends double-A (Select Class -> Confirm Character -> Gameplay) and
-#      captures confirm_char.png plus gp_<t>s.png for GP_TIMES (default: "3 8 15").
-#   5. Pulls newest device log(s) to <outdir>/logs/ and summarizes key markers.
-#   6. On EXIT (always), force-stops the app and restores borderlands.toml from
-#      borderlands.toml.bak-20261121-d78 (verified with cmp -s).
-set -euo pipefail
+# Android BL2 state-driven NEW GAME -> CLASS SELECT -> CONFIRM -> blue intro.
+# post_confirm is a positive blue-intro observation, not a gameplay/HUD claim.
+set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${1:-/tmp/opencode/gameplay_entry}
-PKG=com.borderlands.recomp
-HOME_DIR="/sdcard/Android/data/${PKG}/files/home"
-TOML="${HOME_DIR}/borderlands.toml"
-BAK="${HOME_DIR}/borderlands.toml.bak-20261121-d78"
-LOG_DIR="${HOME_DIR}/borderlands/logs"
-A_X=${A_X:-654}
-A_Y=${A_Y:-1239}
+PKG=${PKG:-com.borderlands.recomp}
+ADB_SERIAL=${ADB_SERIAL:-}
+HOME_DIR=/sdcard/Android/data/${PKG}/files/home
+TOML=${HOME_DIR}/borderlands.toml
+GP_TIMES=${GP_TIMES:-3 8 15}
+NAV_MAX_SECONDS=${NAV_MAX_SECONDS:-180}
+TITLE_TIMEOUT=${TITLE_TIMEOUT:-90}
+RETRY_AFTER=${RETRY_AFTER:-6}
 A_HOLD_MS=${A_HOLD_MS:-110}
+BL_TEST_CVAR=${BL_TEST_CVAR:-}
+BL_TEST_VALUE=${BL_TEST_VALUE:-}
+VERIFY_RUN=${VERIFY_RUN:-1}
+BACKUP_CAPTURED=0
+CLEANUP_DONE=0
+CLEANUP_OK=1
+CONFIG_RESTORE_OK=0
+APP_STOPPED=0
+LOG_COLLECTION_OK=1
+CONFIG_BEFORE_SHA=""
+CONFIG_RESTORED_SHA=""
+CLASS_STATUS=1
+NAV_STATUS=1
+CAP_STAGE2=""
+CAP_STAGE2_EVENTS=""
+ADB_BIN=${ADB:-adb}
+ADB_ARGS=()
+[ -n "$ADB_SERIAL" ] && ADB_ARGS=(-s "$ADB_SERIAL")
+adb() { command "$ADB_BIN" "$@"; }
+query_pid() {
+    local output rc
+    : > "$OUT/pidof.stderr"
+    output=$(adb "${ADB_ARGS[@]}" shell pidof "$PKG" 2>"$OUT/pidof.stderr")
+    rc=$?
+    if [ "$rc" -gt 1 ] || [ -s "$OUT/pidof.stderr" ]; then
+        return 1
+    fi
+    printf '%s' "$output"
+}
+SERIAL_ARGS=()
+[ -n "$ADB_SERIAL" ] && SERIAL_ARGS=(--serial "$ADB_SERIAL")
+export PKG ADB_SERIAL NAV_MAX_SECONDS TITLE_TIMEOUT RETRY_AFTER A_HOLD_MS
+export ALLOW_EXISTING_OUT=1
 
+if [ -e "$OUT" ] && [ ! -d "$OUT" ]; then
+    echo "output path is not a directory: $OUT" >&2
+    exit 64
+fi
+if [ -d "$OUT" ]; then
+    shopt -s nullglob dotglob
+    existing=("$OUT"/*)
+    shopt -u nullglob dotglob
+    for path in "${existing[@]}"; do
+        [ "${path##*/}" = "harness.log" ] && continue
+        echo "output directory must be fresh/empty: $OUT (found $path)" >&2
+        exit 64
+    done
+fi
 mkdir -p "$OUT/logs"
 
+stop_app() {
+    adb "${ADB_ARGS[@]}" shell am force-stop "$PKG" >/dev/null 2>&1 || return 1
+    local pid
+    pid=$(query_pid) || return 1
+    [ -z "$pid" ]
+}
+
 cleanup() {
-    set +e
-    adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-    if adb shell "test -f '$BAK'" >/dev/null 2>&1; then
-        adb shell "cp '$BAK' '$TOML' && cmp -s '$TOML' '$BAK'" >/dev/null 2>&1 \
-            && echo "[cleanup] restored borderlands.toml == bak" \
-            || echo "[cleanup] WARNING: failed to restore borderlands.toml" >&2
+    [ "$CLEANUP_DONE" -eq 1 ] && return
+    if stop_app; then
+        APP_STOPPED=1
+    else
+        APP_STOPPED=0
+        CLEANUP_OK=0
+        echo "[cleanup] WARNING: $PKG is still running or ADB failed" >&2
     fi
+    # Keep event capture alive through the verified shutdown, then synchronize
+    # both writers before any file-log collection or result construction.
+    if [ -n "$CAP_STAGE2" ]; then kill "$CAP_STAGE2" 2>/dev/null || true; wait "$CAP_STAGE2" 2>/dev/null || true; fi
+    if [ -n "$CAP_STAGE2_EVENTS" ]; then pkill -P "$CAP_STAGE2_EVENTS" 2>/dev/null || true; kill "$CAP_STAGE2_EVENTS" 2>/dev/null || true; wait "$CAP_STAGE2_EVENTS" 2>/dev/null || true; fi
+    if [ "$BACKUP_CAPTURED" -eq 1 ]; then
+        if adb "${ADB_ARGS[@]}" push "$OUT/config.before.toml" "$TOML" >/dev/null 2>&1             && adb "${ADB_ARGS[@]}" pull "$TOML" "$OUT/config.restored.toml" >/dev/null 2>&1             && cmp -s "$OUT/config.before.toml" "$OUT/config.restored.toml"; then
+            CONFIG_RESTORE_OK=1
+            CONFIG_RESTORED_SHA=$(sha256sum "$OUT/config.restored.toml" | cut -d' ' -f1)
+            echo "[cleanup] restored pre-run borderlands.toml"
+        else
+            CONFIG_RESTORE_OK=0
+            CLEANUP_OK=0
+            echo "[cleanup] WARNING: failed to restore pre-run borderlands.toml" >&2
+        fi
+    fi
+    CLEANUP_DONE=1
 }
 trap cleanup EXIT
 
-adb get-state >/dev/null
-adb shell "test -f '$BAK'" || { echo "missing baseline backup: $BAK" >&2; exit 1; }
+adb "${ADB_ARGS[@]}" get-state >/dev/null || exit 2
+stop_app || { echo "could not stop $PKG before capturing config" >&2; exit 2; }
+adb "${ADB_ARGS[@]}" pull "$TOML" "$OUT/config.before.toml" >/dev/null || exit 2
+BACKUP_CAPTURED=1
+CONFIG_BEFORE_SHA=$(sha256sum "$OUT/config.before.toml" | cut -d' ' -f1)
 
-adb shell "
-    if ! grep -q '^bl_intro_frameskip *= *true' '$TOML'; then
-        printf '\nbl_intro_frameskip = true\n' >> '$TOML'
+if [ -n "$BL_TEST_CVAR" ] || [ -n "$BL_TEST_VALUE" ]; then
+    if [ -z "$BL_TEST_CVAR" ] || [ -z "$BL_TEST_VALUE" ]; then
+        echo "BL_TEST_CVAR and BL_TEST_VALUE must be supplied together" >&2
+        exit 2
     fi
-    if ! grep -q '^bl_a29d08_full *= *true' '$TOML'; then
-        printf 'bl_a29d08_full = true\n' >> '$TOML'
-    fi
-"
+    [[ "$BL_TEST_CVAR" =~ ^bl_[A-Za-z0-9_]+$ ]] || { echo "invalid BL_TEST_CVAR" >&2; exit 2; }
+fi
 
-echo "== step 1: cold boot -> CLASS SELECT =="
+ASSIGN=(--assign bl_intro_frameskip=true --assign bl_a29d08_full=true)
+[ -z "$BL_TEST_CVAR" ] || ASSIGN+=(--assign "$BL_TEST_CVAR=$BL_TEST_VALUE")
+python3 -B "$ROOT/tools/android_cvar.py" --input "$OUT/config.before.toml" --output "$OUT/config.effective.toml" "${ASSIGN[@]}" || exit 2
+adb "${ADB_ARGS[@]}" push "$OUT/config.effective.toml" "$TOML" >/dev/null || exit 2
+adb "${ADB_ARGS[@]}" pull "$TOML" "$OUT/config.device.toml" >/dev/null || exit 2
+cmp -s "$OUT/config.effective.toml" "$OUT/config.device.toml" || {
+    echo "on-device borderlands.toml differs from the effective run config" >&2
+    exit 2
+}
+CONFIG_SHA=$(sha256sum "$OUT/config.effective.toml" | cut -d' ' -f1)
+export EXPECTED_CONFIG="$OUT/config.effective.toml"
+
+echo "== stage 1: verified boot -> CLASS SELECT =="
 bash "$ROOT/tools/start_new_game.sh" "$OUT"
+CLASS_STATUS=$?
+if [ -f "$OUT/gameplay_result.json" ]; then
+    cp "$OUT/gameplay_result.json" "$OUT/class_result.json" || CLASS_STATUS=2
+    if [ -f "$OUT/events.jsonl" ]; then
+        cp "$OUT/events.jsonl" "$OUT/class_events.jsonl" || CLASS_STATUS=2
+    fi
+elif [ "$CLASS_STATUS" -eq 0 ]; then
+    CLASS_STATUS=2
+fi
 
-PID=$(adb shell "pidof $PKG" || true)
-echo "pid_after_start=${PID:-NOT_RUNNING}"
-if [ -z "$PID" ]; then
-    echo "app died before Confirm Character; skipping A taps"
+STAGE2_SINCE=$(adb "${ADB_ARGS[@]}" shell "date '+%m-%d %H:%M:%S.000'") || CLASS_STATUS=2
+[ -n "$STAGE2_SINCE" ] || CLASS_STATUS=2
+if [ "$CLASS_STATUS" -eq 0 ]; then
+    echo "== stage 2: verified CLASS SELECT -> CONFIRM -> blue intro =="
+    rm -f "$OUT/gameplay_result.json" "$OUT/events.jsonl" "$OUT/final_result.json"
+    timeout "$NAV_MAX_SECONDS" adb "${ADB_ARGS[@]}" logcat -T "$STAGE2_SINCE" -v threadtime Borderlands:V '*:S' >> "$OUT/button.log" 2>&1 &
+    CAP_STAGE2=$!
+    ( adb "${ADB_ARGS[@]}" logcat -T "$STAGE2_SINCE" -v threadtime 2>/dev/null | grep --line-buffered -E 'MISSING_FUNC|FATAL|unregistered function|VK_ERROR_DEVICE_LOST|Unhandled guest|Fatal signal|SIGABRT|SIGSEGV|\[a29d08\]|\[d78\]|MegaIntro|frameskip' >> "$OUT/events.log" ) &
+    CAP_STAGE2_EVENTS=$!
+    python3 -B "$ROOT/tools/gameplay_watch.py" --out "$OUT" --target post-confirm --skip-title --package "$PKG" --max-seconds "$NAV_MAX_SECONDS" --retry-after "$RETRY_AFTER" --a-hold-ms "$A_HOLD_MS" --gp-times "$GP_TIMES" "${SERIAL_ARGS[@]}"
+    NAV_STATUS=$?
 else
-    echo "== step 2: A1 -> Confirm Character =="
-    adb shell input swipe "$A_X" "$A_Y" "$A_X" "$A_Y" "$A_HOLD_MS"
-    sleep 2
-    adb exec-out screencap -p > "$OUT/confirm_char.png"
-
-    echo "== step 3: A2 -> Gameplay entry =="
-    adb shell input swipe "$A_X" "$A_Y" "$A_X" "$A_Y" "$A_HOLD_MS"
-    PREV_T=0
-    for t in ${GP_TIMES:-3 8 15}; do
-        DT=$((t - PREV_T))
-        [ "$DT" -gt 0 ] && sleep "$DT"
-        PREV_T=$t
-        adb exec-out screencap -p > "$OUT/gp_${t}s.png"
-        P=$(adb shell "pidof $PKG" || true)
-        echo "gp_${t}s pid=${P:-NOT_RUNNING}"
-        [ -z "$P" ] && break
-    done
+    NAV_STATUS=$CLASS_STATUS
 fi
+[ ! -f "$OUT/gameplay_result.json" ] || cp "$OUT/gameplay_result.json" "$OUT/final_result.json" || NAV_STATUS=2
 
-echo "== step 4: pull newest log(s) =="
-NEWEST=$(adb shell "ls -t '$LOG_DIR'/borderlands_*.log | head -1" | tr -d '\r')
-if [ -n "$NEWEST" ]; then
-    BASE=$(basename "$NEWEST" .log)
-    for f in $(adb shell "ls '$LOG_DIR'/${BASE}*.log 2>/dev/null" | tr -d '\r'); do
-        adb pull "$f" "$OUT/logs/" >/dev/null
-    done
-    echo "pulled logs -> $OUT/logs/ (primary: $BASE)"
-    grep -nE '\[a29d08\]|\[d78\]|MISSING_FUNC|FATAL|unregistered function|VK_ERROR_DEVICE_LOST|Unhandled guest' \
-        "$OUT/logs/${BASE}"*.log | head -40 || true
-    echo "--- unique MISSING_FUNC ---"
-    grep -hoE 'MISSING_FUNC 0x[0-9A-Fa-f]+ lr=0x[0-9A-Fa-f]+' "$OUT/logs/${BASE}"*.log \
-        | awk '!seen[$0]++' || true
+# Freeze guest writes/rotation before final collection; cleanup repeats this
+# verified stop as a no-op and then restores the original config.
+if ! stop_app; then
+    APP_STOPPED=0
+    CLEANUP_OK=0
 fi
+python3 -B "$ROOT/tools/run_log.py" collect --snapshot "$OUT/log_snapshot.json" --out "$OUT/logs" --adb "$ADB_BIN" "${SERIAL_ARGS[@]}" || LOG_COLLECTION_OK=0
+cleanup
+trap - EXIT
+
+export RESULT_CONFIG_BEFORE_SHA="$CONFIG_BEFORE_SHA"
+export RESULT_CONFIG_RESTORED_SHA="$CONFIG_RESTORED_SHA"
+export RESULT_CONFIG_RESTORE_OK="$CONFIG_RESTORE_OK"
+export RESULT_APP_STOPPED="$APP_STOPPED"
+export RESULT_CLEANUP_DONE="$CLEANUP_DONE"
+export RESULT_CLEANUP_OK="$CLEANUP_OK"
+export RESULT_LOG_COLLECTION_OK="$LOG_COLLECTION_OK"
+export RESULT_CONFIG_SHA="$CONFIG_SHA"
+export RESULT_CLASS_STATUS="$CLASS_STATUS"
+export RESULT_NAV_STATUS="$NAV_STATUS"
+export RESULT_BL_TEST_CVAR="$BL_TEST_CVAR"
+export RESULT_BL_TEST_VALUE="$BL_TEST_VALUE"
+python3 - "$OUT" <<'PY'
+import json
+import os
+from pathlib import Path
+import sys
+
+out = Path(sys.argv[1])
+
+def load(name):
+    path = out / name
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+class_result = load("class_result.json")
+final = load("final_result.json")
+final_details = final.get("details", class_result.get("details", {}))
+if not isinstance(final_details, dict):
+    final_details = {"message": final_details}
+milestones = []
+for item in class_result.get("milestones", []) + final.get("milestones", []):
+    if item not in milestones:
+        milestones.append(item)
+required = ["main_menu", "class_select", "confirm_character", "post_confirm"]
+restore_ok = os.environ["RESULT_CONFIG_RESTORE_OK"] == "1"
+app_stopped = os.environ["RESULT_APP_STOPPED"] == "1"
+cleanup_ok = os.environ["RESULT_CLEANUP_OK"] == "1"
+logs_ok = os.environ["RESULT_LOG_COLLECTION_OK"] == "1"
+class_exit = int(os.environ["RESULT_CLASS_STATUS"])
+nav_exit = int(os.environ["RESULT_NAV_STATUS"])
+fresh_final = bool(final) and final.get("target") == "post-confirm"
+class_pid = class_result.get("pid")
+final_pid = final.get("pid")
+observation_pids = [record.get("pid") for record in final.get("observation_records", [])
+                    if isinstance(record, dict)]
+pids_continuous = bool(class_pid and final_pid and class_pid == final_pid
+                       and not final_details.get("pid_error")
+                       and all(pid == final_pid for pid in observation_pids))
+complete = (fresh_final and class_exit == 0 and nav_exit == 0
+            and all(name in milestones for name in required)
+            and pids_continuous and restore_ok and app_stopped and cleanup_ok and logs_ok)
+status = final.get("status", class_result.get("status", "harness_error"))
+if status in {"passed", "pass", "success"} and not complete:
+    status = "harness_error"
+if not restore_ok or not app_stopped or not cleanup_ok or not logs_ok:
+    status = "harness_error"
+result = {
+    "schema_version": 1,
+    "status": status,
+    "milestones": milestones,
+    "required_milestones": required,
+    "pid": final.get("pid", class_result.get("pid")),
+    "config_sha256": os.environ["RESULT_CONFIG_SHA"],
+    "config_before_sha256": os.environ["RESULT_CONFIG_BEFORE_SHA"],
+    "config_restored_sha256": os.environ["RESULT_CONFIG_RESTORED_SHA"],
+    "config_restore_ok": restore_ok,
+    "app_stopped": app_stopped,
+    "log_collection_ok": logs_ok,
+    "log_dir": "logs",
+    "details": {
+        "message": final_details.get("message", ""),
+        "gp_times": final_details.get("gp_times"),
+        "post_confirm_signature": final_details.get("post_confirm_signature"),
+        "class_exit": class_exit,
+        "navigation_exit": nav_exit,
+        "target": "post-confirm blue Windshear intro (not a gameplay claim)",
+        "fresh_final_result": fresh_final,
+        "pids_continuous": pids_continuous,
+        "treatment": {
+            "name": os.environ["RESULT_BL_TEST_CVAR"] or None,
+            "value": os.environ["RESULT_BL_TEST_VALUE"] or None,
+        },
+        "cleaned_up": os.environ["RESULT_CLEANUP_DONE"] == "1" and cleanup_ok,
+    },
+}
+(out / "run_result.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+print(json.dumps({k: result[k] for k in ("status", "milestones", "required_milestones", "config_restore_ok", "app_stopped", "log_collection_ok")}, sort_keys=True))
+PY
+BUILD_STATUS=$?
+[ "$BUILD_STATUS" -eq 0 ] || exit "$BUILD_STATUS"
+
+if [ "$VERIFY_RUN" != "0" ]; then
+    bash "$ROOT/tools/verify_run.sh" "$OUT"
+    VERIFY_STATUS=$?
+else
+    VERIFY_STATUS=$NAV_STATUS
+fi
+if [ "$CLEANUP_OK" -ne 1 ] || [ "$LOG_COLLECTION_OK" -ne 1 ]; then
+    exit 1
+fi
+exit "$VERIFY_STATUS"

@@ -10,10 +10,10 @@ IMPORTANT: Prefer retrieval-led reasoning over pre-training-led reasoning for Re
 
 ```text
 [Docs & Tools Index]|root: .
-|docs:{REXGLUE_PORT_PLAYBOOK.md (§0-10 historical BL1, §11 current BL2), ANDROID_BORDERLANDS2_COMPLETION_PLAN.md, ANDROID_MENU_RENDERING_PLAN.md, VALIDATION.md}
+|docs:{REXGLUE_PORT_PLAYBOOK.md (§0-10 historical BL1, §11 current BL2), ANDROID_BORDERLANDS2_COMPLETION_PLAN.md, ANDROID_GAMEPLAY_ENTRY_PLAN.md, ANDROID_MENU_RENDERING_PLAN.md, VALIDATION.md}
 |android:{README.md, codegen_goty.sh, build_apk.sh, push_game.sh, run_test.sh, split_registry.py, patches/05-turnip-native-bc1-rebind.patch}
 |src:{borderlands_cvars.h, borderlands_cvars.cpp, hook_registry.cpp, hook_utils.h}
-|tools:{README.md, title_watch.py, reach_menu.sh, despejo_png.py, textura_png.py, gaps/{xex_extract.py, gap_candidates.py, classify.py, finalize.py}}
+|tools:{README.md, title_watch.py, gameplay_watch.py, test_gameplay_entry.sh, test_android_harness.py, ab_test.py, run_log.py, run_log_verify.py, xex_info.py, reach_menu.sh, despejo_png.py, textura_png.py, gaps/{xex_extract.py, gap_candidates.py, classify.py, finalize.py}}
 |scripts:{Play-Setup.ps1, launch_test.ps1, check-publish.ps1}
 ```
 
@@ -24,7 +24,7 @@ IMPORTANT: Prefer retrieval-led reasoning over pre-training-led reasoning for Re
 
 ## Build & Verification
 
-Run only one codegen or build at a time. Both platforms write to `generated/default/`; switching targets invalidates the tree and requires re-running that target's codegen before building. There is no unit-test or CI suite; compile the affected target and run the platform smoke test when game files or the device are available.
+Run only one codegen or build at a time. Both platforms write to `generated/default/`; switching targets invalidates the tree and requires re-running that target's codegen before building. There is no CI suite. Compile affected targets and run platform smoke tests when game files or a device are available; Android harness logic also has offline tests in `tools/test_android_harness.py`, `tools/test_xex_info.py`, `tools/run_log.py --self-test`, `tools/verify_run.sh --self-test`, and `tools/ab_test.py --self-test`.
 
 ### Windows Borderlands 2
 
@@ -52,7 +52,8 @@ android/run_test.sh 45
 - `android/build_apk.sh` configures `build/android/game` only when `build.ninja` is absent; reconfigure after changing toolchain or SDK paths.
 - `build_apk.sh` compiles `tools/rexglue-sdk-android` into `librexgpu-xenos.so` and `librexruntime.so`. Back up `tools/rexglue-sdk-android` with `cp -a` before editing SDK files or running `android/fetch_sdk.sh` (which wipes the destination), and verify packaged SHA-256/BuildID (`unzip -p build/android/borderlands.apk lib/arm64-v8a/librexgpu-xenos.so | sha256sum`) before interpreting runs.
 - `android/run_test.sh` force-stops the app and clears logcat; never run it mid-session.
-- Use `python3 -B tools/title_watch.py --out <dir>` (`--dry-run` to observe without input) to reach the menu. It sends Enter/START only on the verified BL2 title-card cyan signature, re-checks at 1.2 s, and sends a second START at 3 s only if the title card is still up. Always inspect `final_candidate.png` for `MAIN MENU` text before claiming menu reach.
+- Use `python3 -B tools/title_watch.py --out <dir>` (`--dry-run` to observe without input) to reach the menu. It holds START only on the verified warm/yellow BL2 title-card signature (legacy cyan fallback), re-checks at 1.2 s, and sends a second START at 3 s only if the title card is still up. Always inspect `final_candidate.png` for `MAIN MENU` text before claiming menu reach.
+- For NEW GAME testing, use `tools/test_gameplay_entry.sh` and `tools/gameplay_watch.py` as documented in `docs/ANDROID_GAMEPLAY_ENTRY_PLAN.md`. Use fresh output directories. They send input only on verified source screens, collect all touched log stems/rotations, restore the actual pre-run TOML, and write `run_result.json`; `post_confirm` requires the blue Windshear intro and is not a gameplay claim. Use `tools/ab_test.py` for repeated one-CVAR A/B pairs rather than comparing unrelated single runs.
 - For GPU/EDRAM/texture dump inspection, run `python3 -B tools/despejo_png.py --selftest` or `python3 -B tools/textura_png.py --selftest` first.
 
 ## Procedural Workflows

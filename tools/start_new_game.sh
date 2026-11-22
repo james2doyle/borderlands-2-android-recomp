@@ -1,26 +1,9 @@
-#!/bin/bash
-# start_new_game.sh — cold boot to a Borderlands 2 NEW GAME via the exact
-# overlay taps captured from the 2026-11-20 manual run.
-#
-# Captured sequence (device 30c1f958):
-#   launch -> 25.93 s -> START down at raw (137,1195), held ~47 ms
-#   -> 5.11 s -> A down at raw (654,1239), held ~108 ms
-#   -> NEW GAME / MegaIntro
-#
-# The tap coordinates are the raw overlay positions, inside the Java buttons
-# (START bounds [84,1104][305,1356], A bounds [560,1104][812,1356]). The app
-# logs every press as "BTN touch label=... rawX=... rawY=..." on tag
-# Borderlands, so a replay can be checked against this file.
-#
-# Presses are synthesized as short holds, not `input tap`: a tap is only ~2 ms
-# down/up and the guest input poll regularly misses it (the title card stays
-# up). The hold durations below match the captured physical presses. The
-# START->A wait defaults to 7 s because the title->menu transition was still
-# running at the captured 5.1 s on a cold boot; the menu itself is stable.
-#
-# Usage: tools/start_new_game.sh [outdir] [--no-restart]
-#   --no-restart  replay the taps without force-stopping/starting the app
-set -u
+#!/usr/bin/env bash
+# Drive a cold boot to CLASS SELECT using verified screen states, not timers.
+# Usage: tools/start_new_game.sh [fresh-outdir] [--no-restart]
+#   --no-restart  navigate the current app session without force-stopping it
+#   MENU_ONLY=1  stop at MAIN MENU instead of selecting NEW GAME
+set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OUT="${1:-/tmp/opencode/start_new_game}"
@@ -31,76 +14,96 @@ else
     NO_RESTART=0
     [ "${2:-}" = "--no-restart" ] && NO_RESTART=1
 fi
+if [ -e "$OUT" ] && [ ! -d "$OUT" ]; then
+    echo "output path is not a directory: $OUT" >&2
+    exit 64
+fi
+if [ "${ALLOW_EXISTING_OUT:-0}" != "1" ] && [ -d "$OUT" ]; then
+    shopt -s nullglob dotglob
+    existing=("$OUT"/*)
+    shopt -u nullglob dotglob
+    if [ "${#existing[@]}" -ne 0 ]; then
+        echo "output directory must be empty: $OUT" >&2
+        exit 64
+    fi
+fi
 mkdir -p "$OUT"
 
-PKG=com.borderlands.recomp
-BOOT_WAIT=${BOOT_WAIT:-26}
-START_TO_A_WAIT=${START_TO_A_WAIT:-7}
-START_HOLD_MS=${START_HOLD_MS:-50}
+PKG=${PKG:-com.borderlands.recomp}
+ADB_SERIAL=${ADB_SERIAL:-}
+NAV_MAX_SECONDS=${NAV_MAX_SECONDS:-180}
+TITLE_TIMEOUT=${TITLE_TIMEOUT:-90}
+RETRY_AFTER=${RETRY_AFTER:-6}
 A_HOLD_MS=${A_HOLD_MS:-110}
-START_X=${START_X:-137}
-START_Y=${START_Y:-1195}
-A_X=${A_X:-654}
-A_Y=${A_Y:-1239}
+EXPECTED_CONFIG=${EXPECTED_CONFIG:-}
+TOML=/sdcard/Android/data/${PKG}/files/home/borderlands.toml
 CAP=""
-
-# Zero-distance swipe is a timed press: down, hold, up. The guest only sees
-# presses that survive at least one input poll.
-press() {
-    adb shell input swipe "$1" "$2" "$1" "$2" "$3"
+CAP_EVENTS=""
+SERIAL_ARGS=()
+[ -n "$ADB_SERIAL" ] && SERIAL_ARGS=(--serial "$ADB_SERIAL")
+ADB_BIN=${ADB:-adb}
+ADB_ARGS=()
+[ -n "$ADB_SERIAL" ] && ADB_ARGS=(-s "$ADB_SERIAL")
+adb() { command "$ADB_BIN" "$@"; }
+query_pid() {
+    local output rc
+    : > "$OUT/pidof.stderr"
+    output=$(adb "${ADB_ARGS[@]}" shell pidof "$PKG" 2>"$OUT/pidof.stderr")
+    rc=$?
+    if [ "$rc" -gt 1 ] || [ -s "$OUT/pidof.stderr" ]; then
+        return 1
+    fi
+    printf '%s' "$output"
 }
 
+# shellcheck disable=SC2329 # invoked indirectly by the EXIT trap
 cleanup() {
-    [ -n "$CAP" ] && kill "$CAP" 2>/dev/null || true
+    local rc=$?
+    if [ -n "$CAP" ]; then kill "$CAP" 2>/dev/null || true; wait "$CAP" 2>/dev/null || true; fi
+    if [ -n "$CAP_EVENTS" ]; then pkill -P "$CAP_EVENTS" 2>/dev/null || true; kill "$CAP_EVENTS" 2>/dev/null || true; wait "$CAP_EVENTS" 2>/dev/null || true; fi
+    python3 -B "$ROOT/tools/run_log.py" collect --snapshot "$OUT/log_snapshot.json" --out "$OUT/logs" --adb "$ADB_BIN" "${SERIAL_ARGS[@]}" >/dev/null 2>&1 || true
+    return "$rc"
 }
 trap cleanup EXIT
 
 if [ "$NO_RESTART" -eq 0 ]; then
-    echo "== cold boot =="
-    adb shell am force-stop "$PKG"
-    adb logcat -c
-    adb shell am start -n "$PKG/.BorderlandsActivity" >/dev/null
-    echo "launch $(date +%T); waiting ${BOOT_WAIT}s for the menu/title"
+    echo "== stop previous app before log snapshot =="
+    adb "${ADB_ARGS[@]}" shell am force-stop "$PKG" || exit 2
+    PID=$(query_pid) || exit 2
+    [ -z "$PID" ] || { echo "failed to stop $PKG before launch" >&2; exit 2; }
+fi
+
+python3 -B "$ROOT/tools/run_log.py" snapshot --out "$OUT" --package "$PKG" --adb "$ADB_BIN" "${SERIAL_ARGS[@]}" || exit 2
+
+if [ "$NO_RESTART" -eq 0 ]; then
+    if [ -n "$EXPECTED_CONFIG" ]; then
+        adb "${ADB_ARGS[@]}" pull "$TOML" "$OUT/config.launch.toml" >/dev/null || exit 2
+        cmp -s "$EXPECTED_CONFIG" "$OUT/config.launch.toml" || {
+            echo "launch TOML differs from the verified effective config" >&2
+            exit 2
+        }
+    fi
+    adb "${ADB_ARGS[@]}" logcat -c || exit 2
+    adb "${ADB_ARGS[@]}" shell am start -n "$PKG/.BorderlandsActivity" >/dev/null || exit 2
 else
-    echo "== replay without restart; waiting ${BOOT_WAIT}s =="
+    echo "== navigate current session =="
 fi
 
-# Capture only the Java button log here; it is tiny and survives the game's
-# streamtick spam. Game-side lines are pulled separately at the end.
-timeout 120 adb logcat -v threadtime Borderlands:V '*:S' > "$OUT/button.log" 2>&1 &
-CAP=$!
-
-sleep "$BOOT_WAIT"
-adb exec-out screencap -p > "$OUT/ng_before_start.png"
-echo "START press ($START_X,$START_Y) ${START_HOLD_MS}ms $(date +%T)"
-press "$START_X" "$START_Y" "$START_HOLD_MS"
-if [ "${MENU_ONLY:-0}" = "1" ]; then
-    sleep "$START_TO_A_WAIT"
-    adb exec-out screencap -p > "$OUT/menu_only.png"
-    echo "menu-only: stopped after START at $(date +%T)"
-    exit 0
+if [ "${CAPTURE_LOGCAT:-1}" = "1" ]; then
+    timeout "$NAV_MAX_SECONDS" adb "${ADB_ARGS[@]}" logcat -v threadtime Borderlands:V '*:S' > "$OUT/button.log" 2>&1 &
+    CAP=$!
+    ( adb "${ADB_ARGS[@]}" logcat -v threadtime 2>/dev/null | grep --line-buffered -E 'MISSING_FUNC|FATAL|unregistered function|VK_ERROR_DEVICE_LOST|Unhandled guest|Fatal signal|SIGABRT|SIGSEGV|\[a29d08\]|\[d78\]|MegaIntro|frameskip' > "$OUT/events.log" ) &
+    CAP_EVENTS=$!
 fi
-sleep "$START_TO_A_WAIT"
-adb exec-out screencap -p > "$OUT/ng_before_a.png"
-echo "A press ($A_X,$A_Y) ${A_HOLD_MS}ms $(date +%T)"
-press "$A_X" "$A_Y" "$A_HOLD_MS"
-sleep 6
-adb exec-out screencap -p > "$OUT/ng_after_a.png"
-sleep 9
-adb exec-out screencap -p > "$OUT/ng_intro.png"
 
-PID=$(adb shell pidof "$PKG" 2>/dev/null | awk '{print $1}')
-echo "pid=${PID:-<not running>}"
-adb logcat -d -v brief | grep -E "MegaIntro|frameskip|introskip|MISSING_FUNC|FATAL|SIGABRT|feedmov|movieclose" > "$OUT/game.log" 2>/dev/null || true
-adb shell "ls -t /sdcard/Android/data/$PKG/files/home/borderlands/logs 2>/dev/null | head -1" | tr -d '\r' |
-    while read -r f; do
-        [ -n "$f" ] && adb shell "grep -E 'MegaIntro|frameskip|introskip|MISSING_FUNC|feedmov|movieclose' /sdcard/Android/data/$PKG/files/home/borderlands/logs/$f | tail -40" >> "$OUT/game.log"
-    done || true
+TARGET=class-select
+[ "${MENU_ONLY:-0}" = "1" ] && TARGET=main-menu
+ARGS=(--out "$OUT" --target "$TARGET" --package "$PKG" --max-seconds "$NAV_MAX_SECONDS" --title-timeout "$TITLE_TIMEOUT" --retry-after "$RETRY_AFTER" --a-hold-ms "$A_HOLD_MS" --gp-times "" "${SERIAL_ARGS[@]}")
+python3 -B "$ROOT/tools/gameplay_watch.py" "${ARGS[@]}"
+NAV_STATUS=$?
 
-echo "== shots =="
-ls -l "$OUT"/ng_*.png 2>/dev/null || true
-echo "== button log =="
-tail -20 "$OUT/button.log" 2>/dev/null || true
-echo "== game markers =="
-tail -20 "$OUT/game.log" 2>/dev/null || true
-echo "VERIFY BY EYE: ng_before_start should show the menu/title; ng_after_a should enter NEW GAME."
+adb "${ADB_ARGS[@]}" logcat -d -v brief 2>/dev/null | grep -E "MegaIntro|frameskip|introskip|MISSING_FUNC|FATAL|SIGABRT|feedmov|movieclose" > "$OUT/game.log" || true
+
+echo "== navigation status: $NAV_STATUS =="
+echo "Verify gameplay_result.json and captured milestones, not just screenshots."
+exit "$NAV_STATUS"
