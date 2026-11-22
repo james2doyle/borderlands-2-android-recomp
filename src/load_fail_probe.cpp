@@ -226,6 +226,22 @@ REX_HOOK_RAW(sub_8355D4B8) {
   const uint32_t obj = static_cast<uint32_t>(ctx.r3.u64);
   if (REXCVAR_GET(bl_intro_frameskip)) {
     rex::kernel::xboxkrnl::BinkNoteMovieObj(obj);
+    // Synchronous Bink-thread EOS jump: avoids the 5s watchdog race where
+    // Bink overwrites [obj+12] back to frame 32+ and plays all 9480 frames.
+    const uint32_t v200 = ReadGuestU32(obj + 200);
+    const uint32_t v8 = ReadGuestU32(obj + 8);
+    const uint32_t v12 = ReadGuestU32(obj + 12);
+    if (v200 == 1754380u && v8 >= 100u && v12 != 0xFFFFFFFFu && v12 >= 2u && v12 + 2u < v8) {
+      const uint32_t target = v8 - 2u;
+      if (WriteGuestU32(obj + 12, target)) {
+        static std::atomic<uint32_t> s_sync_skip{0};
+        const uint32_t sk = s_sync_skip.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (sk <= 4) {
+          REXKRNL_INFO("[borderlands][frameskip-sync] n={} obj={:08X} [12] {} -> {} [8]={}",
+                       sk, obj, v12, target, v8);
+        }
+      }
+    }
   }
   static std::atomic<uint32_t> s_mov{0};
   const uint32_t n = s_mov.fetch_add(1, std::memory_order_relaxed) + 1;
