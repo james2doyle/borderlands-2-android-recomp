@@ -3022,6 +3022,23 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-11-23 MAIN MENU OPTIONS 0x8304E170/0x825B0780 ADecalManager gap
+# ADecalManagerexecAreDynamicDecalsEnabled
+[entrypoint.functions.0x825B06C0]
+name = "sub_825B06C0"
+
+# ADecalManagerexecClearAllPoolComponents
+[entrypoint.functions.0x825B0780]
+name = "sub_825B0780"
+
+[entrypoint.functions.0x8304E170]
+name = "sub_8304E170"
+
+# tail target
+[entrypoint.functions.0x8304E1A4]
+name = "sub_8304E1A4"
+
+
 # 2026-11-23 class-select character-switch (Zer0/Maya) 0x82AC7FE0/0x82D18F38 gap
 [entrypoint.functions.0x82AC7FE0]
 name = "sub_82AC7FE0"
