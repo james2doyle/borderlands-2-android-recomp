@@ -3022,6 +3022,55 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-11-23 qa-replay-927 gameplay MISSING_FUNC closure
+[entrypoint.functions.0x8252BDD8]
+name = "sub_8252BDD8"
+
+[entrypoint.functions.0x8252BDE0]
+name = "sub_8252BDE0"
+
+[entrypoint.functions.0x82C47B18]
+name = "sub_82C47B18"
+
+[entrypoint.functions.0x82C47B38]
+name = "sub_82C47B38"
+
+[entrypoint.functions.0x82C48B08]
+name = "sub_82C48B08"
+
+[entrypoint.functions.0x82C48D48]
+name = "sub_82C48D48"
+
+[entrypoint.functions.0x82C82F90]
+name = "sub_82C82F90"
+
+[entrypoint.functions.0x82C82FC0]
+name = "sub_82C82FC0"
+
+# tail target
+[entrypoint.functions.0x82C83004]
+name = "sub_82C83004"
+
+[entrypoint.functions.0x82C83020]
+name = "sub_82C83020"
+
+[entrypoint.functions.0x82C83920]
+name = "sub_82C83920"
+
+# tail target
+[entrypoint.functions.0x82C8397C]
+name = "sub_82C8397C"
+
+[entrypoint.functions.0x82C83988]
+name = "sub_82C83988"
+
+[entrypoint.functions.0x830728B0]
+name = "sub_830728B0"
+
+[entrypoint.functions.0x8307B070]
+name = "sub_8307B070"
+
+
 # 2026-11-23 qa-moviestop-fix gameplay MISSING_FUNC closure
 [entrypoint.functions.0x8242BF38]
 name = "sub_8242BF38"

@@ -4034,3 +4034,15 @@ Continues the entry above. Same device/build line, frameskip fast path.
   `borderlands_goty_manifest.toml`, `tomllib` valid), then codegen `60`
   written / `527` unchanged / `8` deleted + `build_apk.sh install`
   rebuilt/installed on `30c1f958`.
+- **`qa-replay-927` gameplay closure (`1996 -> 2011` entries):**
+  `qa-replay-927` (`/tmp/opencode/qa-replay-927`, `replay_927_gameplay.sh`
+  48-action replay of `borderlands_927.log` after `hud_ready`) surfaced 9
+  `MISSING_FUNC`s (`0x8252BDD8`, `0x8252BDE0`, `0x82C48D48`,
+  `0x82C82F90`, `0x82C82FC0`, `0x82C83920`, `0x82C83988`,
+  `0x830728B0`, `0x8307B070`) ending in `UnObj.cpp` `appErrorf`
+  (`0x82C82FC0` `lr=0x82E1132C`); `register_closure.py` registered
+  `1996 -> 2011` entries (`+4` vtable slots, `+2` tail targets
+  `0x82C83004`/`0x82C8397C`), `tomllib` valid; no new `UnresolvedCall`
+  tails (same 28 as the prior run), codegen `52` written / `535`
+  unchanged / `8` deleted + `build_apk.sh install` rebuilt/installed on
+  `30c1f958`.
