@@ -29,6 +29,7 @@ MILESTONE_SCREENSHOTS = {
     "class_select": "ng_intro.png",
     "confirm_character": "confirm_char.png",
     "post_confirm": "post_confirm.png",
+    "gameplay_hud": "gameplay_hud.png",
 }
 MISSING_RE = re.compile(r"MISSING_FUNC\s+(0x[0-9A-Fa-f]+)(?:\s+lr=(0x[0-9A-Fa-f]+))?")
 FATAL_RE = re.compile(
@@ -658,6 +659,20 @@ def _self_tests():
                     json.loads((out / "run_result.json").read_text()), out)
                 self.assertIn("gp_25s.png", required)
                 self.assertNotIn("gp_15s.png", required)
+
+        def test_gameplay_hud_requires_hud_screenshot(self):
+            with tempfile.TemporaryDirectory() as temporary:
+                out = self.fixture(temporary)
+                result_path = out / "run_result.json"
+                result = json.loads(result_path.read_text())
+                result["milestones"] = ["main_menu", "class_select",
+                                        "confirm_character", "post_confirm",
+                                        "gameplay_hud"]
+                result["required_milestones"] = list(result["milestones"])
+                result_path.write_text(json.dumps(result))
+                self.assertEqual(self.check(out), 1)
+                (out / "gameplay_hud.png").write_bytes(b"png:gameplay_hud.png")
+                self.assertEqual(self.check(out), 0)
 
         def test_missing_requires_baseline_for_regression(self):
             with tempfile.TemporaryDirectory() as temporary:

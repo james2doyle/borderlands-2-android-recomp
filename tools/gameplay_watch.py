@@ -4,6 +4,8 @@
 Only sends input on a recognized source screen. Unknown screens and white
 transitions are never clicked. A post_confirm milestone means the post-confirm
 transition was observed while the app stayed alive; it is not a gameplay claim.
+The optional gameplay-hud target additionally requires the engine's own
+``[borderlands][state] hud_ready`` marker from engine_state_probe.cpp.
 """
 
 from __future__ import annotations
@@ -13,6 +15,8 @@ from dataclasses import asdict, dataclass
 import json
 import math
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import time
@@ -23,17 +27,24 @@ from PIL import Image, ImageStat
 import title_watch
 
 ROOT = Path(__file__).resolve().parent.parent
-TARGETS = ("main-menu", "class-select", "confirm-character", "post-confirm")
+TARGETS = ("main-menu", "class-select", "confirm-character", "post-confirm",
+           "gameplay-hud")
 TARGET_RANK = {"main-menu": 1, "class-select": 2,
-               "confirm-character": 3, "post-confirm": 4}
+               "confirm-character": 3, "post-confirm": 4,
+               "gameplay-hud": 5}
 STATE_RANK = {"main_menu": 1, "class_select": 2,
-              "confirm_character": 3, "post_confirm": 4}
+              "confirm_character": 3, "post_confirm": 4,
+              "gameplay_hud": 5}
 STATE_FILE = {
     "main_menu": "ng_before_a.png",
     "class_select": "ng_intro.png",
     "confirm_character": "confirm_char.png",
     "post_confirm": "post_confirm.png",
+    "gameplay_hud": "gameplay_hud.png",
 }
+# engine_state_probe.cpp's transition-only marker; the full line carries
+# hud/movie/pawn/player/hp fields that this navigator does not need to parse.
+HUD_READY_RE = re.compile(r"\[borderlands\]\[state\]\s+hud_ready\b")
 
 
 @dataclass(frozen=True)
@@ -117,6 +128,27 @@ def screencap(serial):
     return title_watch.screencap(serial)
 
 
+def read_hud_ready(path, offset):
+    """Return (hud_ready lines, new offset) for complete lines appended to path."""
+    try:
+        with Path(path).open("rb") as stream:
+            size = stream.seek(0, 2)
+            if size < offset:
+                offset = 0  # the stream was truncated or replaced between polls
+            stream.seek(offset)
+            data = stream.read()
+    except OSError:
+        return [], offset
+    end = data.rfind(b"\n")
+    if end < 0:
+        # Keep the partial tail for the next poll instead of splitting a line.
+        return [], offset
+    complete = data[:end + 1]
+    lines = complete.decode("utf-8", errors="replace").splitlines()
+    return ([line for line in lines if HUD_READY_RE.search(line)],
+            offset + len(complete))
+
+
 def hold_a(args):
     cmd = title_watch.adb_cmd(
         args.serial, "shell", "input", "swipe",
@@ -135,6 +167,10 @@ class Navigator:
         self.args = args
         self.out = args.out
         self.out.mkdir(parents=True, exist_ok=True)
+        self.events_log = (Path(args.events_log) if args.events_log
+                           else self.out / "events.log")
+        self.events_offset = 0
+        self.hud_ready_seen = False
         self.started = time.monotonic()
         self.deadline = self.started + args.max_seconds
         self.pid = None
@@ -190,6 +226,49 @@ class Navigator:
 
     def target_reached(self):
         return self.args.target.replace("-", "_") in self.milestones
+
+    def completion_ready(self):
+        """True when the target and (where claimed) its evidence are complete."""
+        if not self.target_reached():
+            return False
+        if self.args.target in ("post-confirm", "gameplay-hud"):
+            return self.observations_done()
+        return True
+
+    def save_gameplay_hud_shot(self):
+        """Save gameplay_hud.png from the latest capture (or a fresh screencap)."""
+        destination = self.out / STATE_FILE["gameplay_hud"]
+        source = Path(self.last_shot) if self.last_shot else None
+        try:
+            if source is not None and source.is_file() and source != destination:
+                shutil.copyfile(source, destination)
+            else:
+                self.capture(STATE_FILE["gameplay_hud"])
+        except (title_watch.AdbError, OSError) as exc:
+            # Transport/storage faults must not discard the engine's HUD evidence.
+            self.event("gameplay_hud_capture_failed", error=str(exc))
+            return
+        self.event("gameplay_hud_screenshot", source=str(source) if source else None,
+                   path=str(destination))
+        self.last_shot = str(destination)
+
+    def poll_hud_ready(self):
+        """Record gameplay_hud once the engine probe reports HUD readiness."""
+        hits, self.events_offset = read_hud_ready(self.events_log, self.events_offset)
+        if hits:
+            if not self.hud_ready_seen:
+                self.event("hud_ready", count=len(hits), sample=hits[-1].strip())
+            self.hud_ready_seen = True
+        if not self.hud_ready_seen or "gameplay_hud" in self.milestones:
+            return False
+        if (self.args.target != "gameplay-hud"
+                and "post_confirm" not in self.milestones):
+            # post-confirm runs keep the milestone optional, but a marker seen
+            # before the intro is retained and recorded once the intro lands.
+            return False
+        self.add_milestone("gameplay_hud")
+        self.save_gameplay_hud_shot()
+        return True
 
     def finish(self, status, message):
         if status == "passed" and not self.args.dry_run:
@@ -314,6 +393,7 @@ class Navigator:
         while time.monotonic() < self.deadline:
             if not self.alive("navigation"):
                 break
+            self.poll_hud_ready()
             im = screencap(self.args.serial)
             current = observe(im)
             self.final_state = current.state
@@ -349,12 +429,11 @@ class Navigator:
                 im.save(path)
                 self.last_shot = str(path)
 
-            if self.target_reached():
-                if self.args.target != "post-confirm" or self.observations_done():
-                    self.finish("passed", "reached " + self.args.target)
-                    break
+            if self.completion_ready():
+                self.finish("passed", "reached " + self.args.target)
+                break
 
-            if (self.args.target == "post-confirm"
+            if (self.args.target in ("post-confirm", "gameplay-hud")
                     and self.confirm_pressed_at is not None
                     and "post_confirm" not in self.milestones
                     and current.state == "unknown"
@@ -381,10 +460,18 @@ class Navigator:
                         break
 
             self.capture_observations()
+            # A marker that arrived during the final observation must still be
+            # recorded before a post-confirm pass is written.
+            self.poll_hud_ready()
             if (self.args.target == "post-confirm"
                     and "post_confirm" in self.milestones
                     and self.observations_done()):
                 self.finish("passed", "post-confirm transition observed; gameplay not claimed")
+                break
+            if (self.args.target == "gameplay-hud"
+                    and "gameplay_hud" in self.milestones
+                    and self.observations_done()):
+                self.finish("passed", "gameplay HUD observed; observations complete")
                 break
             time.sleep(self.args.interval)
 
@@ -417,6 +504,8 @@ class Navigator:
             "details": {"message": self.message,
                         "gp_times": self.args.gp_times,
                         "post_confirm_signature": "blue_windshear_intro",
+                        "events_log": str(self.events_log),
+                        "hud_ready_seen": self.hud_ready_seen,
                         "pid_error": pid_error},
             "events": self.events,
         }
@@ -448,6 +537,9 @@ def build_parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--out", type=Path, default=Path("/tmp/opencode/gameplay_watch"))
     p.add_argument("--target", choices=TARGETS, default="post-confirm")
+    p.add_argument("--events-log", type=Path,
+                   help="logcat event stream scanned for engine HUD readiness "
+                        "(default: <out>/events.log)")
     p.add_argument("--serial")
     p.add_argument("--package", default=title_watch.PACKAGE)
     p.add_argument("--max-seconds", type=float, default=180.0)

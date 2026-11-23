@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Android BL2 state-driven NEW GAME -> CLASS SELECT -> CONFIRM -> blue intro.
-# post_confirm is a positive blue-intro observation, not a gameplay/HUD claim.
+# TARGET=post-confirm (default) stops at the verified blue intro; TARGET=gameplay-hud
+# additionally requires the engine's [borderlands][state] hud_ready marker.
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -10,6 +11,7 @@ ADB_SERIAL=${ADB_SERIAL:-}
 HOME_DIR=/sdcard/Android/data/${PKG}/files/home
 TOML=${HOME_DIR}/borderlands.toml
 GP_TIMES=${GP_TIMES:-3 8 15}
+TARGET=${TARGET:-post-confirm}
 NAV_MAX_SECONDS=${NAV_MAX_SECONDS:-180}
 TITLE_TIMEOUT=${TITLE_TIMEOUT:-90}
 RETRY_AFTER=${RETRY_AFTER:-6}
@@ -46,7 +48,13 @@ query_pid() {
 SERIAL_ARGS=()
 [ -n "$ADB_SERIAL" ] && SERIAL_ARGS=(--serial "$ADB_SERIAL")
 export PKG ADB_SERIAL NAV_MAX_SECONDS TITLE_TIMEOUT RETRY_AFTER A_HOLD_MS
+export TARGET
 export ALLOW_EXISTING_OUT=1
+
+case "$TARGET" in
+    post-confirm|gameplay-hud) ;;
+    *) echo "TARGET must be post-confirm or gameplay-hud (got: $TARGET)" >&2; exit 2 ;;
+esac
 
 if [ -e "$OUT" ] && [ ! -d "$OUT" ]; then
     echo "output path is not a directory: $OUT" >&2
@@ -144,9 +152,9 @@ if [ "$CLASS_STATUS" -eq 0 ]; then
     rm -f "$OUT/gameplay_result.json" "$OUT/events.jsonl" "$OUT/final_result.json"
     timeout "$NAV_MAX_SECONDS" adb "${ADB_ARGS[@]}" logcat -T "$STAGE2_SINCE" -v threadtime Borderlands:V '*:S' >> "$OUT/button.log" 2>&1 &
     CAP_STAGE2=$!
-    ( adb "${ADB_ARGS[@]}" logcat -T "$STAGE2_SINCE" -v threadtime 2>/dev/null | grep --line-buffered -E 'MISSING_FUNC|FATAL|unregistered function|VK_ERROR_DEVICE_LOST|Unhandled guest|Fatal signal|SIGABRT|SIGSEGV|\[a29d08\]|\[d78\]|MegaIntro|frameskip' >> "$OUT/events.log" ) &
+    ( adb "${ADB_ARGS[@]}" logcat -T "$STAGE2_SINCE" -v threadtime 2>/dev/null | grep --line-buffered -E 'MISSING_FUNC|FATAL|unregistered function|VK_ERROR_DEVICE_LOST|Unhandled guest|Fatal signal|SIGABRT|SIGSEGV|\[a29d08\]|\[d78\]|\[borderlands\]\[state\]|MegaIntro|frameskip' >> "$OUT/events.log" ) &
     CAP_STAGE2_EVENTS=$!
-    python3 -B "$ROOT/tools/gameplay_watch.py" --out "$OUT" --target post-confirm --skip-title --package "$PKG" --max-seconds "$NAV_MAX_SECONDS" --retry-after "$RETRY_AFTER" --a-hold-ms "$A_HOLD_MS" --gp-times "$GP_TIMES" "${SERIAL_ARGS[@]}"
+    python3 -B "$ROOT/tools/gameplay_watch.py" --out "$OUT" --target "$TARGET" --skip-title --package "$PKG" --max-seconds "$NAV_MAX_SECONDS" --retry-after "$RETRY_AFTER" --a-hold-ms "$A_HOLD_MS" --gp-times "$GP_TIMES" "${SERIAL_ARGS[@]}"
     NAV_STATUS=$?
 else
     NAV_STATUS=$CLASS_STATUS
@@ -175,6 +183,7 @@ export RESULT_CLASS_STATUS="$CLASS_STATUS"
 export RESULT_NAV_STATUS="$NAV_STATUS"
 export RESULT_BL_TEST_CVAR="$BL_TEST_CVAR"
 export RESULT_BL_TEST_VALUE="$BL_TEST_VALUE"
+export RESULT_TARGET="$TARGET"
 python3 - "$OUT" <<'PY'
 import json
 import os
@@ -198,14 +207,17 @@ milestones = []
 for item in class_result.get("milestones", []) + final.get("milestones", []):
     if item not in milestones:
         milestones.append(item)
+target = os.environ["RESULT_TARGET"]
 required = ["main_menu", "class_select", "confirm_character", "post_confirm"]
+if target == "gameplay-hud":
+    required.append("gameplay_hud")
 restore_ok = os.environ["RESULT_CONFIG_RESTORE_OK"] == "1"
 app_stopped = os.environ["RESULT_APP_STOPPED"] == "1"
 cleanup_ok = os.environ["RESULT_CLEANUP_OK"] == "1"
 logs_ok = os.environ["RESULT_LOG_COLLECTION_OK"] == "1"
 class_exit = int(os.environ["RESULT_CLASS_STATUS"])
 nav_exit = int(os.environ["RESULT_NAV_STATUS"])
-fresh_final = bool(final) and final.get("target") == "post-confirm"
+fresh_final = bool(final) and final.get("target") == target
 class_pid = class_result.get("pid")
 final_pid = final.get("pid")
 observation_pids = [record.get("pid") for record in final.get("observation_records", [])
@@ -240,7 +252,10 @@ result = {
         "post_confirm_signature": final_details.get("post_confirm_signature"),
         "class_exit": class_exit,
         "navigation_exit": nav_exit,
-        "target": "post-confirm blue Windshear intro (not a gameplay claim)",
+        "target": (
+            "gameplay HUD confirmed by [borderlands][state] hud_ready"
+            if target == "gameplay-hud"
+            else "post-confirm blue Windshear intro (not a gameplay claim)"),
         "fresh_final_result": fresh_final,
         "pids_continuous": pids_continuous,
         "treatment": {

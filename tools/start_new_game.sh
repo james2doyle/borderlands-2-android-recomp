@@ -92,7 +92,7 @@ fi
 if [ "${CAPTURE_LOGCAT:-1}" = "1" ]; then
     timeout "$NAV_MAX_SECONDS" adb "${ADB_ARGS[@]}" logcat -v threadtime Borderlands:V '*:S' > "$OUT/button.log" 2>&1 &
     CAP=$!
-    ( adb "${ADB_ARGS[@]}" logcat -v threadtime 2>/dev/null | grep --line-buffered -E 'MISSING_FUNC|FATAL|unregistered function|VK_ERROR_DEVICE_LOST|Unhandled guest|Fatal signal|SIGABRT|SIGSEGV|\[a29d08\]|\[d78\]|MegaIntro|frameskip' > "$OUT/events.log" ) &
+    ( adb "${ADB_ARGS[@]}" logcat -v threadtime 2>/dev/null | grep --line-buffered -E 'MISSING_FUNC|FATAL|unregistered function|VK_ERROR_DEVICE_LOST|Unhandled guest|Fatal signal|SIGABRT|SIGSEGV|\[a29d08\]|\[d78\]|\[borderlands\]\[state\]|MegaIntro|frameskip' > "$OUT/events.log" ) &
     CAP_EVENTS=$!
 fi
 

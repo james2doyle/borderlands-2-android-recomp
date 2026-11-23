@@ -78,6 +78,10 @@ if args.target == "post-confirm" and mode == "stage2-no-result":
 if args.target == "post-confirm":
     milestones = ["class_select", "confirm_character", "post_confirm"]
     observations = [3.0]
+elif args.target == "gameplay-hud":
+    milestones = ["class_select", "confirm_character", "post_confirm",
+                  "gameplay_hud"]
+    observations = [3.0]
 else:
     milestones = ["main_menu", "class_select"]
     observations = []
@@ -211,6 +215,101 @@ class HarnessIntegrationTests(unittest.TestCase):
             log.write_text("[borderlands][state] hud_ready hud=408B0600 movie=42000100 pawn=42000200 player=42000300 hp=100.0\n")
             scan = run_log_verify.scan_logs([log])
             self.assertEqual(len(scan["engine_hud_ready_hits"]), 1)
+
+    def test_gameplay_hud_target_flows_through_stage_two(self):
+        completed, out = self.run_harness(
+            name="hud", extra_env={"TARGET": "gameplay-hud"})
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        result = self.read_result(out)
+        self.assertEqual(result["status"], "passed")
+        self.assertIn("gameplay_hud", result["milestones"])
+        self.assertEqual(result["required_milestones"], [
+            "main_menu", "class_select", "confirm_character", "post_confirm",
+            "gameplay_hud"])
+        final = json.loads((out / "final_result.json").read_text())
+        self.assertEqual(final["target"], "gameplay-hud")
+        self.assertIn("hud_ready", result["details"]["target"])
+
+    def test_invalid_target_is_rejected_before_navigation(self):
+        completed, out = self.run_harness(
+            name="bad-target", extra_env={"TARGET": "hud"})
+        self.assertEqual(completed.returncode, 2, completed.stdout + completed.stderr)
+        self.assertFalse((out / "run_result.json").exists())
+
+
+class GameplayHudDetectionTests(unittest.TestCase):
+    HUD_LINE = ("[borderlands][state] hud_ready hud=408B0600 movie=42000100 "
+                "pawn=42000200 player=42000300 hp=100.0\n")
+
+    def setUp(self):
+        import gameplay_watch
+        self.gw = gameplay_watch
+        self.temp = tempfile.TemporaryDirectory(prefix="gameplay-hud-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.out = Path(self.temp.name)
+
+    def navigator(self, target):
+        args = self.gw.build_parser().parse_args([
+            "--out", str(self.out), "--target", target, "--gp-times", "3"])
+        return self.gw.Navigator(args)
+
+    def latest_shot(self):
+        path = self.out / "latest.png"
+        path.write_bytes(b"shot")
+        return path
+
+    def test_event_log_scan_is_incremental_and_line_safe(self):
+        log = self.out / "events.log"
+        log.write_text("noise\n" + self.HUD_LINE + "tail\n")
+        hits, offset = self.gw.read_hud_ready(log, 0)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(self.gw.read_hud_ready(log, offset), ([], offset))
+        with log.open("ab") as stream:
+            stream.write(b"[borderlands][state] hud_re")
+        self.assertEqual(self.gw.read_hud_ready(log, offset), ([], offset))
+        with log.open("ab") as stream:
+            stream.write(b"ady partial-line\n")
+        hits, offset = self.gw.read_hud_ready(log, offset)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(self.gw.read_hud_ready(log, offset), ([], offset))
+
+    def test_gameplay_hud_target_records_milestone_and_screenshot(self):
+        nav = self.navigator("gameplay-hud")
+        (self.out / "events.log").write_text(self.HUD_LINE)
+        nav.last_shot = str(self.latest_shot())
+        self.assertTrue(nav.poll_hud_ready())
+        self.assertIn("gameplay_hud", nav.milestones)
+        self.assertEqual((self.out / "gameplay_hud.png").read_bytes(), b"shot")
+        self.assertEqual(nav.last_shot, str(self.out / "gameplay_hud.png"))
+        self.assertFalse(nav.poll_hud_ready())
+        self.assertEqual(nav.milestones.count("gameplay_hud"), 1)
+
+    def test_post_confirm_target_records_hud_only_after_the_intro(self):
+        nav = self.navigator("post-confirm")
+        (self.out / "events.log").write_text(self.HUD_LINE)
+        nav.last_shot = str(self.latest_shot())
+        self.assertFalse(nav.poll_hud_ready())
+        self.assertNotIn("gameplay_hud", nav.milestones)
+        nav.add_milestone("post_confirm")
+        self.assertTrue(nav.poll_hud_ready())
+        self.assertIn("gameplay_hud", nav.milestones)
+        self.assertTrue((self.out / "gameplay_hud.png").is_file())
+
+    def test_gameplay_hud_completion_requires_hud_and_observations(self):
+        nav = self.navigator("gameplay-hud")
+        nav.add_milestone("gameplay_hud")
+        self.assertTrue(nav.target_reached())
+        self.assertFalse(nav.completion_ready())
+        nav.captured_times = set(nav.args.gp_times)
+        self.assertTrue(nav.observations_done())
+        self.assertTrue(nav.completion_ready())
+
+    def test_post_confirm_default_completion_does_not_require_hud(self):
+        nav = self.navigator("post-confirm")
+        nav.add_milestone("post_confirm")
+        nav.captured_times = set(nav.args.gp_times)
+        self.assertTrue(nav.completion_ready())
+        self.assertNotIn("gameplay_hud", nav.milestones)
 
 
 if __name__ == "__main__":
