@@ -26,6 +26,10 @@ REXCVAR_DEFINE_BOOL(bl_movie_stop_clear_active_around_drain, true, kCategory,
                     "sub_824D85F8 teardown on tid=6 when Bink object [8]==0")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
+REXCVAR_DEFINE_BOOL(bl_touch_input_log, false, kCategory,
+                    "Log touch/virtual-gamepad state transitions ([borderlands][touch]) for replay")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
 REXCVAR_DEFINE_BOOL(bl_movie_wait_bypass, false, kCategory,
                     "Bypass the engine movie-wait entry once the movie-stop APC is pending")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
