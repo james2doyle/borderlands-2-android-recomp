@@ -1,7 +1,9 @@
 // borderlands - safe readers for the UE3 object/name/FFrame layouts used by
 // Borderlands 2.
 //
-// Layout source: McSimp/Borderlands2SDK (the 1.0.35.4705 x86 SDK):
+// Layout sources:
+//   - McSimp/Borderlands2SDK (1.0.35.4705 x86 SDK) & mellw0101/BL2_Classes (1.0.228)
+//   - https://github.com/DemonRem/UnrealEngine3 (2011 branch, Core/FFrame/reflection)
 //   src/GameSDK/Core_classes.h  (UObject/UField/UStruct/UFunction)
 //   src/GameSDK/GameDefines.h   (FOutputDevice/FFrame/FName/TArray/FNameEntry)
 // The guest is 32-bit big-endian; pointers and ints stay 4 bytes, so the SDK's
@@ -24,6 +26,13 @@
 //                   header: +20=00026BDC, +24=FFFFFFFF, +28=405A5000,
 //                   +2C=000024ED, +30=3, +34=408FC480, +38=40734EC0.
 //                   See docs/ANDROID_BORDERLANDS2_COMPLETION_PLAN.md.
+//
+// UFunction trailing fields follow the 1.0.228.55487 class layout
+// (mellw0101/BL2_Classes Core UFunction): OperPrecedence is a uint8 at +0x9C,
+// NumParms a uint8 at +0x9D, ParmsSize uint16 at +0x9E, ReturnValueOffset
+// uint16 at +0xA0, FirstStructWithDefaults at +0xA4 and Func at +0xA8.
+// Reading +0x9C as a uint16 merged OperPrecedence into NumParms, and reading
+// +0xA0 as a uint32 pulled the +0xA2 padding dword into ReturnValueOffset.
 //
 // These helpers allocate only when a caller asks for a description string;
 // they are diagnostics, not hot-path code. Call sites should still gate them
@@ -48,7 +57,11 @@ inline constexpr uint32_t kUObjectHashOuterNext = 0x10;
 inline constexpr uint32_t kUObjectStateFrame = 0x14;
 inline constexpr uint32_t kUObjectLinker = 0x18;
 inline constexpr uint32_t kUObjectLinkerIndex = 0x1C;
-inline constexpr uint32_t kUObjectObjectInternalInteger = 0x20;
+// UObject::InternalIndex - this object's slot in the GObjObjects TArray.
+// An index, never a pointer; the object owner uses it for lookups/dumps.
+inline constexpr uint32_t kUObjectInternalIndex = 0x20;
+// Legacy spelling kept so existing call sites keep compiling.
+inline constexpr uint32_t kUObjectObjectInternalInteger = kUObjectInternalIndex;
 inline constexpr uint32_t kUObjectNetIndex = 0x24;
 inline constexpr uint32_t kUObjectOuter = 0x28;
 inline constexpr uint32_t kUObjectName = 0x2C;  // FName, 8 bytes
@@ -62,20 +75,49 @@ inline constexpr uint32_t kUObjectSize = 0x3C;
 inline constexpr uint32_t kUFieldNext = 0x3C;
 inline constexpr uint32_t kUFieldSize = 0x40;
 
-inline constexpr uint32_t kUStructSuperField = 0x48;
-inline constexpr uint32_t kUStructChildren = 0x4C;
+inline constexpr uint32_t kUStructSuperStruct = 0x48;  // UStruct*
+// Legacy spelling kept so existing call sites keep compiling.
+inline constexpr uint32_t kUStructSuperField = kUStructSuperStruct;
+inline constexpr uint32_t kUStructChildren = 0x4C;      // UField* (properties + functions)
 inline constexpr uint32_t kUStructPropertySize = 0x50;  // uint16
+inline constexpr uint32_t kUStructPropertyLink = 0x6C;  // UProperty* chain head
 inline constexpr uint32_t kUStructSize = 0x8C;
+
+// UProperty ("Class Core.Property", 0x0080). UField occupies +0x00..+0x3F;
+// the SDK then places ArrayDim +0x40, ElementSize +0x44, PropertyFlags +0x48
+// (QWORD), RepOffset +0x50, RepIndex +0x52, Category +0x54 (FName editor
+// category - the property name is still UObject::Name at +0x2C), Offset +0x60
+// and PropertyLinkNext +0x64.
+inline constexpr uint32_t kUPropertyArrayDim = 0x40;      // int32
+inline constexpr uint32_t kUPropertyElementSize = 0x44;  // int32
+inline constexpr uint32_t kUPropertyCategory = 0x54;     // FName, 8 bytes
+inline constexpr uint32_t kUPropertyOffset = 0x60;       // int32
+inline constexpr uint32_t kUPropertyPropertyLinkNext = 0x64;  // UProperty*
+inline constexpr uint32_t kUPropertySize = 0x80;
 
 inline constexpr uint32_t kUFunctionFunctionFlags = 0x8C;
 inline constexpr uint32_t kUFunctionINative = 0x90;  // uint16
 inline constexpr uint32_t kUFunctionRepOffset = 0x92;  // uint16
 inline constexpr uint32_t kUFunctionFriendlyName = 0x94;  // FName, 8 bytes
-inline constexpr uint32_t kUFunctionNumParms = 0x9C;  // uint16
+inline constexpr uint32_t kUFunctionOperPrecedence = 0x9C;  // uint8
+inline constexpr uint32_t kUFunctionNumParms = 0x9D;  // uint8, NOT uint16
 inline constexpr uint32_t kUFunctionParmsSize = 0x9E;  // uint16
-inline constexpr uint32_t kUFunctionReturnValueOffset = 0xA0;
-inline constexpr uint32_t kUFunctionFunc = 0xA8;
+inline constexpr uint32_t kUFunctionReturnValueOffset = 0xA0;  // uint16
+inline constexpr uint32_t kUFunctionFirstStructWithDefaults = 0xA4;  // UStructProperty*
+inline constexpr uint32_t kUFunctionFunc = 0xA8;  // native thunk
 inline constexpr uint32_t kUFunctionSize = 0xB0;
+
+// Bounds for WalkClassProperties(). A corrupt SuperStruct or PropertyLinkNext
+// must cost at most these many range-checked reads, so a diagnostic walk can
+// never turn into an unbounded chain walk on guest memory.
+//
+// 512 rather than a token 64: AWillowPlayerController declares ~640 properties
+// (MyWillowPawn is #182, GFxUIManager is #430 in declaration order), so a
+// tighter cap would always truncate before the fields bl_reflect_probe is asked
+// to report. 512 still covers that class in either PropertyLink order, and the
+// super-chain bound keeps the worst case at 8 * 512 reads.
+inline constexpr uint32_t kMaxClassSuperLevels = 8;
+inline constexpr uint32_t kMaxClassProperties = 512;
 
 // ---------------------------------------------------------------------------
 // FName / TArray / FNameEntry ("GameDefines.h")
@@ -129,6 +171,14 @@ inline bool TryReadGuestU32(uint32_t address, uint32_t& out) {
   }
   out = borderlands::hooks::ReadGuestU32(address);
   return true;
+}
+
+// Single-byte guest read (endianness-free). Returns 0xFFFFFFFF on an invalid
+// range, matching hook_utils::ReadGuestU8, so a valid 0..255 byte can never
+// collide with the sentinel.
+inline uint32_t ReadGuestU8(uint32_t address) {
+  auto* byte = borderlands::hooks::GuestPtr<uint8_t>(address, 1);
+  return byte ? static_cast<uint32_t>(*byte) : 0xFFFFFFFFu;
 }
 
 // Big-endian guest uint16 read. Returns 0xFFFF on an invalid range.
@@ -247,7 +297,7 @@ struct UObjectView {
   uint32_t state_frame = 0;
   uint32_t linker = 0;
   uint32_t linker_index = 0;
-  uint32_t object_internal_integer = 0;
+  uint32_t internal_index = 0;  // UObject +0x20, GObjObjects slot index
   uint32_t net_index = 0;
   uint32_t outer = 0;
   FNameView name;
@@ -278,8 +328,8 @@ inline UObjectView ReadUObject(uint32_t guest_object) {
   object.state_frame = borderlands::hooks::ReadGuestU32(guest_object + kUObjectStateFrame);
   object.linker = borderlands::hooks::ReadGuestU32(guest_object + kUObjectLinker);
   object.linker_index = borderlands::hooks::ReadGuestU32(guest_object + kUObjectLinkerIndex);
-  object.object_internal_integer =
-      borderlands::hooks::ReadGuestU32(guest_object + kUObjectObjectInternalInteger);
+  object.internal_index =
+      borderlands::hooks::ReadGuestU32(guest_object + kUObjectInternalIndex);
   object.net_index = borderlands::hooks::ReadGuestU32(guest_object + kUObjectNetIndex);
   object.outer = borderlands::hooks::ReadGuestU32(guest_object + kUObjectOuter);
   object.name = ReadFName(guest_object + kUObjectName);
@@ -317,7 +367,7 @@ inline void AppendReferencedObjectName(std::string& out, uint32_t guest_object,
 
 // Example:
 //   obj=42494CE0 class=408FC480 [WillowPawn] outer=405A5000 [WillowGame]
-//   name='Foo_2' (index=9453 number=3) objint=00026BDC vtable=821F34A0
+//   name='Foo_2' (index=9453 number=3) internal_index=00026BDC vtable=821F34A0
 inline std::string DescribeUObject(uint32_t guest_object, uint32_t gnames_tarray_va = 0) {
   if (guest_object < borderlands::hooks::kMinGuestAddress) {
     return Hex32(guest_object) + " <null>";
@@ -343,7 +393,7 @@ inline std::string DescribeUObject(uint32_t guest_object, uint32_t gnames_tarray
   }
   out += " (index=" + std::to_string(object.name.index) + " number=" +
          std::to_string(object.name.number) + ")";
-  out += " objint=" + Hex32(object.object_internal_integer);
+  out += " internal_index=" + Hex32(object.internal_index);
   out += " vtable=" + Hex32(object.vtable);
   return out;
 }
@@ -354,10 +404,11 @@ inline std::string DescribeUObject(uint32_t guest_object, uint32_t gnames_tarray
 
 struct UStructView {
   UObjectView object;
-  uint32_t next = 0;  // UField::Next
-  uint32_t super_field = 0;
-  uint32_t children = 0;
-  uint32_t property_size = 0;
+  uint32_t next = 0;           // UField::Next
+  uint32_t super_field = 0;    // UStruct::SuperStruct
+  uint32_t children = 0;       // UStruct::Children (properties + functions)
+  uint32_t property_size = 0;  // uint16
+  uint32_t property_link = 0;  // UStruct::PropertyLink -> UProperty chain
   bool valid = false;
 };
 
@@ -368,11 +419,86 @@ inline UStructView ReadUStruct(uint32_t guest_struct) {
   }
   structure.object = ReadUObject(guest_struct);
   structure.next = borderlands::hooks::ReadGuestU32(guest_struct + kUFieldNext);
-  structure.super_field = borderlands::hooks::ReadGuestU32(guest_struct + kUStructSuperField);
+  structure.super_field = borderlands::hooks::ReadGuestU32(guest_struct + kUStructSuperStruct);
   structure.children = borderlands::hooks::ReadGuestU32(guest_struct + kUStructChildren);
   structure.property_size = ReadGuestU16(guest_struct + kUStructPropertySize);
+  structure.property_link =
+      borderlands::hooks::ReadGuestU32(guest_struct + kUStructPropertyLink);
   structure.valid = structure.object.valid;
   return structure;
+}
+
+struct UPropertyView {
+  uint32_t address = 0;
+  uint32_t next = 0;        // UProperty::PropertyLinkNext
+  uint32_t array_dim = 0;   // 1 for a non-array property
+  uint32_t element_size = 0;
+  uint32_t offset = 0;      // byte offset inside the owning object
+  FNameView name;           // UObject::Name (+0x2C)
+  FNameView category;       // UProperty::Category (+0x54, editor category)
+  bool valid = false;
+};
+
+inline UPropertyView ReadUProperty(uint32_t guest_property) {
+  UPropertyView property;
+  property.address = guest_property;
+  if (!borderlands::hooks::IsReadableGuestRange(guest_property, kUPropertySize)) {
+    return property;
+  }
+  property.name = ReadFName(guest_property + kUObjectName);
+  property.category = ReadFName(guest_property + kUPropertyCategory);
+  property.array_dim =
+      borderlands::hooks::ReadGuestU32(guest_property + kUPropertyArrayDim);
+  property.element_size =
+      borderlands::hooks::ReadGuestU32(guest_property + kUPropertyElementSize);
+  property.offset = borderlands::hooks::ReadGuestU32(guest_property + kUPropertyOffset);
+  property.next =
+      borderlands::hooks::ReadGuestU32(guest_property + kUPropertyPropertyLinkNext);
+  property.valid = property.name.valid;
+  return property;
+}
+
+// Bounded property walk over a UStruct/UClass and its SuperStruct chain.
+//
+// Follows PropertyLink -> PropertyLinkNext rather than UStruct::Children:
+// Children also links UFunction/UEnum fields, whose UProperty offsets are
+// meaningless. A level whose properties are not linked yet (PropertyLink null)
+// contributes nothing, but the walk still climbs its SuperStruct, so a class
+// reports its inherited properties too.
+//
+// visitor(property, gnames_tarray_va) returns false to stop early. The return
+// value counts visited properties; kMaxClassProperties means truncated. Never
+// more than kMaxClassSuperLevels levels or kMaxClassProperties properties are
+// touched, and every read goes through ReadUStruct/ReadUProperty range checks.
+template <typename Visitor>
+inline std::size_t WalkClassProperties(uint32_t guest_class, uint32_t gnames_tarray_va,
+                                       Visitor&& visitor) {
+  std::size_t visited = 0;
+  uint32_t level = guest_class;
+  for (uint32_t depth = 0; depth < kMaxClassSuperLevels; ++depth) {
+    if (level < borderlands::hooks::kMinGuestAddress) {
+      break;
+    }
+    const UStructView structure = ReadUStruct(level);
+    if (!structure.valid) {
+      break;
+    }
+    uint32_t property = structure.property_link;
+    while (visited < kMaxClassProperties &&
+           property >= borderlands::hooks::kMinGuestAddress) {
+      const UPropertyView view = ReadUProperty(property);
+      if (!view.valid) {
+        return visited;
+      }
+      ++visited;
+      if (!visitor(view, gnames_tarray_va)) {
+        return visited;
+      }
+      property = view.next;
+    }
+    level = structure.super_field;
+  }
+  return visited;
 }
 
 struct UFunctionView {
@@ -381,9 +507,11 @@ struct UFunctionView {
   uint32_t native_index = 0;
   uint32_t rep_offset = 0;
   FNameView friendly_name;
-  uint32_t num_parms = 0;
-  uint32_t parms_size = 0;
-  uint32_t return_value_offset = 0;
+  uint32_t oper_precedence = 0;  // uint8
+  uint32_t num_parms = 0;        // uint8
+  uint32_t parms_size = 0;       // uint16
+  uint32_t return_value_offset = 0;  // uint16
+  uint32_t first_struct_with_defaults = 0;
   uint32_t func = 0;
   bool valid = false;
 };
@@ -399,10 +527,12 @@ inline UFunctionView ReadUFunction(uint32_t guest_function) {
   function.native_index = ReadGuestU16(guest_function + kUFunctionINative);
   function.rep_offset = ReadGuestU16(guest_function + kUFunctionRepOffset);
   function.friendly_name = ReadFName(guest_function + kUFunctionFriendlyName);
-  function.num_parms = ReadGuestU16(guest_function + kUFunctionNumParms);
+  function.oper_precedence = ReadGuestU8(guest_function + kUFunctionOperPrecedence);
+  function.num_parms = ReadGuestU8(guest_function + kUFunctionNumParms);
   function.parms_size = ReadGuestU16(guest_function + kUFunctionParmsSize);
-  function.return_value_offset =
-      borderlands::hooks::ReadGuestU32(guest_function + kUFunctionReturnValueOffset);
+  function.return_value_offset = ReadGuestU16(guest_function + kUFunctionReturnValueOffset);
+  function.first_struct_with_defaults =
+      borderlands::hooks::ReadGuestU32(guest_function + kUFunctionFirstStructWithDefaults);
   function.func = borderlands::hooks::ReadGuestU32(guest_function + kUFunctionFunc);
   function.valid = function.structure.valid;
   return function;
@@ -419,6 +549,8 @@ inline std::string DescribeUFunction(uint32_t guest_function, uint32_t gnames_ta
   out += " native=" + std::to_string(function.native_index);
   out += " parms=" + std::to_string(function.num_parms) + "/" +
          std::to_string(function.parms_size);
+  out += " preced=" + std::to_string(function.oper_precedence);
+  out += " firststruct=" + Hex32(function.first_struct_with_defaults);
   out += " func=" + Hex32(function.func);
   return out;
 }

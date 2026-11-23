@@ -1,4 +1,5 @@
 // borderlands - NEW GAME load-failure probe.
+// UE3 reference (UnCorSc/FFrame/Bink/movie teardown): https://github.com/DemonRem/UnrealEngine3 (2011 branch).
 //
 // Logs the arguments of guest sub_82399A08 (the load-failure fatal formatter
 // reached before the deliberate `stw r4,3(0)` traps, error codes 118/1423).

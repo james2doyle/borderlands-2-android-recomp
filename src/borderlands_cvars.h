@@ -65,3 +65,6 @@ REXCVAR_DECLARE(bool, bl_thread_pin_middle);
 REXCVAR_DECLARE(bool, bl_ue3_names);
 // Log edge-triggered UE3 engine/HUD readiness from AWillowHUD::execGetHUDMovie.
 REXCVAR_DECLARE(bool, bl_engine_state_probe);
+// One-shot bounded UClass property walk (AWillowHUD and AWillowPlayerController)
+// from the same probe, logging [borderlands][reflect] <Class>.<Prop> off=0x...
+REXCVAR_DECLARE(bool, bl_reflect_probe);

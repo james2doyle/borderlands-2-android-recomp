@@ -114,3 +114,8 @@ REXCVAR_DEFINE_BOOL(bl_ue3_names, false, kCategory,
 REXCVAR_DEFINE_BOOL(bl_engine_state_probe, true, kCategory,
                     "Log edge-triggered UE3 HUD/pawn readiness from AWillowHUD::execGetHUDMovie")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_BOOL(bl_reflect_probe, false, kCategory,
+                    "One-shot bounded UClass property walk from the engine-state probe "
+                    "([borderlands][reflect])")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);

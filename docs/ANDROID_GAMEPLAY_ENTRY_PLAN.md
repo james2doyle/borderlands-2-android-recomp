@@ -3,6 +3,7 @@
 Repeatable workflow for unblocking the Android arm64 *Borderlands 2* path from `CLASS SELECT` -> `Confirm Character` -> gameplay entry on ReXGlue (`0.10.0` SDK + `0.11` codegen semantics backport in `android/patches/08-rexglue-codegen-0.11-semantics.patch`).
 
 See [`AGENTS.md`](../AGENTS.md) for manifest, security, and publishing rules, and [`docs/VALIDATION.md`](VALIDATION.md) for dated run results.
+For UE3 engine internals (`Core`, `Engine`, `GFxUI`, `UnCorSc` opcodes, movie teardown), use [`DemonRem/UnrealEngine3` (`2011` branch)](https://github.com/DemonRem/UnrealEngine3) as an external read-only reference via `gh`.
 
 ## 1. Gap Recovery (Deterministic 3-Way Closure)
 

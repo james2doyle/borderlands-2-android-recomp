@@ -1,7 +1,8 @@
 // borderlands - field layouts for the Borderlands 2 guest classes the Android
 // hooks inspect.
 //
-// Source: GitHub 2217936322/Borderlands2, SDK_HEADERS/ ("Borderlands2
+// Reference: https://github.com/DemonRem/UnrealEngine3 (2011 branch, Engine/GFxUI)
+// Source: GitHub 2217936322/Borderlands2 & mellw0101/BL2_Classes ("Borderlands2
 // 1.0.228.55487" SDK, KK UE3 SDK Generator v1.7.3.0, x86, #pragma pack(4)).
 // The guest is 32-bit big-endian, so 4-byte-packed offsets carry over unchanged.
 //
@@ -20,6 +21,15 @@
 // state. UObject (Outer 0x28, Name 0x2C, Class 0x34) matches
 // ue3_sdk_helpers.h. This header is inspection-only and never writes guest
 // memory; every read is range-checked through hook_utils.h.
+//
+// The AWillowPlayerController / AWillowPlayerReplicationInfo / GFx offsets below
+// come from the same 1.0.228.55487 SDK (mellw0101/BL2_Classes class layouts) and
+// are NOT guest-verified yet. Enable bl_reflect_probe to print the live
+// UProperty offsets (engine_state_probe.cpp) before trusting them.
+//
+// Field types matter: Willow shield values are int32_t (not float) and
+// inventory ItemLocation/Mark are single bytes. Reading them with the wrong
+// helper silently produces plausible-looking garbage.
 #pragma once
 
 #include <cstdint>
@@ -85,8 +95,11 @@ inline constexpr uint32_t kWeapon = 0x0470, kOffHandWeapon = 0x0474;
 
 // Health remains APawn.HealthPool/HealthVar above; AWillowPawn adds shields.
 namespace willow_pawn {  // WillowGame_classes.h:25083
-inline constexpr uint32_t kShieldArmor = 0x0768;          // FResourcePoolReference
-inline constexpr uint32_t kShieldVar = 0x0774, kShieldMaxVar = 0x0778;
+inline constexpr uint32_t kShieldArmor = 0x0768;          // FResourcePoolReference (0x0C)
+// Both are int32_t, NOT float: ReadFieldF32 would reinterpret e.g. 0x0000012C
+// as a denormal (2.75e-43). Use ReadFieldI32.
+inline constexpr uint32_t kShieldVar = 0x0774;    // int32_t, replicated current shield
+inline constexpr uint32_t kShieldMaxVar = 0x0778; // int32_t, replicated max shield
 inline constexpr uint32_t kEquippedItems = 0x08C8;        // AWillowEquipAbleItem*[4]
 inline constexpr uint32_t kHolsteredWeaponSlots = 0x0920; // AWillowWeapon*[3]
 inline constexpr uint32_t kMyActionSkill = 0x0CB8;        // AActionSkill*
@@ -112,7 +125,10 @@ inline constexpr uint32_t kPlayerMaster = 0x1108;  // AWillowPlayerController*
 namespace willow_inventory {
 inline constexpr uint32_t kMonetaryValue = 0x01D0, kQuantity = 0x01D8;
 inline constexpr uint32_t kRarityLevel = 0x01DC, kExpLevel = 0x01E0;
-inline constexpr uint32_t kItemLocation = 0x0224, kMark = 0x0225;
+// Single bytes, not dwords: read with TryReadFieldU8. Reading kItemLocation as
+// a u32 would fold kMark (+0x225) and the padding at +0x226 into the value.
+inline constexpr uint32_t kItemLocation = 0x0224;  // uint8 EItemLocation
+inline constexpr uint32_t kMark = 0x0225;          // uint8
 }  // namespace willow_inventory
 
 namespace willow_weapon {
@@ -130,6 +146,48 @@ inline constexpr uint32_t kWPlayerOwner = 0x0294;      // AWillowPlayerControlle
 inline constexpr uint32_t kHUDMovie = 0x0308;          // guest-verified
 inline constexpr uint32_t kWeaponScopeMovie = 0x030C;  // guest-verified
 }  // namespace willow_hud
+
+// ---------------------------------------------------------------------------
+// Player controller / replication / GFx layouts (1.0.228.55487 SDK, unverified
+// in the guest image; see bl_reflect_probe).
+// ---------------------------------------------------------------------------
+
+// AWillowPlayerController (WillowGame_classes.h). The two back-button screens
+// are adjacent one-byte enum fields, so a u32 read at 0xA53 would merge them.
+namespace willow_player_controller {
+inline constexpr uint32_t kLastActiveStatusMenuScreen = 0x0A53;  // uint8 EBackButtonScreen
+inline constexpr uint32_t kQuickAccessScreen = 0x0A54;           // uint8 EBackButtonScreen
+inline constexpr uint32_t kMyWillowPawn = 0x0B3C;                // AWillowPawn*
+inline constexpr uint32_t kGFxUIManager = 0x11C4;                // UWillowGFxUIManager*
+}  // namespace willow_player_controller
+
+// AWillowPlayerReplicationInfo (WillowGame_classes.h:32259 in the reference
+// SDK). HealthPool/ShieldArmor are FResourcePoolReference (0x0C) blocks, not
+// floats.
+namespace willow_player_replication_info {
+inline constexpr uint32_t kExpLevel = 0x0258;     // int32_t
+inline constexpr uint32_t kHealthPool = 0x03A4;   // FResourcePoolReference (0x0C)
+inline constexpr uint32_t kShieldArmor = 0x03B0;  // FResourcePoolReference (0x0C)
+inline constexpr uint32_t kBGfxMenuOpen = 0x03D2;  // uint8
+}  // namespace willow_player_replication_info
+
+// UWillowGFxUIManager (WillowGame_classes.h): UObject +0x3C, MyDefinition
+// +0x3C, PlayerOwner +0x40, PlayerViewOffset +0x44 (FVector, 12), then
+// ScreenMesh +0x50, RenderTarget +0x54, ScreenMovies +0x58.
+namespace willow_gfx_ui_manager {
+inline constexpr uint32_t kScreenMesh = 0x0050;    // UMeshComponent*
+inline constexpr uint32_t kRenderTarget = 0x0054;  // UTextureRenderTarget2D*
+inline constexpr uint32_t kScreenMovies = 0x0058;  // TArray<UGearboxGFxMovie*>
+}  // namespace willow_gfx_ui_manager
+
+// UWillowGFxMovie (WillowGame_classes.h) and its UGFxMoviePlayer base.
+namespace willow_gfx_movie {
+inline constexpr uint32_t kWPCOwner = 0x0260;  // AWillowPlayerController*
+}  // namespace willow_gfx_movie
+
+namespace gfx_movie_player {
+inline constexpr uint32_t kRenderTexture = 0x00CC;  // UTextureRenderTarget2D*
+}  // namespace gfx_movie_player
 
 // UGearboxGlobals (GearboxFramework_classes.h:2113, base :12577)
 namespace gearbox_globals {
@@ -216,6 +274,23 @@ inline bool TryReadFieldPointer(uint32_t base, uint32_t offset, uint32_t& out) {
 inline uint32_t ReadFieldPointer(uint32_t base, uint32_t offset) {
   uint32_t value = 0;
   return TryReadFieldPointer(base, offset, value) ? value : 0;
+}
+// Signed 32-bit field reader for the integer resources (Willow shields,
+// experience, ...). Separate from TryReadFieldU32 so callers cannot silently
+// compare a negative shield value as a huge unsigned one.
+inline bool TryReadFieldI32(uint32_t base, uint32_t offset, int32_t& out) {
+  uint32_t bits = 0;
+  if (!TryReadFieldU32(base, offset, bits)) {
+    return false;
+  }
+  std::memcpy(&out, &bits, sizeof(out));
+  return true;
+}
+
+// Returns 0 on failure; use TryReadFieldI32 when zero is meaningful.
+inline int32_t ReadFieldI32(uint32_t base, uint32_t offset) {
+  int32_t value = 0;
+  return TryReadFieldI32(base, offset, value) ? value : 0;
 }
 inline bool TryReadFieldF32(uint32_t base, uint32_t offset, float& out) {
   uint32_t bits = 0;
