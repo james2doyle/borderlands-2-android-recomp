@@ -46,6 +46,10 @@ EXERCISE_GAMEPLAY=1 TARGET=gameplay-hud \
   bash tools/test_gameplay_entry.sh /tmp/opencode/<run>
 ```
 
+To record a manual touch session and replay it deterministically via `mnk_mode`
+`adb` keyevents, set `bl_touch_input_log = true` in `borderlands.toml`, pull
+the log, and convert it with `python3 -B tools/touch_log_to_adb.py --log <log>`.
+
 `EXERCISE_GAMEPLAY=1` (or `true`) makes `gameplay_watch.py` hold the MOVE
 touch stick forward for at least 45 s and, on observation-loop ticks, deliver
 sprint (L3/`F`), jump (A/`Space`), use (X/`L`), melee (R3/`K`), fire (RT/`E`),

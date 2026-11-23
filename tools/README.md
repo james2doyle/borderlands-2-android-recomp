@@ -59,6 +59,10 @@ reused evidence is rejected rather than treated as current.
   in exactly that key. `summary.json` separates experiment outcomes from infrastructure validity;
   outer harness timeouts, invalid records, and incomplete cleanup/log collection invalidate the
   campaign. Navigator timeouts remain valid negative outcomes.
+- `touch_log_to_adb.py` - converts `[borderlands][touch]` lines (recorded with
+  `bl_touch_input_log = true` in `borderlands.toml`) into deterministic
+  `adb shell input` replay scripts using `mnk_mode` keybindings. Run
+  `python3 -B tools/touch_log_to_adb.py --selftest` for offline checks.
 - `android_cvar.py` - helper for idempotent, duplicate-free, TOML-valid CVAR updates in a local
   config copy. It is not invoked against the device file directly. `--selftest` runs offline
   checks.
