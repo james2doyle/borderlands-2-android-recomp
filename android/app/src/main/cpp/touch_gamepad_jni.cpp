@@ -24,6 +24,11 @@
 #include <rex/logging.h>
 #include "borderlands_cvars.h"
 
+// bl_touch_input_log (default off): log every touch pad state change of both
+// JNI paths as one full snapshot, with t_ms measured from the first logged
+// state, so a session can be replayed deterministically on the device through
+// the mnk_mode keybinds (tools/touch_log_to_adb.py). Identical states are
+// dropped, so the log only carries transitions.
 namespace {
 
 struct TouchPadSnapshot {

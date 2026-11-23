@@ -27,7 +27,8 @@ REXCVAR_DEFINE_BOOL(bl_movie_stop_clear_active_around_drain, true, kCategory,
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 REXCVAR_DEFINE_BOOL(bl_touch_input_log, false, kCategory,
-                    "Log touch/virtual-gamepad state transitions ([borderlands][touch]) for replay")
+                    "Log touch/virtual-gamepad state transitions ([borderlands][touch]) for "
+                    "deterministic replay")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 REXCVAR_DEFINE_BOOL(bl_movie_wait_bypass, false, kCategory,

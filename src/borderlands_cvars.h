@@ -18,7 +18,8 @@ REXCVAR_DECLARE(bool, bl_movie_stop_force_pending_done);
 // Temporarily clear 0x83A096F0 around sub_824D8E20 inside the forced
 // sub_824D85F8 teardown on tid=6 when the Bink object [8]==0.
 REXCVAR_DECLARE(bool, bl_movie_stop_clear_active_around_drain);
-// Log touch/virtual-gamepad state transitions ([borderlands][touch]) for replay.
+// Log touch/virtual-gamepad state transitions ([borderlands][touch]) for
+// deterministic replay of a touch session through mnk keybinds.
 REXCVAR_DECLARE(bool, bl_touch_input_log);
 // Bypass the engine movie-wait entry once the movie-stop APC is pending.
 REXCVAR_DECLARE(bool, bl_movie_wait_bypass);
