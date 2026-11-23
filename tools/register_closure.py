@@ -45,7 +45,7 @@ def load_registered() -> set[int]:
     m = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))
     for k in m.get("entrypoint", {}).get("functions", {}):
         reg.add(int(k, 16))
-    for g in ("functions_gaps_goty.toml",):
+    for g in ("functions_gaps.toml", "functions_gaps_goty.toml"):
         p = ROOT / g
         if p.exists():
             d = tomllib.loads(p.read_text(encoding="utf-8"))
