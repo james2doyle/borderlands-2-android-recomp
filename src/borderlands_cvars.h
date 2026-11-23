@@ -55,3 +55,7 @@ REXCVAR_DECLARE(bool, bl_input_lock);
 REXCVAR_DECLARE(bool, bl_content_root_intern);
 // Pin game threads to the middle CPU cluster (Android only). Default off.
 REXCVAR_DECLARE(bool, bl_thread_pin_middle);
+// Resolve UE3 object/FFrame names through GNames in the load-fail probes.
+REXCVAR_DECLARE(bool, bl_ue3_names);
+// Log edge-triggered UE3 engine/HUD readiness from AWillowHUD::execGetHUDMovie.
+REXCVAR_DECLARE(bool, bl_engine_state_probe);

@@ -16,6 +16,7 @@
 
 #include "borderlands_cvars.h"
 #include "hook_utils.h"
+#include "ue3_sdk_helpers.h"
 
 // Original entry (always-original body; our REX_HOOK_RAW overrides the weak
 // alias at link time).
@@ -46,6 +47,51 @@ namespace {
 std::atomic<bool> g_stop_apc_delivered{false};
 // Frame whose F1 stream is the post-movie latent-callback wait.
 std::atomic<uint32_t> g_movie_stuck_frame{0};
+
+// === UE3 name resolution (bl_ue3_names, default off) =======================
+// GNames is the TArray<FNameEntry*> (Data +0x00, Count +0x04, Max +0x08) that
+// FName::StaticInit builds. Guest VA proven from artifacts/gaps/default_image.pe
+// (image base 0x82000000, .data RVA 0x1A0CD60):
+//   0x823B02EC  lis   r11, 0x83A1           ; r11 = 0x83A10000
+//   0x823B02F4  addi  r8, r11, -0x32A0      ; r8 = 0x83A0CD60
+//   0x823B0304  stw   r29, -0x32A0(r11)     ; Data  = 0   (0x83A0CD60)
+//   0x823B0310  stw   r29, 4(r8)            ; Count = 0   (0x83A0CD64)
+//   0x823B0318  stw   r29, 8(r8)            ; Max   = 0   (0x83A0CD68)
+//   0x823B0328  li    r3, 13                ; FNameEntry("None") = 8-byte
+//   0x823B032C  bl    0x823B5038            ;   header + 5 name bytes
+//   0x823B0334  lis   r11, 0x820D
+//   0x823B0340  addi  r11, r11, 0x62B0      ; 0x820D62B0 == "None"
+//   0x823B0350  addi  r9, r9, 8             ; name copied to entry+0x08
+//   0x823B0380  bl    0x823AF518            ; append entry at index 0
+// Readers index that TArray by FName.Index and read the entry name at +0x08:
+//   0x823B82B0  lis   r11, 0x83A1
+//   0x823B82B4  addi  r11, r11, -0x32A0     ; 0x83A0CD60
+//   0x823B82B8  lwz   r10, 4(r11)           ; Count bounds check
+//   0x823B82C4  lwz   r11, 0(r11)           ; Data
+//   0x823B82CC  lwzx  r9, r10, r11          ; Data[index]
+//   0x823B00F0  lis   r11, 0x83A1
+//   0x823B0118  lwz   r11, -0x32A0(r11)     ; Data
+//   0x823B011C  lwzx  r11, r9, r11          ; Data[index]
+//   0x823B0130  addi  r3, r11, 8            ; strlen(entry + 0x08)
+// 0x824A9B18..0x824A9B34 is a second caller with the same Count/Data/index
+// shape. NOTE: this X360 build stores FNameEntry.Name at +0x08 (header =
+// packed {index<<1 | bWide, HashNext}); ue3_sdk_helpers.h uses that layout
+// because the PC 1.0.35.4705 SDK's wider header does not apply here.
+constexpr uint32_t kUe3GNamesVa = 0x83A0CD60u;
+
+borderlands::hooks::CappedLog g_ue3_name_log("ue3_names");
+
+void LogUe3Names(const char* site, uint32_t guest_object, uint32_t guest_frame) {
+  if (!REXCVAR_GET(bl_ue3_names)) {
+    return;
+  }
+  if (!g_ue3_name_log()) {
+    return;
+  }
+  REXKRNL_INFO("[borderlands][ue3names] site={} object={} frame={}", site,
+               borderlands::ue3::DescribeUObject(guest_object, kUe3GNamesVa),
+               borderlands::ue3::DescribeFFrame(guest_frame, kUe3GNamesVa));
+}
 
 using borderlands::hooks::ReadGuestCString;
 using borderlands::hooks::ReadGuestU32;
@@ -890,6 +936,7 @@ REX_HOOK_RAW(sub_82A29D08) {
     if (nf <= 8) {
       REXKRNL_INFO("[borderlands][a29d08] full n={} obj={:08X} frame={:08X} out={:08X} code={:08X}",
                    nf, obj, frame, out, ReadGuestU32(frame + 0x18));
+      LogUe3Names("a29d08-full", obj, frame);
     }
     __imp__sub_82A29D08(ctx, base);
     if (nf <= 8) {
@@ -907,6 +954,7 @@ REX_HOOK_RAW(sub_82A29D08) {
         "[borderlands][a29d08] partial n={} obj={:08X} frame={:08X} out={:08X} field={:08X} "
         "code={:08X} ok={}",
         n, obj, frame, out, field, ReadGuestU32(frame + 0x18), ok ? 1 : 0);
+    LogUe3Names("a29d08-partial", obj, frame);
   }
 }
 
@@ -925,6 +973,7 @@ REX_HOOK_RAW(sub_82382D78) {
     auto* th = rex::system::XThread::GetCurrentThread();
     REXKRNL_INFO("[borderlands][d78] n={} tid={} frame={:08X} code={:08X} sub={} handler={:08X}",
                  n, th ? th->thread_id() : 0, frame, code, sub, handler);
+    LogUe3Names("d78", static_cast<uint32_t>(ctx.r3.u64), frame);
   }
   __imp__sub_82382D78(ctx, base);
 }

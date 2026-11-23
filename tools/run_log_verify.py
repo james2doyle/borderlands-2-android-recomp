@@ -35,8 +35,9 @@ FATAL_RE = re.compile(
     r"\bFATAL\b|\bFatal signal\b|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE|TRAP|SYS)\b|"
     r"VK_ERROR_DEVICE_LOST|Unhandled guest|\btombstone\b")
 UNKNOWN_CVAR_RE = re.compile(r"Config:\s*unknown cvar|unknown cvar", re.IGNORECASE)
+ENGINE_HUD_READY_RE = re.compile(r"\[borderlands\]\[state\]\s+hud_ready\b")
 MARKER_RE = re.compile(
-    r"\[a29d08\]|\[d78\]|MISSING_FUNC|FATAL|unregistered function|"
+    r"\[a29d08\]|\[d78\]|\[borderlands\]\[state\]|MISSING_FUNC|FATAL|unregistered function|"
     r"VK_ERROR_DEVICE_LOST|Unhandled guest|binkwake|WATCHDOGSLEEP|"
     r"Fatal signal|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE|TRAP|SYS)\b")
 LOG_NAME_RE = re.compile(r".+\.log(?:\.[0-9]+)?$")
@@ -163,6 +164,7 @@ def scan_logs(logs):
     missing = {}
     fatal_hits = []
     unknown_cvar_hits = []
+    engine_hud_ready_hits = []
     markers = collections.deque(maxlen=25)
     line_counts = {}
     for path in logs:
@@ -182,11 +184,14 @@ def scan_logs(logs):
                     fatal_hits.append(location)
                 if UNKNOWN_CVAR_RE.search(line):
                     unknown_cvar_hits.append(location)
+                if ENGINE_HUD_READY_RE.search(line):
+                    engine_hud_ready_hits.append(location)
         line_counts[str(path)] = count
     return {
         "missing": missing,
         "fatal_hits": fatal_hits,
         "unknown_cvar_hits": unknown_cvar_hits,
+        "engine_hud_ready_hits": engine_hud_ready_hits,
         "markers": list(markers),
         "line_counts": line_counts,
     }
@@ -475,7 +480,7 @@ def verify(out_dir, root, baseline=None, required_milestones=DEFAULT_MILESTONES,
     evidence_logs = logs + events
     scan = (scan_logs(evidence_logs) if evidence_logs else
             {"missing": {}, "fatal_hits": [], "unknown_cvar_hits": [],
-             "markers": [], "line_counts": {}})
+             "engine_hud_ready_hits": [], "markers": [], "line_counts": {}})
     if not logs:
         print("ERROR: no nonempty run logs under {}".format(log_dir))
         reasons.append("mandatory run logs absent/empty")
@@ -487,6 +492,9 @@ def verify(out_dir, root, baseline=None, required_milestones=DEFAULT_MILESTONES,
     for path in events:
         print("supplementary events: {} ({} lines, {} B)".format(
             path, scan["line_counts"][str(path)], path.stat().st_size))
+    engine_hud_ready = bool(scan.get("engine_hud_ready_hits"))
+    print("engine_hud_ready={} ({})".format(
+        str(engine_hud_ready).lower(), len(scan.get("engine_hud_ready_hits", []))))
     if scan["markers"]:
         print("--- key markers (last 25 across evidence streams) ---")
         for marker in scan["markers"]:
@@ -566,6 +574,8 @@ def verify(out_dir, root, baseline=None, required_milestones=DEFAULT_MILESTONES,
     infrastructure_reasons = [reason for reason in reasons if structural(reason)]
     (out_dir / "verdict.json").write_text(json.dumps({
         "verdict": verdict,
+        "engine_hud_ready": engine_hud_ready,
+        "engine_hud_ready_count": len(scan.get("engine_hud_ready_hits", [])),
         "reasons": reasons,
         "infrastructure_reasons": infrastructure_reasons,
     }, indent=2, sort_keys=True) + "\n", encoding="utf-8")

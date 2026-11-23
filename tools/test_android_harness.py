@@ -204,5 +204,14 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertFalse((out / "run_result.json").exists())
 
 
+    def test_verifier_records_engine_hud_ready(self):
+        import run_log_verify
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "borderlands_1.log"
+            log.write_text("[borderlands][state] hud_ready hud=408B0600 movie=42000100 pawn=42000200 player=42000300 hp=100.0\n")
+            scan = run_log_verify.scan_logs([log])
+            self.assertEqual(len(scan["engine_hud_ready_hits"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

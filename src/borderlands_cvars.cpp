@@ -96,3 +96,11 @@ REXCVAR_DEFINE_BOOL(bl_content_root_intern, true, kCategory,
 REXCVAR_DEFINE_BOOL(bl_thread_pin_middle, false, kCategory,
                     "Pin game threads to the middle CPU cluster (Android sched_setaffinity)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_BOOL(bl_ue3_names, false, kCategory,
+                    "Resolve UE3 object/FFrame names through GNames in the load-fail probes")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_BOOL(bl_engine_state_probe, true, kCategory,
+                    "Log edge-triggered UE3 HUD/pawn readiness from AWillowHUD::execGetHUDMovie")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);

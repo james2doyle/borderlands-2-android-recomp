@@ -21,6 +21,7 @@ set(BORDERLANDS_SOURCES
     src/movies_empty_basename_guard.cpp
     src/movies_intro_skip.cpp
     src/load_fail_probe.cpp
+    src/engine_state_probe.cpp
     src/xam_dirtydisc_stub.cpp
     src/xam_loader_stub.cpp
     src/xam_media_stub.cpp

@@ -3022,6 +3022,46 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-11-22 Turnip R5 +77s 0x82C899F0/D1F730/D1F828 gap
+[entrypoint.functions.0x82501DA8]
+name = "sub_82501DA8"
+
+[entrypoint.functions.0x82501DB8]
+name = "sub_82501DB8"
+
+[entrypoint.functions.0x82F26480]
+name = "sub_82F26480"
+
+
+# 2026-11-22 Turnip R5 +70s 0x82986188 gap
+[entrypoint.functions.0x82986188]
+name = "sub_82986188"
+
+
+# 2026-11-22 Turnip R5 +62s 0x82575E60/6208 gap
+[entrypoint.functions.0x82575E60]
+name = "sub_82575E60"
+
+[entrypoint.functions.0x82575E78]
+name = "sub_82575E78"
+
+[entrypoint.functions.0x825761E8]
+name = "sub_825761E8"
+
+[entrypoint.functions.0x82576208]
+name = "sub_82576208"
+
+
+# 2026-11-22 Turnip R5 +60s UWillowActionSequencePawn gap
+# UWillowActionSequencePawnexecWaitForPawnToStop
+[entrypoint.functions.0x82E09FE0]
+name = "sub_82E09FE0"
+
+# UWillowActionSequencePawnexecWaitForPawnToTurn
+[entrypoint.functions.0x82E0A000]
+name = "sub_82E0A000"
+
+
 # 2026-11-22 Turnip R5 Windshear HUD gap
 [entrypoint.functions.0x82C25210]
 name = "sub_82C25210"
