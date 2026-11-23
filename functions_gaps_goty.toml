@@ -1,5 +1,6 @@
-# Function starts recovered for Borderlands Game of the Year Edition
-# (title 0x5454087C) from codegen validation on 2026-11-07.
+# Function starts recovered for Borderlands 2 (Title ID 0x5454087C) from
+# codegen validation on 2026-11-07. The `goty` in this filename is a legacy
+# identifier for the Android target, not a Borderlands 1 GOTY build.
 # These are indirect branch targets the 0.10.0 analyzer did not discover.
 
 [functions.0x82EB99E0]

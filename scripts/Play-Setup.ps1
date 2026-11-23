@@ -26,7 +26,8 @@ Set-Location $Root
 $SdkUrl    = 'https://github.com/rexglue/rexglue-sdk/releases/download/v0.10.0/rexglue-sdk-0.10.0-win-amd64.zip'
 $SdkSha256 = 'AD4485DA853FBE932E9F5DBB643F9B5FE85DC73775EBBAD4DF6879FE6DF0C11B'
 $SdkDir    = Join-Path $Root 'tools\rexglue-sdk-bin\win-amd64'
-$TestedXex = '740B985BC81204419C0967AAFD965EFA483521E4AA0A7FC0F78F7FA0F11CA943'
+# Tested Xbox 360 Borderlands 2 build (Title ID 0x5454087C).
+$TestedXex = '0C30B8D4B842D5CC4ADCE35826129B9E1EFE1055A7DDCF28194511B45898AF16'
 $Llvm      = 'C:\Program Files\LLVM\bin'
 
 function Fail($m) { Write-Host "ERROR: $m" -ForegroundColor Red; exit 1 }
@@ -53,7 +54,7 @@ if (-not $xex) { Fail 'game\default.xex not found. Copy your own dumped game fil
 if (-not (Test-Path (Join-Path $Root 'game\WillowGame'))) { Write-Warning 'game\WillowGame not found - the build will work but the game will not run without its data.' }
 $h = (Get-FileHash $xex.FullName -Algorithm SHA256).Hash
 if ($h -ne $TestedXex) {
-  Write-Warning "default.xex SHA-256 is $h; tested version is $TestedXex. Different versions/regions may need different functions_gaps.toml entries (see docs\REXGLUE_PORT_PLAYBOOK.md section 4)."
+  Write-Warning "default.xex SHA-256 is $h; the tested Borderlands 2 build is $TestedXex. Other versions, title updates, or regions may need different functions_gaps.toml entries (see game\README.md)."
 }
 
 Step 'ReXGlue SDK 0.10.0'

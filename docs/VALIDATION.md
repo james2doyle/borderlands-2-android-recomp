@@ -14,10 +14,10 @@ teal/black bands = fail).
 - APK sha256: `sha256sum build/android/borderlands.apk`
 - lib sha256: `unzip -p build/android/borderlands.apk lib/arm64-v8a/librexgpu-xenos.so | sha256sum`
 - XEX: `0C30B8D4` (game dump, local only, never committed)
-- Toml: file in `/tmp/opencode/direto-probe-20261117/` + diff vs control
+- Toml: file in `/tmp/direto-probe-20261117/` + diff vs control
 - Verdict: `artifacts/android/<shot>.png`, one line
 
-Toml naming: `borderlands.toml.<test>` in `/tmp/opencode/direto-probe-20261117/`,
+Toml naming: `borderlands.toml.<test>` in `/tmp/direto-probe-20261117/`,
 pushed to `/sdcard/Android/data/com.borderlands.recomp/files/home/borderlands.toml`.
 Device `30c1f958` (`M2102K1AC` / `mars`, Adreno 660 + Mesa Turnip `git-b00479181d`;
 older entries below mislabeled it Redmi Note 10 / Adreno 618). `run_test.sh`
@@ -106,7 +106,7 @@ then teal/black bands (feedback loop over a black scene texture). Proven so far:
   correctly gated on device support. (rePOP's Mali `SPV_GOOGLE_*` class: N/A.)
 
 Detail lives in `docs/ANDROID_MENU_RENDERING_PLAN.md` and
-`/tmp/opencode/direto-probe-20261117/FINDINGS.txt`; don't duplicate it here.
+`/tmp/direto-probe-20261117/FINDINGS.txt`; don't duplicate it here.
 
 ## Current state (2026-11-19) — corrections to the 11-17 block
 
@@ -151,7 +151,7 @@ Detail lives in `docs/ANDROID_MENU_RENDERING_PLAN.md` and
   APK/lib provenance: build 1 `8cbcd2d3` / lib `d30e9d5e` (packaged);
   build 2 `ff91d9d3` / lib `deda0024` (packaged, installed for runs 9-11).
   Source pristine copies in
-  `/tmp/opencode/menu-census-20261118/render_target_cache.{h,cpp}.pristine`.
+  `/tmp/menu-census-20261118/render_target_cache.{h,cpp}.pristine`.
 - Attract control: `guest132B0000` decoded as fmt7 1280x720 is all-zero
   (nzbyte=39) while the attract plays — expected (video blit, no 3D scene), and
   a sanity check that the capture is not stale menu data.
@@ -220,7 +220,7 @@ path. Device force-stopped and parked at 29 C; build 6 (`bb6aaf93` /
 | `bb6aaf93` | `614adb0e` | any 132B0000 color resolve + log actual extent |
 
 SDK delta (local ignored tree, pristine copies in
-`/tmp/opencode/menu-census-20261118/`): `render_target_cache.{h,cpp}` —
+`/tmp/menu-census-20261118/`): `render_target_cache.{h,cpp}` —
 `ResolveProbeRecordSceneHdr` (alias slot 9), periodic capture (every 60th
 132B0000 color copy, 12 max, after the cvar delay), extent logged; front-time
 capture removed; probe caps/spacing widened. Tool delta: `tools/title_watch.py`
@@ -335,7 +335,7 @@ capture removed; probe caps/spacing widened. Tool delta: `tools/title_watch.py`
 6. Re-test `gpu_menu_depth_init` / partial-skip only after the colour capture;
    both are diagnostics and both changed but did not fix the artifact.
 
-Artifacts: `/tmp/opencode/menu-census-20261118/` (`run2` census, `run5/6/11`
+Artifacts: `/tmp/menu-census-20261118/` (`run2` census, `run5/6/11`
 tool proofs + verified menus, `run11/15` bins, `run12` crash, `run14` menu
 window, `run16` occlusion A/B + `borderlands.toml.occlusion`, probe-live
 logs); pristine SDK files alongside.
@@ -350,7 +350,7 @@ logs); pristine SDK files alongside.
   `tools/reach_menu.sh` to check `pidof com.borderlands.recomp` between steps
   and fail fast (`exit 2`, writing `crash_log.txt`) on crash/restart.
 - **Verified-menu `132B0000` `fmt7` color-copy capture (PID `5882`,
-  `08:43:14`–`08:43:19`, `/tmp/opencode/menu-capture-20261119/`):**
+  `08:43:14`–`08:43:19`, `/tmp/menu-capture-20261119/`):**
   - Menu confirmed before (`watch4/final_candidate.png`) and 1 s after `n=1`
     (`menu_at_capture.png`).
   - `direto_n0_guest132B0000.bin` (`sub=2875`, `hash=0F08D84A1BF8DA79`,
@@ -444,7 +444,7 @@ logs); pristine SDK files alongside.
     `12F18000` `fmt6` at `span_base=0x2D0` owned by `rtbase=0 rtpitch=16
     rtmsaa=2 rtdepth=1 rtfmt=1`, meaning the 4× depth RT stealing `base 720`
     is from a depth-writing draw. Backups in
-    `/tmp/opencode/menu-capture-20261119/pre_11539bc/`.
+    `/tmp/menu-capture-20261119/pre_11539bc/`.
 - **Milestone 5 — Build 9 (`a4e2ffc8` / lib `e67a60d5`, adds off-by-default
   `gpu_probe_force_z_always` in `pipeline_cache.cpp:70`, `:3345`) on
   `nosteal_off` + `gpu_probe_force_z_always = true` (PID `16828`,
@@ -583,7 +583,7 @@ logs); pristine SDK files alongside.
   - Verified MAIN MENU (11.8 fps, 0 crashes): crisp UI over 100% pure solid
     black. Stale vertex-buffer residency ruled out as sole blocker; fix kept
     as genuine upstream correctness improvement (backups in
-    `/tmp/opencode/menu-capture-20261119/pre_cf75b896/`).
+    `/tmp/menu-capture-20261119/pre_cf75b896/`).
   - **Next (Milestone 14, zero rebuild):** Capture `132B0000` (`fmt7`) with
     `gpu_sonda_direto_apos_s = 60` on the **now-clean EDRAM baseline**
     (`nosteal_off` + `execute_unclipped_draw_vs_on_cpu=true`, Build 11) — we
@@ -601,7 +601,7 @@ logs); pristine SDK files alongside.
     942,080` nonzero u32; `n=1..4` animate `34,551 → 109,667`), with tiny
     low-bit values (`0x00000001..0x0000004E`). No vista in `132B0000`.
   - **Next (Milestone 15, offline — no boot):** Inspect the existing verified-
-    menu frame trace (`/tmp/opencode/menu-census-20261118/run2/`) to list
+    menu frame trace (`/tmp/menu-census-20261118/run2/`) to list
     every draw and clear touching `base 720` (`fmt3` and `fmt12`) before the
     `132B0000` `fmt7` resolve — specifically checking (a) whether a clear
     wipes `base 720` after scene draws, and (b) which `rpk`/shaders actually
@@ -720,7 +720,7 @@ logs); pristine SDK files alongside.
     `BindExternalComputePipeline` / `CmdVkBindDescriptorSets` /
     `CmdVkPushConstants` in both `DumpRenderTargets` and `Resolve`, ending the
     graphics render pass *before* recording compute binds (backup in
-    `/tmp/opencode/menu-capture-20261119/pre_m18_barriers/`).
+    `/tmp/menu-capture-20261119/pre_m18_barriers/`).
   - **Result (`m18_hoist_barriers.png`, 11.8 fps, 0 crashes):** **THE 3D
     BORDERLANDS 2 MENU VISTA IS NOW RENDERING FOR THE FIRST TIME!** Full 3D
     cel-shaded cliffs with black ink outlines (left), distant mountain peaks,
@@ -773,7 +773,7 @@ logs); pristine SDK files alongside.
   `SubmitBarriers(true)` in `texture_cache.cpp` `LoadTextureData` both passes
   + remaining 4 sites in `render_target_cache.cpp`, PID `1836`,
   `m20_all_barriers.png`):**
-  - **Code changes (backups in `/tmp/opencode/menu-capture-20261119/pre_m20_barriers/`):**
+  - **Code changes (backups in `/tmp/menu-capture-20261119/pre_m20_barriers/`):**
     - `texture_cache.cpp:1743`, `:1877`: hoisted `SubmitBarriers(true)` before
       compute pipeline/descriptor/push-constant binds in both passes of
       `LoadTextureData`.
@@ -834,7 +834,7 @@ logs); pristine SDK files alongside.
     Adreno 660 / Turnip (no `falling back to R16G16B16A16_SFLOAT` warning;
     rules out the float-fallback hypothesis for the sky bands).
   - **Build 14 (`render_target_cache.cpp:4048`, backup in
-    `/tmp/opencode/menu-capture-20261119/pre_m22_a2b10/`):** Switched
+    `/tmp/menu-capture-20261119/pre_m22_a2b10/`):** Switched
     `k_2_10_10_10` / `k_2_10_10_10_AS_10_10_10_10` from `A8B8G8R8_UNORM_PACK32`
     to `VK_FORMAT_A2B10G10R10_UNORM_PACK32`. Runs cleanly at **11.7 fps** (0
     crashes, full 10-bit precision restored); visually identical to
@@ -902,7 +902,7 @@ logs); pristine SDK files alongside.
     there are 126 plain 2D textures, one cube and one 2D array. BC1 (`fmt18`,
     84 tuples), BC3 (`fmt20`, 14), and `k_8` (`fmt2`, 12) are the largest format
     groups. `exp_adjust` is zero throughout. In
-    `/tmp/opencode/menu-capture-20261119/`, `m25_fetch_constants.tsv` has the raw
+    `/tmp/menu-capture-20261119/`, `m25_fetch_constants.tsv` has the raw
     tuples and decoded fields (including stored mip limits and texel pitch);
     `m25_fetch_uses.tsv` joins each occurrence to its trace line, draw, shader
     pair and slot by `fetch_id`. `m25_decode_fetch.py` regenerates both from the
@@ -1015,7 +1015,7 @@ logs); pristine SDK files alongside.
     force-stop all agreed within each run; no `FATAL`, `VK_ERROR_DEVICE_LOST` or
     `MISSING_FUNC` in the PID-filtered logs. The first live PID sample was after
     the 26 s wait, not immediately after launch.
-  - **Evidence:** `/tmp/opencode/menu-capture-20261119/m26_20261119_skip_ps/`
+  - **Evidence:** `/tmp/menu-capture-20261119/m26_20261119_skip_ps/`
     contains the captures, per-run timelines and PID logs. `baseline2.frame2.png`,
     `skip367.frame2.png` and `skip367b.frame2.png` all visibly read MAIN MENU and
     show the same terrain/landmarks. In the upper crop (x 30–85%, y 0–30%),
@@ -1054,7 +1054,7 @@ logs); pristine SDK files alongside.
     | `t1 1827C000` | RGBA8 UNORM, 256×256 | All 262,144 bytes match after detile + `8in32`; comparison is before the `ZYXW` view swizzle |
     | `t2 18254000` | BC1 RGBA UNORM, 256×256 | All 32,768 bytes match after detile + `8in16` |
 
-  - **Capture and verification:** `/tmp/opencode/menu-capture-20261119/m27_20261119_texread/`
+  - **Capture and verification:** `/tmp/menu-capture-20261119/m27_20261119_texread/`
     contains `run3_sync.focused.txt:1–11` (trace draw 367, three image copies
     in submission 2432) and `run3_sync.direto_sonda/` (raw CPU and Vulkan
     buffers). Recomputed the comparison with `../m27_compare_sky.py` against
@@ -1140,7 +1140,7 @@ logs); pristine SDK files alongside.
     the expected bytes, not what the compute lanes actually read. No
     pre-dispatch scratch snapshot was taken. The load already records a
     scratch-to-transfer barrier (`vulkan/texture_cache.cpp:2501–2525`).
-  - **Artifacts and validation:** `/tmp/opencode/menu-capture-20261119/m28_20261119_texload/`
+  - **Artifacts and validation:** `/tmp/menu-capture-20261119/m28_20261119_texload/`
     contains `M28_REPORT.md`, the SDK diff and backup provenance, both uploads
     under `run3.direto_sonda/`, the draw readback under `run3.m27/`, and run
     timelines. Recomputed all six stage pairs from the raw bytes; the table
@@ -1199,7 +1199,7 @@ logs); pristine SDK files alongside.
     16×2×1 dispatch should cover all 131,072 bytes. The M28 upload-1 nonzero
     blocks occupy two block rows (256 + 87), spanning all X workgroups at
     row 0, not a whole-workgroup cutoff.
-  - **Verification and cleanup:** `/tmp/opencode/m29-20261119-1795135487/`
+  - **Verification and cleanup:** `/tmp/m29-20261119-1795135487/`
     contains the one diagnostic build (`bd7fa4c7…4a8b`, lib
     `911af920…2b84`), SDK originals and `m29-sdk.diff`, raw captures,
     `compare.txt`, and `timeline.log`. The opt-in fill adds scratch transfer
@@ -1229,7 +1229,7 @@ logs); pristine SDK files alongside.
     those same bytes. There is no omission or argument corruption visible
     at replay for these dispatches. This does not prove what Turnip executed
     or distinguish missing, misdirected or non-visible shader writes.
-  - **Verified replay:** `/tmp/opencode/m30-20261119/replay.focused.txt` maps
+  - **Verified replay:** `/tmp/m30-20261119/replay.focused.txt` maps
     to `a/logcat.txt:2560–2591` (submission 8) and `:2915–2943` (477).
     Both recordings used the same Vulkan command-buffer handle, with the
     intended compute pipeline previously bound in each recording. Compared
@@ -1278,7 +1278,7 @@ logs); pristine SDK files alongside.
     Both fences signaled. The shader, captured input and push constants
     can work together on the matching Turnip revision; this is not a fix
     for the live M30 failure or proof that the app's driver path is sound.
-  - **Isolation and identity:** `/tmp/opencode/m31/` contains the temporary
+  - **Isolation and identity:** `/tmp/m31/` contains the temporary
     arm64 executable, source, build/run scripts and bytecode proof. The
     game was stopped during compute (`timeline.log:10–33`). The probe
     opens the extracted device ZIP's Vulkan HAL directly and gates on the
@@ -1323,7 +1323,7 @@ logs); pristine SDK files alongside.
     readbacks match the captured tiled input (`fadca0b2…9455`). The offset
     alone did not reproduce the live failure in this private buffer. The
     sky and cyan stipple are unchanged in the separate in-game smoke test.
-  - **Controls and verification:** `/tmp/opencode/m32/` holds the standalone
+  - **Controls and verification:** `/tmp/m32/` holds the standalone
     probe, build/run scripts, logs and raw buffers. The same private source
     buffer holds identical data at both offsets; the scratch binding and
     push `guest_offset` stay at zero (`probe.cpp:55–70`). Each pass uses
@@ -1366,7 +1366,7 @@ logs); pristine SDK files alongside.
     the tested shader, device configuration, and source buffer placement
     being sufficient to reproduce M30's failure. The live menu still has
     the striped sky and cyan stipple; no fix was applied.
-  - **Context and allocation:** `/tmp/opencode/m33/immediate.log:230–251`
+  - **Context and allocation:** `/tmp/m33/immediate.log:230–251`
     shows MesaTurnip 26.3.0-devel `git-b00479181d`, Rutabaga Adreno 660,
     no interlock extension or enabled interlock. The diagnostic uses the
     real adrenotools-selected logical device and graphics/compute queue
@@ -1382,7 +1382,7 @@ logs); pristine SDK files alongside.
     was selected; conditional noncoherent handling was not exercised.
   - **Verification and limits:** Recomputed the live-exact result from
     M30's captured source and checked it against every output byte in
-    `/tmp/opencode/m33/live-exact.bin`. Independently verified both source
+    `/tmp/m33/live-exact.bin`. Independently verified both source
     readbacks, the copy control and the exact 5,816-byte SPIR-V against
     M31. Dispatch is 16×2×1 with the M30 push payload. Unlike the failing
     live path this probe runs at startup with a private destination, no
@@ -1413,7 +1413,7 @@ logs); pristine SDK files alongside.
     captures match `fadca0b2…9455`. Existing destination-object reuse is
     **not required** for the observed failure under the matched prefill.
     This doesn't test the no-fill path or identify the remaining cause.
-  - **Matched arms:** `/tmp/opencode/m34/` holds the results, build, source
+  - **Matched arms:** `/tmp/m34/` holds the results, build, source
     diff, config and timelines. Both runs used diagnostic APK
     `901461af…8da7`, clean-EDRAM `m10_cpu_vs`, the same seed and replay/readback
     probes; only `gpu_probe_texload_private_scratch` differed. The normal
@@ -1462,7 +1462,7 @@ logs); pristine SDK files alongside.
     | Immediate rebind + same fill | All bytes match the CPU oracle; zero sentinel words retained |
     | Immediate rebind, no fill | All bytes match the CPU oracle; MAIN MENU shows clouds |
 
-  - **Matched A/B and replay:** `/tmp/opencode/m35/` contains one diagnostic
+  - **Matched A/B and replay:** `/tmp/m35/` contains one diagnostic
     APK (`e7984bd1…51f4`), the temporary SDK diff, and the `cached/`,
     `forced/`, and `no-poison/` logs, raw readbacks and menu captures. The
     first two arms used identical clean-EDRAM settings, reusable scratch,
@@ -1521,7 +1521,7 @@ logs); pristine SDK files alongside.
     reverse dry runs with no fuzz and that application to the three
     pre-edit backups reproduces the built SDK files byte-for-byte. It does
     not reproduce the other local Android fixes or apply on SDK fetch.
-  - **Byte and visual verification:** `/tmp/opencode/m36/` contains the
+  - **Byte and visual verification:** `/tmp/m36/` contains the
     pre-edit SDK files, `m36-sdk.diff`, build and device timeline, `package.txt`,
     and the `oracle/` and `clean/` captures. No sentinel was used. Recomputed
     both uploads' scratch/image bytes and draw 367's fetch-0 bytes against
@@ -1537,12 +1537,12 @@ logs); pristine SDK files alongside.
     `39618171…dc06`, its packaged GPU library `9d458403…51a2` (BuildID
     `f9017913f957a3c4dcbaeadfd99d99c643c9512a`), restored `control-v2`
     `4849b8d8…ea87`, and no app PID. The durable APK remains installed;
-    M28 is preserved at `m30-20261119/installed-m28.apk` under `/tmp/opencode/`.
+    M28 is preserved at `m30-20261119/installed-m28.apk` under `/tmp/`.
   - **Like-for-like recheck:** The running MAIN MENU showed heavy blue/green
-    noise under on-device `control-v2` (`/tmp/opencode/bl2-current.mr9qKq/device.png`),
+    noise under on-device `control-v2` (`/tmp/bl2-current.mr9qKq/device.png`),
     but the installed APK still matched M36. Restarted that same APK with
     byte-identical `m10_cpu_vs` (`c73cefba…176b`): both screenshots in
-    `/tmp/opencode/bl2-m36-recheck.hSb6qs/` show the cloudy sky and the same
+    `/tmp/bl2-m36-recheck.hSb6qs/` show the cloudy sky and the same
     remaining cyan stipple as M36, with no full-scene noise. PID 4498 was
     stable, Turnip revision matched, and the app was stopped with `control-v2`
     restored after capture. No APK regression reproduced under the verified
@@ -1594,8 +1594,8 @@ milestone.
     frame. The skip was active, but this result neither identifies nor rules
     out this draw family as a stipple contributor. No upload change justified.
   - **Evidence and cleanup:** `menu.png`, `focused.log` and `timeline.log`
-    are in `/tmp/opencode/bl2-m37-baseline.ypvflg/` (A, PID 9749) and
-    `/tmp/opencode/bl2-m37-skip.i1Oxhs/` (B, PID 9750). PIDs stayed stable
+    are in `/tmp/bl2-m37-baseline.ypvflg/` (A, PID 9749) and
+    `/tmp/bl2-m37-skip.i1Oxhs/` (B, PID 9750). PIDs stayed stable
     through capture; no `FATAL`, `VK_ERROR_DEVICE_LOST` or `MISSING_FUNC` in
     either focused log. After each arm restored `m10_cpu_vs` and force-stopped;
     independently rechecked config `c73cefba…176b`, the unchanged APK, and
@@ -1628,7 +1628,7 @@ milestone.
     count. Menu activity is confirmed; activity in the stippled view and
     whether the draw contributes pixels to the stipple remain unverified.
     The glacier-wall grid was not assessed.
-  - **Provenance and rollback:** `/tmp/opencode/bl2-m38.n4j0Xg/` contains the
+  - **Provenance and rollback:** `/tmp/bl2-m38.n4j0Xg/` contains the
     captures, `timeline.log`, `focused.log`, `watcher.log`, `package.txt`,
     `probe.diff`, pre-edit SDK backup and `m36.apk`. Diagnostic APK
     `bf6ae0ed…102d` packaged GPU library `b8a2e55c…9ff3` (BuildID
@@ -1664,7 +1664,7 @@ milestone.
     sequence-linked guest image was recovered after rollback; its device
     file mtime matches the capture log. It shows a transient `Reading save
     data` prompt alongside the menu; do not use the prompt area for an A/B
-    comparison. `/tmp/opencode/bl2-m39.g43LlH/` contains `guest.png`, raw
+    comparison. `/tmp/bl2-m39.g43LlH/` contains `guest.png`, raw
     `m38_264.rgba` (SHA-256 `794bd912…7414`, 3,686,400 bytes), and the
     capture, watcher, focused and timeline logs. Rollback and read-only
     recovery left M36 `39618171…dc06`, `m10_cpu_vs` `c73cefba…176b`, and no
@@ -1700,7 +1700,7 @@ milestone.
     contribution, earlier writes carried over through feedback, or other
     draws producing the same pattern. No change to the R8 loader is
     justified; the glacier-wall grid was not assessed.
-  - **Evidence and rollback:** `/tmp/opencode/bl2-m40.9gjorx/` contains
+  - **Evidence and rollback:** `/tmp/bl2-m40.9gjorx/` contains
     `A/guest.png`, `B/guest.png`, the raw frames and logs, `compare.txt`
     and `compare.py` (also verifies both raw-to-PNG conversions and config
     parity), `probe.diff`, the pre-edit SDK backup and `package.txt`.
@@ -1738,7 +1738,7 @@ milestone.
     previous-frame resolve; any carryover along this path must survive
     intervening EDRAM writes, overlap transfers, or blending. Requested
     resolve dimensions and draw state do not establish actual pixel coverage.
-  - **Evidence and limit:** `/tmp/opencode/bl2-m41.cA9TMQ/` contains
+  - **Evidence and limit:** `/tmp/bl2-m41.cA9TMQ/` contains
     `audit.py` and `audit.txt`, rechecking the two Nov. 17 frames and the
     independent Nov. 16 trace. The raw M24 trace was not present locally;
     M39/M40 prove matched draw activity and suppression, but do not log
@@ -1790,7 +1790,7 @@ milestone.
     arms, but are not frame-locked. The pre-draw mismatch and the probe's
     render-pass breaks prevent attributing the brightness change to the
     candidate. The glacier-wall grid was not assessed.
-  - **Evidence and rollback:** `/tmp/opencode/bl2-m42.C6w2vT/` contains
+  - **Evidence and rollback:** `/tmp/bl2-m42.C6w2vT/` contains
     the discarded `A/`, verified `A-retry/` and `B/` frames and logs,
     `compare.py`, `compare.txt`, `probe.diff`, SDK backup and `package.txt`.
     APK `d20ca49e…fb87`, GPU library `c0a357b6…cf01` (BuildID
@@ -1833,7 +1833,7 @@ milestone.
     All 10,240 packed ROI words match across the three `132B0000` writes
     (1, 3, 4); the latter two full raw dumps also match byte-for-byte.
     No conclusion about the glacier-wall dot grid.
-  - **Evidence and rollback:** `/tmp/opencode/bl2-m43.CBiUxz/` contains
+  - **Evidence and rollback:** `/tmp/bl2-m43.CBiUxz/` contains
     `A-retry/guest.png`, `A-retry/checkpoint-*.png`, five full 3,768,320-byte
     resolve dumps and `A-retry/resolve.log:1–6`, plus the decoder and output
     (`decode.py`, `decode.txt`), probe diff, build and SDK backup. The
@@ -1878,7 +1878,7 @@ milestone.
     introduced the dot pattern in this ROI, on this frame. This does not
     identify the earlier draw or ownership transfer or generalize to
     other regions. The glacier-wall grid was not assessed.
-  - **Evidence and rollback:** `/tmp/opencode/bl2-m44.1Kr3tZ/` contains
+  - **Evidence and rollback:** `/tmp/bl2-m44.1Kr3tZ/` contains
     the images and raw triplet under `A/`, `bracket.py`, `bracket.txt`,
     `probe.diff`, build, package metadata and the SDK backup. The decoder
     uses the SDK's color EDRAM tile order and 7e3 packing; the
@@ -1924,7 +1924,7 @@ milestone.
     trace; the sparse samples bracket the dominant pattern but do not
     identify a single producing draw or rule out another operation between
     checkpoints. The PS logged at `192` is an endpoint, not an attribution.
-  - **Evidence and rollback:** `/tmp/opencode/bl2-m45.U4hA5N/` has the
+  - **Evidence and rollback:** `/tmp/bl2-m45.U4hA5N/` has the
     `A-retry/checkpoint-sheet.png` and `guest.png`, raw snapshots and logs,
     `timeline.py`, `timeline-retry.txt`, `bracket-retry.txt`, SDK backup
     and probe and package evidence. APK `0f4f5d33…91ff`, GPU library
@@ -1981,7 +1981,7 @@ milestone.
     candidate's `17F4D000` NPOT R8. The masks and registers identify the
     draw's inputs, not which input or shader operation causes the dots.
     They do not show that every covered fragment sampled every slot.
-  - **Evidence and rollback:** `/tmp/opencode/bl2-m46.kKpBTz/` contains
+  - **Evidence and rollback:** `/tmp/bl2-m46.kKpBTz/` contains
     `A-touch/` raw samples, bindings, images and logs, `dense.py`,
     `dense-touch.txt`, `timeline-touch.txt`, `bracket-touch.txt`, the local
     touch watcher, and all three title attempts. Diagnostic APK
@@ -2032,7 +2032,7 @@ milestone.
     `git-b00479181d`. Restored M36 `39618171…dc06` and `m10_cpu_vs`
     `c73cefba…176b` after each launch; independently verified both hashes
     and no app PID after B.
-  - **Evidence:** `/tmp/opencode/bl2-m47.meaKw7/` contains the failed
+  - **Evidence:** `/tmp/bl2-m47.meaKw7/` contains the failed
     `A/`, accepted `A-retry/` and `B/` evidence, `compare.py`, `compare.txt`,
     side-by-side crops, `probe.diff`, SDK backup and packaged APK
     `e93a63ca…c839`. GPU library `3bf76429…7458` (BuildID
@@ -2041,7 +2041,7 @@ milestone.
   microcode absent from the dump; coverage-safe input-substitution A/B
   proposed (offline-only, no build, no device work):**
   - **Setup:** Offline-only milestone over the M46/M47 evidence
-    (`/tmp/opencode/bl2-m46.kKpBTz/`, `/tmp/opencode/bl2-m47.meaKw7/`),
+    (`/tmp/bl2-m46.kKpBTz/`, `/tmp/bl2-m47.meaKw7/`),
     the live SDK tree (post-M47 state: `command_processor.cpp` `0db4978`,
     `render_target_cache.cpp` `28da6a2`, both re-hashed against the
     milestone backups), and the local `game/` dump. Re-verified the
@@ -2146,7 +2146,7 @@ milestone.
     the ground-truth D6A5 VS/PS at their recorded exact lengths (123/150
     dwords), in raw big-endian and per-dword-swapped order. **Zero hits
     anywhere.** Also checked: no `.xsh` or dumped ucode survives in any
-    evidence or artifacts directory (the D6A5-era `/tmp/opencode/shaders/`
+    evidence or artifacts directory (the D6A5-era `/tmp/shaders/`
     dumps and the pulled `5454087C.xsh` were cleaned;
     `artifacts/android/` holds only the A882 text disassembly). Reading:
     BL2's cooked disk data does not carry the final Xenos microcode as
@@ -2217,7 +2217,7 @@ milestone.
     `FATAL`, `MISSING_FUNC` or `VK_ERROR_DEVICE_LOST`; restore the M36
     APK, `m10_cpu_vs` and the SDK backup after each launch. The R8 loader
     and the glacier-wall grid stay out of scope.
-  - **Evidence:** `/tmp/opencode/bl2-m48.offline/` holds the scanner,
+  - **Evidence:** `/tmp/bl2-m48.offline/` holds the scanner,
     inflator, disassembler and extraction tools, their outputs
     (`fetch-decode.txt`, `verify-counts.txt`, `scan-first.txt`,
     `sweep1.txt`, `scan-inflated.txt`), the inflated global packages, and
@@ -2296,7 +2296,7 @@ milestone.
     where it paints, exactly a data substitution. tf0/tf1/tf3/tf4 are no
     longer candidates for the cyan; the kill is an alpha mask driven by
     tf1 and unaffected by tf2.
-  - **Evidence and rollback:** `/tmp/opencode/bl2-m49.capture/` holds the
+  - **Evidence and rollback:** `/tmp/bl2-m49.capture/` holds the
     `.xsh`, the extracted ucode bins and disassembly, both arms
     (`m38_264.rgba`, `guest.png`, 66 dense + 7 resolve bins, focused and
     watcher logs, `diagnostic.toml`), the SDK dump files,
@@ -2367,7 +2367,7 @@ milestone.
     resolve-destination dumps are all fmt6 RGBA8 at
     `1F5F8000`/`132B0000`/`139EE000`/`12F18000` — none in `17DBF000`'s
     range. The EDRAM ownership transfers (M45) never touched it either.
-  - **Evidence and rollback:** `/tmp/opencode/bl2-m50.capture/` holds
+  - **Evidence and rollback:** `/tmp/bl2-m50.capture/` holds
     `m50-run.py`, `analyze_r8.py`, `r8-analysis.txt`,
     `r8-corpus-scan.txt`, the detiled/device/raw PNGs
     (`r8_detiled_guest.png`, `r8_device_image.png`, `r8_tiled_raw.png`)
@@ -2436,7 +2436,7 @@ milestone.
     question; there is no real-console reference capture in the repo to
     compare against, and the earlier "the real console shows a clean
     menu" assumption remains untested.
-  - **Evidence and rollback:** `/tmp/opencode/bl2-m51.capture/` holds
+  - **Evidence and rollback:** `/tmp/bl2-m51.capture/` holds
     `m51-run.py`, `m51-diag-run.py`, the bisect runners, `probe-m51.diff`
     (78 lines), `m51.apk` (`585e6409…b393`, lib `c00bd457…`, BuildID
     `631eac5abed1e88a7c94f63876f6f61734ed5cf8`), `build.log`,
@@ -2470,7 +2470,7 @@ milestone.
     blue-cast), cyan-field (`R<=120 & G>=150 & B>=150`),
     letterbox-aware content crops, 8x8 tile means after size
     normalization, and even/odd x/y parity for stipple detection.
-    Scripts and raw outputs: `/tmp/opencode/bl2-m52.xenia-ref/`
+    Scripts and raw outputs: `/tmp/bl2-m52.xenia-ref/`
     (`analyze.py`, `scan_sheet.py`, `analysis.txt`, `scan.txt`); a
     labeled side-by-side `recomp-vs-xenia-comparison-sheet.png`
     (cells plus false-color masks: red = blue-cast, yellow =
@@ -2578,7 +2578,7 @@ milestone.
     14:41 on plain M36 with no fix, so it is pre-existing, not
     fix-caused); the retry runner watches the PID and reboots up to 3
     attempts, and attempt 1 of the retry verified clean. Evidence:
-    `/tmp/opencode/bl2-m53.targets/` (`m53-targets-run.py`,
+    `/tmp/bl2-m53.targets/` (`m53-targets-run.py`,
     `m53-diag-run.py`, `m53-enable-run.py`, `decode_card.py`,
     `run-title/`, `run-ab/`, `diag-run/`, `enable-run/` with the
     gold-vs-cyan screencaps and crash logs, `xenia-src/` with the
@@ -2752,7 +2752,7 @@ milestone.
   `ResolveProbeFnv1a64`, stats printed in the `[PROBE]` log format. SDK: one
   boot line logging native-vs-decompressed per S3TC/DXN format
   (`texture_cache.cpp`, ff13 patch 0052 idea); pristine copy + diff preserved
-  in /tmp/opencode/direto-probe-20261117/ (`texture_cache.cpp.pristine`,
+  in /tmp/direto-probe-20261117/ (`texture_cache.cpp.pristine`,
   `texture_cache.cpp.patch`). Plan §4 records the full mined set, incl.
   probe-authoring rules and the ff13 title-frame anatomy reference.
 - Checks: `textura_png.py --selftest` passes (FNV vectors, tiling round-trip +
@@ -2792,7 +2792,7 @@ milestone.
   description (8 distinct); behaviour unchanged (still skip + false).
 - Checks: both TUs compile clean in the Android tree (single-object ninja
   builds, warnings only); pristine copies + diffs preserved in
-  /tmp/opencode/direto-probe-20261117/ (command_processor, pipeline_cache).
+  /tmp/direto-probe-20261117/ (command_processor, pipeline_cache).
 - Read: the next probe run should set
   `gpu_sonda_estado_shaders="4EAE3C6EE362AEB8,A8823050F2DB3C74"` (scene VS +
   composite PS) — the first `[PROBE][estado]` block answers §2's "did the
@@ -2821,7 +2821,7 @@ milestone.
   nonzero but endpoints/selectors decode to ~0. 19E69000 (DXT1 256²) decodes
   to a 100%-opaque, 99%-blue-dominant flat block-mosaic, mean RGB (62,50,199)
   — real content, plausibly a sky/tint asset. PNGs + metrics in
-  /tmp/opencode/direto-probe-20261117/texsnap/; hashes/nz from the tool match
+  /tmp/direto-probe-20261117/texsnap/; hashes/nz from the tool match
   the raw files.
 - Read: a scene-sampled texture being ~black in guest memory while the broken
   backdrop paints is consistent with the guest asset layer never materializing
@@ -2880,7 +2880,7 @@ milestone.
   and the no-candidate warn only logs on a consumed arm; needs a placement
   fix if still wanted.
 - Checks: texture PNGs + word histograms under
-  /tmp/opencode/direto-probe-20261117/texsnap2/; vertex decode verified with
+  /tmp/direto-probe-20261117/texsnap2/; vertex decode verified with
   bit reinterpretation (a first attempt used astype — value conversion —
   and was wrong); estado/verts lines in logcat-runD.txt; [texvalid]/[movietex]
   lines are bink-related, unrelated to the scene textures.
@@ -3253,7 +3253,7 @@ milestone.
 - Code changed: BorderlandsActivity.dispatchKeyEvent (Enter->START);
   tools/reach_menu.sh (new, allow-listed, README'd); .gitignore +1 line.
   No SDK/native changes this session. Swap tomls live in
-  /tmp/opencode/direto-probe-20261117/ (troca + swapb); shots
+  /tmp/direto-probe-20261117/ (troca + swapb); shots
   swap*/enter*/rm_proof*/rm_proof2/3/4 + troca-live.txt alongside.
 - Open: G1 streaming flags / G2 TFC offset for the REAL band source;
   matched A/B acceptance still queued. Device parked dead at 39 C.
@@ -3266,7 +3266,7 @@ milestone.
   FIND GAMES / OPTIONS / EXTRAS / DOWNLOADABLE CONTENT over teal+black bands),
   stable at 18:37:49. Trace fired 18:38:28; screenshot 19 s later still the
   menu with no input in between -> phase verified. 700 draws parsed
-  (`/tmp/opencode/menu-census-20261118/run2/`).
+  (`/tmp/menu-census-20261118/run2/`).
 - Census: `4EAE3C6EE362AEB8` IS PRESENT at the menu — 3 draws (1362/2457/2028
   verts), rt0 fmt3 base720 (k_2_10_10_10_FLOAT), sampling t0 fmt6 12F18000
   (k_8_8_8_8 1280x720), t3 fmt18 1AA1E000, t2 fmt2 199D0000, t4 fmt18
@@ -3790,7 +3790,7 @@ Continues the entry above. Same device/build line, frameskip fast path.
 - Verified full path in `borderlands_826.log`: MAIN MENU -> NEW GAME ->
   MegaIntro (`bl_intro_frameskip=true`) -> CLASS SELECT with
   `bl_a29d08_full=true`. The capture
-  `/tmp/opencode/start-825-batch/ng_intro.png` shows the Class Select screen
+  `/tmp/start-825-batch/ng_intro.png` shows the Class Select screen
   with Axton's 3D character model rendered cleanly, and the log contains `0`
   `MISSING_FUNC` and `0` `FATAL` lines.
 - The run reached 612 `XELOG_GPU PRESENT` calls (last at 12:15:20.875) before
@@ -3858,7 +3858,7 @@ Continues the entry above. Same device/build line, frameskip fast path.
   - `0x8263DE30` (`AWillowInventoryexecInitializeAttributeSlotsForNameParts`,
     `borderlands_855_full.log:1336`) + 5 sibling `AWillowInventoryexec*`
     entries (`1184`).
-- **Latest run (`borderlands_857.log`, `1184` entries, `/tmp/opencode/start-855-inv2-r2/`):**
+- **Latest run (`borderlands_857.log`, `1184` entries, `/tmp/start-855-inv2-r2/`):**
   - Reached `CLASS SELECT` -> `Confirm Character` (`gp_3s.png`), fired `[d78]`,
     and cleared `0x8263DE30` (`0` `VK_ERROR_DEVICE_LOST`, `0` `FATAL`).
   - Stalled after `A2` on 4 new `MISSING_FUNC`s (`borderlands_857.log:3196-3246`):
@@ -3886,13 +3886,13 @@ Continues the entry above. Same device/build line, frameskip fast path.
   - `tools/verify_run.sh` (cleanup, screenshot hashes, pulled logs, `DEFINE_REX_FUNC`, closure preview).
   - `docs/ANDROID_GAMEPLAY_ENTRY_PLAN.md` (repeatable 4-step gameplay-entry loop).
 - **Verified runs (device `30c1f958`, `bl_intro_frameskip = true`, `bl_a29d08_full = true`):**
-  - `/tmp/opencode/start-876-batch` (`1540` entries, `borderlands_878.log`):
+  - `/tmp/start-876-batch` (`1540` entries, `borderlands_878.log`):
     reached Windshear Waste 3D intro (`gp_15s.png` showing Axton + Claptrap in snow),
     active `XELOG_GPU PRESENT`, `0` `MISSING_FUNC`, `0` `FATAL`, `0` `VK_ERROR_DEVICE_LOST`.
-  - `/tmp/opencode/start-878-long-r3` (`1540` entries, `borderlands_881.log`):
+  - `/tmp/start-878-long-r3` (`1540` entries, `borderlands_881.log`):
     progressed to `+25 s` (`gp_25s.png` Claptrap digging snow + subtitles) before
     hitting `0x82AA9A68` (`lr=0x82A259BC`) and `0x82A5CA10` (`lr=0x82A58644`).
-  - `/tmp/opencode/start-881-batch-r2` (`1546` entries, `borderlands_883.log`):
+  - `/tmp/start-881-batch-r2` (`1546` entries, `borderlands_883.log`):
     progressed to `+35 s` (`gp_35s.png` Claptrap intro + subtitles) before hitting
     11 new `MISSING_FUNC` seeds (`0x82C99CA8`, `0x82C77510`, `0x830714D8`,
     `0x830716A0`, `0x82FFD038`, `0x82BBFEE8`, `0x8306B6C8`, `0x82BD5EC8`,
@@ -3919,13 +3919,13 @@ Continues the entry above. Same device/build line, frameskip fast path.
   - Swapping in `Turnip_v26.3.0-R5.zip` (`Vulkan 1.4.359`) eliminated
     `VK_ERROR_DEVICE_LOST` completely (`0` device losses, `0` crashes).
 - **Verified runs (device `30c1f958`, `Turnip_v26.3.0-R5`):**
-  - `/tmp/opencode/start-883-turnip-r5-1` (`1578` entries, `borderlands_901.log`):
+  - `/tmp/start-883-turnip-r5-1` (`1578` entries, `borderlands_901.log`):
     `VERDICT: PASS` through `+45 s` (`gp_35s.png` / `gp_45s.png` showing
     `LV 01`, `+ 10` health bar, `INITIALIZING... DIGITAL MAP DISPLAY`, and
     top-right minimap), surfacing `0x82C25210` (`lr=0x82C2535C`) and
     `0x82DF2B10` (`lr=0x824450D4`) at `+46 s` (`120`-function closure
     applied -> `1698` entries).
-  - `/tmp/opencode/start-901-turnip-r5-1` (`1698` entries, `borderlands_902.log`):
+  - `/tmp/start-901-turnip-r5-1` (`1698` entries, `borderlands_902.log`):
     `VERDICT: PASS` through `+60 s` (`gp_60s.png` showing full Windshear Waste
     HUD: top-right minimap, `Basic Movement` tutorial box, `LV 01`, `+ 10`
     health bar, Claptrap walking away), `0` `VK_ERROR_DEVICE_LOST`, surfacing
@@ -3939,11 +3939,11 @@ Continues the entry above. Same device/build line, frameskip fast path.
   `qa-walk-r1/logs/borderlands_913.log`: seed `0x82B2CD20`
   (`lr=0x8278E33C`), 1 candidate, 0 tail targets; codegen rebuilt.
 - **QA runs (device `30c1f958`, `Turnip_v26.3.0-R5`):**
-  - `/tmp/opencode/qa-gameplay-hud-r5` (`1711` entries, `borderlands_912.log`):
+  - `/tmp/qa-gameplay-hud-r5` (`1711` entries, `borderlands_912.log`):
     `VERDICT: PASS`, `engine_hud_ready=true`, `0` `MISSING_FUNC`,
     `0` `VK_ERROR_DEVICE_LOST`; touch overlay enables `L3`/`R3` plus
     Borderlands 2 Xbox 360 touch labels.
-  - `/tmp/opencode/qa-walk-r1` (`1711` entries, `borderlands_913.log`):
+  - `/tmp/qa-walk-r1` (`1711` entries, `borderlands_913.log`):
     `VERDICT: PASS`, `HOLD_FORWARD_SECONDS=45`, `0` `FATAL`,
     `0` `VK_ERROR_DEVICE_LOST`; the forward walk uncovered `0x82B2CD20`
     (`lr=0x8278E33C`) -> registered and rebuilt (`1712` entries).
@@ -3952,7 +3952,7 @@ Continues the entry above. Same device/build line, frameskip fast path.
 
 ### 2026-11-22 / 2026-11-23: Forward-walk QA, scoped movie-stop drain fix, Turnip native BC rebind
 
-- **45 s forward-walk QA** (`/tmp/opencode/qa-walk-r2`, `borderlands_914.log`):
+- **45 s forward-walk QA** (`/tmp/qa-walk-r2`, `borderlands_914.log`):
   `VERDICT: PASS`, `engine_hud_ready=true`, `HOLD_FORWARD_SECONDS=45` through
   `+120 s`, `0` `MISSING_FUNC`s, `0` `FATAL`s, `0` `VK_ERROR_DEVICE_LOST`;
   `0x82B2CD20` closure verified (`sub_82B2CD20` registered in
@@ -3971,12 +3971,12 @@ Continues the entry above. Same device/build line, frameskip fast path.
   (`BC1_RGBA`, `BC2`, `BC3`, `BC4`, `BC5` with
   `kLoadShaderIndex64bpb`/`kLoadShaderIndex128bpb`), fixing DXT5/BC3
   alpha-masking (`kill_gt`) on Main Menu grass.
-- **Grass BC QA** (`/tmp/opencode/qa-grass-bc-r1`, `borderlands_915.log`):
+- **Grass BC QA** (`/tmp/qa-grass-bc-r1`, `borderlands_915.log`):
   `VERDICT: PASS`, `engine_hud_ready=true`, `0` `MISSING_FUNC`s, `0`
   `FATAL`s, `0` `VK_ERROR_DEVICE_LOST`; `ng_before_a.png` visually verified
   masked grass matching Xenia.
 - **Gameplay exercise QA** (`tools/gameplay_watch.py --exercise-gameplay`,
-  `EXERCISE_GAMEPLAY=1`, `/tmp/opencode/qa-exercise-r1`, `borderlands_916.log`):
+  `EXERCISE_GAMEPLAY=1`, `/tmp/qa-exercise-r1`, `borderlands_916.log`):
   `VERDICT: PASS`, `engine_hud_ready=true`, `0` `MISSING_FUNC`s, `0`
   `FATAL`s, `0` `VK_ERROR_DEVICE_LOST` across 45 s `MOVE` hold + 7 actions
   (`sprint`, `jump`, `interact`, `melee`, `fire`, `aim_swipe`, `skill`);
@@ -3993,7 +3993,7 @@ Continues the entry above. Same device/build line, frameskip fast path.
   `tools/touch_log_to_adb.py` (`--selftest` 34/34) generated
   `replay.sh`.
 - **`CLASS SELECT` character-switch QA & closure (`1716 -> 1730` entries):**
-  `qa-dpad-right-r2` (`/tmp/opencode/qa-dpad-right-r2`, `borderlands_922.log`)
+  `qa-dpad-right-r2` (`/tmp/qa-dpad-right-r2`, `borderlands_922.log`)
   confirmed the `1716`-entry APK no longer hit the `0x82C56140`/
   `0x828333A8` guest AV and switched `Axton -> Zer0 -> Maya` cleanly
   (`0` `FATAL`s, `0` `VK_ERROR_DEVICE_LOST`, `0` `unregistered function`),
@@ -4005,7 +4005,7 @@ Continues the entry above. Same device/build line, frameskip fast path.
   `borderlands_goty_manifest.toml`), then codegen + `build_apk.sh install`
   rebuilt/installed on `30c1f958`.
 - **`MAIN MENU / OPTIONS` touch-recording closure (`1730 -> 1734` entries):**
-  `touch-rec-session-1` (`/tmp/opencode/touch-rec-session-1`,
+  `touch-rec-session-1` (`/tmp/touch-rec-session-1`,
   `borderlands_923.log`) recorded 76 `[borderlands][touch]` states -> 38
   actions in `replay.sh`; `MAIN MENU / OPTIONS` hit `0x8304E170` &
   `0x825B0780`, so `register_closure.py` added the 4-function
@@ -4013,7 +4013,7 @@ Continues the entry above. Same device/build line, frameskip fast path.
   `0x8304E1A4` -> `1734` total in `borderlands_goty_manifest.toml`), then
   codegen + `build_apk.sh install` rebuilt/installed on `30c1f958`.
 - **Static-scan native closure (`1734 -> 1977` entries):**
-  `/tmp/opencode/static_scan_candidates.json` (image
+  `/tmp/static_scan_candidates.json` (image
   `default_image.pe`, SHA-256 `1e7a6591...`) supplied 4 safe `b` tail
   gaps + 236 exclusive non-pawn `*exec*` natives; `register_closure.py`
   added 242 entries (the 240 seeds, shared
@@ -4027,7 +4027,7 @@ Continues the entry above. Same device/build line, frameskip fast path.
   `src/load_fail_probe.cpp`'s `sub_824D8E20` fix removed the stale
   `g_bink_movie_obj` `+8 == 0` gate from `forced_drain`, so forced teardown
   applies to all movies, not just the first. `qa-moviestop-fix`
-  (`/tmp/opencode/qa-moviestop-fix`, `borderlands_927.log`) reached
+  (`/tmp/qa-moviestop-fix`, `borderlands_927.log`) reached
   `engine_hud_ready=true` and surfaced 4 `MISSING_FUNC`s (`0x8242BF38`,
   `0x824E5940`, `0x829CE008`, `0x82D8C2D0`); `register_closure.py` registered
   19 vtable entries (`0` tail targets -> `1996` total in
@@ -4035,7 +4035,7 @@ Continues the entry above. Same device/build line, frameskip fast path.
   written / `527` unchanged / `8` deleted + `build_apk.sh install`
   rebuilt/installed on `30c1f958`.
 - **`qa-replay-927` gameplay closure (`1996 -> 2011` entries):**
-  `qa-replay-927` (`/tmp/opencode/qa-replay-927`, `replay_927_gameplay.sh`
+  `qa-replay-927` (`/tmp/qa-replay-927`, `replay_927_gameplay.sh`
   48-action replay of `borderlands_927.log` after `hud_ready`) surfaced 9
   `MISSING_FUNC`s (`0x8252BDD8`, `0x8252BDE0`, `0x82C48D48`,
   `0x82C82F90`, `0x82C82FC0`, `0x82C83920`, `0x82C83988`,
@@ -4047,7 +4047,7 @@ Continues the entry above. Same device/build line, frameskip fast path.
   unchanged / `8` deleted + `build_apk.sh install` rebuilt/installed on
   `30c1f958`.
 - **`touch-rec-session-3` ECHO Map closure (`2011 -> 2012` entries):**
-  `touch-rec-session-3` (`/tmp/opencode/touch-rec-session-3`, ECHO Map
+  `touch-rec-session-3` (`/tmp/touch-rec-session-3`, ECHO Map
   screen in Windshear Waste) stalled in a tight
   `MISSING_FUNC 0x8316B4F8 lr=0x831694B8` loop (`498,945` repeats, 49 MB
   across 10 logcat rotations, evicting the earlier
@@ -4058,7 +4058,7 @@ Continues the entry above. Same device/build line, frameskip fast path.
   `8` deleted + `build_apk.sh install` rebuilt/installed on
   `30c1f958`.
 - **`touch-rec-session-4` gameplay closure (`2012 -> 2126` entries):**
-  `touch-rec-session-4` (`/tmp/opencode/touch-rec-session-4`,
+  `touch-rec-session-4` (`/tmp/touch-rec-session-4`,
   `logs/borderlands_930.log`..`930.4.log`, `2427` `[borderlands][touch]`
   states -> `120` actions over `286421 ms` in `replay.sh`) surfaced 15 valid
   `MISSING_FUNC`s (`0x823C1948`, `0x8248B430`, `0x82985660`, `0x82ACAF70`,

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Run the host codegen for the GOTY executable and keep unchanged generated
-# files' timestamps, so Ninja recompiles only the partition that changed.
+# Run the host codegen for the Borderlands 2 executable and keep unchanged
+# generated files' timestamps, so Ninja recompiles only the partition that
+# changed. The `goty` in this filename is a legacy identifier, not a
+# Borderlands 1 GOTY target.
 #
 # Usage: android/codegen_goty.sh [manifest]
 set -euo pipefail

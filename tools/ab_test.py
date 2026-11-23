@@ -970,7 +970,7 @@ def main(argv=None):
     args.harness = str(Path(args.harness).resolve())
     args.verifier = str(Path(args.verifier).resolve())
     timestamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
-    out_dir = Path(args.out or "/tmp/opencode/ab_{}_{}".format(args.cvar, timestamp))
+    out_dir = Path(args.out or "/tmp/ab_{}_{}".format(args.cvar, timestamp))
     plan = build_plan(args, out_dir)
     if args.dry_run:
         print(json.dumps(plan, indent=2, sort_keys=True))

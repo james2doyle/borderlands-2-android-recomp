@@ -11,7 +11,7 @@ From the newest device log (`<outdir>/logs/borderlands_*.log`) or observed `MISS
 
 ```sh
 # Dry-run inspection (disassembles seeds + computes 3-way closure)
-python3 -B tools/register_closure.py --log /tmp/opencode/<run>/logs/borderlands_*.log --disasm
+python3 -B tools/register_closure.py --log /tmp/<run>/logs/borderlands_*.log --disasm
 # Or by explicit VA(s):
 python3 -B tools/register_closure.py --addr 0x82C077E8 --addr 0x82C893D8 --disasm
 
@@ -27,7 +27,7 @@ Closure rules (implemented in `tools/register_closure.py`):
 ## 2. Codegen, Build & Install
 
 ```sh
-bash android/codegen_goty.sh > /tmp/opencode/codegen.log 2>&1
+bash android/codegen_goty.sh > /tmp/codegen.log 2>&1
 ANDROID_HOME=/opt/android-sdk ANDROID_NDK_HOME=/opt/android-sdk/ndk/29.0.14206865 \
   JOBS=16 android/build_apk.sh install
 ```
@@ -37,14 +37,14 @@ Verify the newly registered symbol(s) appear as `DEFINE_REX_FUNC(sub_XXXXXXXX)` 
 ## 3. State-Driven Gameplay-Entry Test
 
 ```sh
-GP_TIMES="3 8 15 25 35 45" bash tools/test_gameplay_entry.sh /tmp/opencode/<run>
+GP_TIMES="3 8 15 25 35 45" bash tools/test_gameplay_entry.sh /tmp/<run>
 # Optional: one treatment CVAR and a specific device.
 ADB_SERIAL=30c1f958 BL_TEST_CVAR=bl_a29d08_full BL_TEST_VALUE=false \
-  bash tools/test_gameplay_entry.sh /tmp/opencode/<run>
+  bash tools/test_gameplay_entry.sh /tmp/<run>
 # Optional: after hud_ready, hold forward for 45 s and exercise movement,
 # aiming and actions to reach new areas and surface MISSING_FUNC.
 EXERCISE_GAMEPLAY=1 TARGET=gameplay-hud \
-  bash tools/test_gameplay_entry.sh /tmp/opencode/<run>
+  bash tools/test_gameplay_entry.sh /tmp/<run>
 ```
 
 To record a manual touch session and replay it deterministically via `mnk_mode`
@@ -73,7 +73,7 @@ action is recorded as an `exercise_action` event in `events.jsonl` and
 
 - Require the explicit verdict and milestones:
   ```sh
-  bash tools/verify_run.sh /tmp/opencode/<run> [0xADDR ...]
+  bash tools/verify_run.sh /tmp/<run> [0xADDR ...]
   ```
   Missing `run_result.json` is legacy **UNVERIFIED** evidence, not a pass. New `MISSING_FUNC` regressions require a baseline; an existing known seed is not automatically treated as a new regression.
 - Inspect `<outdir>/ng_intro.png`, `<outdir>/confirm_char.png`, and `<outdir>/gp_*.png` visually alongside `run_result.json` and the complete log manifest.
@@ -87,7 +87,7 @@ Use an isolated campaign directory and keep the same APK, driver, data, and obse
 ```sh
 python3 -B tools/ab_test.py \
   --cvar bl_a29d08_full --treatment-value false --pairs 2 \
-  --out /tmp/opencode/ab_a29d08
+  --out /tmp/ab_a29d08
 ```
 
 Pair count must be even; two pairs run control → treatment → treatment → control (ABBA). Control omits the override; treatment changes only that CVAR from the common harness config. Names and value types are checked against `src/borderlands_cvars.*`, and the installed device APK must match `build/android/borderlands.apk`. `summary.json` records per-role milestone distributions and per-pair outcomes, effective/restored config hashes, APK identity, and infrastructure validity. Parsed configs must differ in exactly the selected key. A crash, navigator timeout, or milestone failure can be an experiment outcome; an outer harness timeout, config drift, incomplete logs, invalid records, or failed cleanup makes the paired evidence unusable. `post_confirm` remains a blue-intro milestone, not gameplay.

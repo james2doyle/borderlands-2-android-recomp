@@ -35,7 +35,7 @@ cmake --build --preset win-amd64-relwithdebinfo --target borderlands
 ```
 
 - Close `borderlands.exe` before linking.
-- `scripts/Play-Setup.ps1` still checks the legacy Borderlands 1 XEX hash and emits a non-fatal warning for Borderlands 2 (`game/README.md`); do not replace `game/default.xex` to silence it.
+- `scripts/Play-Setup.ps1` compares `game/default.xex` against the tested Borderlands 2 build (Title ID `0x5454087C`, SHA-256 `0C30B8D4...`) and emits only a non-fatal warning on a mismatch; do not replace `game/default.xex` to silence it.
 - For manual fresh builds, run codegen before `cmake --preset win-amd64-relwithdebinfo` (`generated/rexglue.cmake` only includes `generated/default/sources.cmake` if present at configure time).
 - `scripts/launch_test.ps1` leaves the game running on timeout; pass `-KillOnTimeout` only for confirmed unattended runs. Inspect `out/build/win-amd64-relwithdebinfo/logs/` and `crashdumps/`.
 

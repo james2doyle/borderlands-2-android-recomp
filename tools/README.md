@@ -54,7 +54,7 @@ reused evidence is rejected rather than treated as current.
   distributions. CVAR names/types are checked against `src/borderlands_cvars.*`, and the
   installed device APK must match `build/android/borderlands.apk`. Example:
   `python3 -B tools/ab_test.py --cvar bl_a29d08_full --treatment-value false --pairs 2 --out
-  /tmp/opencode/ab_a29d08`. Pair count must be even; two pairs execute control, treatment,
+  /tmp/ab_a29d08`. Pair count must be even; two pairs execute control, treatment,
   treatment, control. Only treatment applies the named override, and parsed configs must differ
   in exactly that key. `summary.json` separates experiment outcomes from infrastructure validity;
   outer harness timeouts, invalid records, and incomplete cleanup/log collection invalidate the
@@ -68,7 +68,7 @@ reused evidence is rejected rather than treated as current.
   checks.
 - `test_android_harness.py` - offline fake-ADB integration tests for the full shell lifecycle:
   successful verdicts, stale stage-two output, launch-config tampering, restore failure, and
-  reused-output rejection. Run `TMPDIR=/tmp/opencode python3 -B tools/test_android_harness.py -v`.
+  reused-output rejection. Run `TMPDIR=/tmp python3 -B tools/test_android_harness.py -v`.
 
 ## XEX identity
 
@@ -76,7 +76,7 @@ reused evidence is rejected rather than treated as current.
   `python3 -B tools/xex_info.py --manifest borderlands_goty_manifest.toml`, or pass an XEX path.
   Identity enforcement requires both `--expect-sha256 <64-hex>` and `--expect-title-id <id>`.
   The Android codegen wrapper supplies the documented BL2 values before touching generated
-  output. `TMPDIR=/tmp/opencode python3 -B tools/test_xex_info.py -v` runs synthetic-fixture
+  output. `TMPDIR=/tmp python3 -B tools/test_xex_info.py -v` runs synthetic-fixture
   tests without reading game data.
 
 ## Analysis and diagnostic decoders

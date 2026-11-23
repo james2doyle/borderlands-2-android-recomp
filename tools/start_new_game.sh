@@ -6,9 +6,9 @@
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-OUT="${1:-/tmp/opencode/start_new_game}"
+OUT="${1:-/tmp/start_new_game}"
 if [ "$OUT" = "--no-restart" ]; then
-    OUT=/tmp/opencode/start_new_game
+    OUT=/tmp/start_new_game
     NO_RESTART=1
 else
     NO_RESTART=0

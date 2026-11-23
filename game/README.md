@@ -19,10 +19,10 @@ game\
 
 ReXGlue reads `game\default.xex`; it does not read `game.iso` directly.
 
-Current local Borderlands 2 `default.xex` SHA-256:
+Tested Borderlands 2 build: Title ID `0x5454087C`, `default.xex` SHA-256
 `0C30B8D4B842D5CC4ADCE35826129B9E1EFE1055A7DDCF28194511B45898AF16`.
-`build.bat` still compares against the legacy Borderlands 1 hash and therefore
-prints a non-fatal tested-version warning for this input.
+`scripts/Play-Setup.ps1` (run by `build.bat`) compares against this build and
+prints a non-fatal warning if your input differs.
 
 Other versions, title updates, or regions may need different manifest and
 `functions_gaps.toml` entries. Do not reuse historical Borderlands 1 function

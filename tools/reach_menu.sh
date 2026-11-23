@@ -9,10 +9,10 @@
 # The troca probe logs at most 8 lines at scene build and they rotate out
 # of the ring buffer fast (streamtick spam), so they are captured live to
 # troca-live.txt instead of dumped at the end.
-# Usage: tools/reach_menu.sh [outdir]   (default: /tmp/opencode/reach_menu)
+# Usage: tools/reach_menu.sh [outdir]   (default: /tmp/reach_menu)
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-OUT="${1:-/tmp/opencode/reach_menu}"
+OUT="${1:-/tmp/reach_menu}"
 mkdir -p "$OUT"
 PKG="com.borderlands.recomp"
 CAP=""

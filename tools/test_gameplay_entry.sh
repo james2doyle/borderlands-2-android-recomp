@@ -5,7 +5,7 @@
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-OUT=${1:-/tmp/opencode/gameplay_entry}
+OUT=${1:-/tmp/gameplay_entry}
 PKG=${PKG:-com.borderlands.recomp}
 ADB_SERIAL=${ADB_SERIAL:-}
 HOME_DIR=/sdcard/Android/data/${PKG}/files/home

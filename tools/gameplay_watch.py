@@ -805,7 +805,7 @@ def parse_gp_times(value):
 
 def build_parser():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--out", type=Path, default=Path("/tmp/opencode/gameplay_watch"))
+    p.add_argument("--out", type=Path, default=Path("/tmp/gameplay_watch"))
     p.add_argument("--target", choices=TARGETS, default="post-confirm")
     p.add_argument("--events-log", type=Path,
                    help="logcat event stream scanned for engine HUD readiness "

@@ -29,7 +29,7 @@ center (the clean menu) are reported as the menu candidate. The title's
 and the final candidate are kept under --out for eyeball verification.
 
 Usage:
-  python3 -B tools/title_watch.py --out /tmp/opencode/title_watch
+  python3 -B tools/title_watch.py --out /tmp/title_watch
   python3 -B tools/title_watch.py --out DIR --dry-run      # never presses
   python3 -B tools/title_watch.py --out DIR --no-exit      # keep watching
   python3 -B tools/title_watch.py --out DIR --max-seconds 300
@@ -186,7 +186,7 @@ def is_title(warm_center, warm_outer, cyan_center, cyan_outer):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default="/tmp/opencode/title_watch")
+    ap.add_argument("--out", default="/tmp/title_watch")
     ap.add_argument("--serial", default=None)
     ap.add_argument("--package", default=PACKAGE)
     ap.add_argument("--start-x", type=int, default=START_X)

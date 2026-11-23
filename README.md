@@ -1,12 +1,12 @@
 # Borderlands 2 (Xbox 360) — static recompilation (ReXGlue 0.10.0)
 
-A project targeting native Windows and Android arm64 builds of the Xbox 360 *Borderlands 2*. It statically recompiles the game's PowerPC code with the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk).
+A project targeting native Windows and Android arm64 builds of the Xbox 360 *Borderlands 2* (Title ID `0x5454087C`; tested `game/default.xex` SHA-256 `0C30B8D4…`). It statically recompiles the game's PowerPC code with the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk).
 
 **This repository distributes no game code or data.** You need your own legally dumped copy of the game. The current development tree has a local `game.iso` and an extracted `game/` directory; both are ignored by Git. Codegen reads `game/default.xex`, not the ISO.
 
 ## Status
 
-Borderlands 2 bring-up is in progress on Windows and Android arm64. On the tested Turnip setup, Android renders the main menu's 3D backdrop and cloudy sky, but foreground artifacts remain. See [android/README.md](android/README.md) for the tested settings and current status. Windows gameplay results in older revisions of this document referred to *Borderlands 1*, not Borderlands 2.
+Borderlands 2 bring-up is in progress on Windows and Android arm64. On the tested Turnip setup, Android renders the main menu's 3D backdrop and cloudy sky, but foreground artifacts remain. See [android/README.md](android/README.md) for the tested settings and current status. Older revisions of this document described a historical *Borderlands 1* Windows bring-up; only Borderlands 2 is supported now.
 
 ## Windows build
 
@@ -21,7 +21,7 @@ Borderlands 2 bring-up is in progress on Windows and Android arm64. On the teste
 
 Options: `build.bat -ForceCodegen` re-runs the recompile; `build.bat -SkipBuild` only runs codegen.
 
-`build.bat` still has the legacy Borderlands 1 XEX hash in its prerequisite check, so the current Borderlands 2 XEX produces a non-fatal tested-version warning. The current local hash is recorded in [game/README.md](game/README.md).
+`build.bat` (via `scripts/Play-Setup.ps1`) compares your `game/default.xex` against the tested Borderlands 2 build and prints a non-fatal warning if it differs. The expected hash is recorded in [game/README.md](game/README.md).
 
 ## Android build
 
