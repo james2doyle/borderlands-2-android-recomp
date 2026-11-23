@@ -35,6 +35,9 @@ reused evidence is rejected rather than treated as current.
   bytes, restores the original TOML afterward, and writes `run_result.json`. For a one-variable
   treatment, set `BL_TEST_CVAR=bl_name BL_TEST_VALUE=true`; omit both for the control.
   `VERIFY_RUN=0` skips the final verifier and is therefore not a verified pass.
+  `EXERCISE_GAMEPLAY=1` with `TARGET=gameplay-hud` holds MOVE forward for at least
+  45 s after `hud_ready` and taps sprint/jump/use/melee/fire/skill plus an AIM swipe,
+  logging each delivered action as an `exercise_action` event; the default is off.
 - `run_log.py` - run-scoped device log collection. `snapshot --out <dir>` records the initial
   stems; `collect --snapshot <dir>/log_snapshot.json --out <dir>/logs` pulls every new/touched
   rotation, writes oldest-to-newest composites per stem, and records a snapshot-bound manifest

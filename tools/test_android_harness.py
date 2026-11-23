@@ -8,6 +8,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -252,6 +253,33 @@ class HarnessIntegrationTests(unittest.TestCase):
                 argv = json.loads((out / "fake_argv.json").read_text())
                 self.assertNotIn("--hold-forward-seconds", argv)
 
+    def test_exercise_gameplay_forwards_flag_when_enabled(self):
+        for name, value in (("exercise-1", "1"), ("exercise-true", "true"),
+                            ("exercise-TRUE", "TRUE")):
+            with self.subTest(name=name):
+                completed, out = self.run_harness(
+                    name=name, extra_env={"TARGET": "gameplay-hud",
+                                          "EXERCISE_GAMEPLAY": value})
+                self.assertEqual(completed.returncode, 0,
+                                 completed.stdout + completed.stderr)
+                argv = json.loads((out / "fake_argv.json").read_text())
+                self.assertIn("--exercise-gameplay", argv)
+
+    def test_exercise_gameplay_flag_is_omitted_by_default(self):
+        cases = (("no-exercise", None), ("exercise-zero", "0"),
+                 ("exercise-false", "false"))
+        for name, value in cases:
+            with self.subTest(name=name):
+                extra_env = {"TARGET": "gameplay-hud"}
+                if value is not None:
+                    extra_env["EXERCISE_GAMEPLAY"] = value
+                completed, out = self.run_harness(
+                    name=name, extra_env=extra_env)
+                self.assertEqual(completed.returncode, 0,
+                                 completed.stdout + completed.stderr)
+                argv = json.loads((out / "fake_argv.json").read_text())
+                self.assertNotIn("--exercise-gameplay", argv)
+
     def test_invalid_target_is_rejected_before_navigation(self):
         completed, out = self.run_harness(
             name="bad-target", extra_env={"TARGET": "hud"})
@@ -280,6 +308,12 @@ class GameplayHudDetectionTests(unittest.TestCase):
         original = self.gw.move_touch
         self.addCleanup(setattr, self.gw, "move_touch", original)
         self.gw.move_touch = lambda serial, action, x, y: calls.append((action, x, y))
+
+    def patch_exercise_input(self, calls):
+        original = self.gw.exercise_input
+        self.addCleanup(setattr, self.gw, "exercise_input", original)
+        self.gw.exercise_input = lambda serial, action, keycode, aim_x, aim_y: (
+            calls.append((action, keycode, aim_x, aim_y)))
 
     def latest_shot(self):
         path = self.out / "latest.png"
@@ -397,6 +431,94 @@ class GameplayHudDetectionTests(unittest.TestCase):
         self.assertTrue(nav.poll_hud_ready())
         self.assertFalse(nav.hold_forward_active)
         self.assertEqual(calls, [])
+
+    def test_exercise_gameplay_defaults_off_and_is_target_limited(self):
+        defaults = self.gw.build_parser().parse_args(["--out", str(self.out)])
+        self.assertFalse(defaults.exercise_gameplay)
+        nav = self.ready_hud_navigator("post-confirm", ("--exercise-gameplay",))
+        calls = []
+        self.patch_move_touch(calls)
+        self.patch_exercise_input(calls)
+        nav.add_milestone("post_confirm")
+        nav.captured_times = set(nav.args.gp_times)
+        self.assertTrue(nav.poll_hud_ready())
+        self.assertFalse(nav.hold_forward_active)
+        self.assertFalse(nav.exercise_active)
+        self.assertFalse(nav.exercise_completed())
+        self.assertEqual(calls, [])
+
+    def test_exercise_gameplay_dry_run_never_sends_input(self):
+        nav = self.ready_hud_navigator(
+            extra=("--exercise-gameplay", "--dry-run"))
+        calls = []
+        self.patch_move_touch(calls)
+        self.patch_exercise_input(calls)
+        self.assertTrue(nav.poll_hud_ready())
+        self.assertFalse(nav.hold_forward_active)
+        self.assertFalse(nav.exercise_active)
+        self.assertEqual(calls, [])
+
+    def test_exercise_gameplay_holds_forward_and_fires_actions(self):
+        nav = self.ready_hud_navigator(extra=("--exercise-gameplay",))
+        touch_calls, input_calls = [], []
+        self.patch_move_touch(touch_calls)
+        self.patch_exercise_input(input_calls)
+        nav.captured_times = set(nav.args.gp_times)
+        self.assertTrue(nav.poll_hud_ready())
+        self.assertTrue(nav.hold_forward_active)
+        self.assertTrue(nav.exercise_active)
+        self.assertEqual(nav.hold_forward_seconds,
+                         self.gw.EXERCISE_HOLD_SECONDS)
+        self.assertEqual(touch_calls[:2],
+                         [("DOWN", 576, 922), ("MOVE", 576, 740)])
+        self.assertFalse(nav.completion_ready())
+
+        fired = []
+        for offset, action, _keycode in self.gw.EXERCISE_STEPS:
+            nav.exercise_started_at = time.monotonic() - offset
+            self.assertTrue(nav.poll_exercise())
+            fired.append(action)
+        expected = [step[1] for step in self.gw.EXERCISE_STEPS]
+        self.assertEqual(fired, expected)
+        self.assertFalse(nav.exercise_active)
+        self.assertTrue(nav.exercise_completed())
+        self.assertEqual([call[0] for call in input_calls], expected)
+        self.assertEqual(input_calls[0], ("sprint", "KEYCODE_F", 2560, 1123))
+        self.assertEqual(input_calls[5], ("aim_swipe", None, 2560, 1123))
+        actions = [row for row in nav.events
+                   if row["event"] == "exercise_action"]
+        self.assertEqual([row["action"] for row in actions], expected)
+        self.assertEqual(actions[5]["from_xy"], [2560, 1123])
+        self.assertEqual(actions[5]["to_xy"], [2400, 1123])
+        logged = (self.out / "events.log").read_text(encoding="utf-8")
+        self.assertEqual(logged.count("exercise_action"),
+                         len(self.gw.EXERCISE_STEPS))
+        # The aim swipe releases and re-grabs the held MOVE pointer.
+        self.assertIn(("UP", 576, 740), touch_calls)
+        self.assertFalse(nav.completion_ready())
+        nav.hold_forward_started_at -= self.gw.EXERCISE_HOLD_SECONDS + 1.0
+        self.assertTrue(nav.poll_hold_forward())
+        self.assertEqual(touch_calls[-1], ("UP", 576, 740))
+        self.assertTrue(nav.completion_ready())
+
+    def test_exercise_gameplay_aborts_pending_actions_on_hold_stop(self):
+        nav = self.ready_hud_navigator(extra=("--exercise-gameplay",))
+        calls = []
+        self.patch_move_touch(calls)
+        self.patch_exercise_input(calls)
+        self.assertTrue(nav.poll_hud_ready())
+        nav.exercise_started_at = time.monotonic() - 5.0
+        self.assertTrue(nav.poll_exercise())
+        nav.hold_forward_started_at -= self.gw.EXERCISE_HOLD_SECONDS + 1.0
+        self.assertTrue(nav.poll_hold_forward())
+        self.assertFalse(nav.exercise_active)
+        abort = [row for row in nav.events
+                 if row["event"] == "exercise_abort"]
+        self.assertEqual(len(abort), 1)
+        self.assertEqual(abort[0]["reason"], "hold_forward_stop")
+        self.assertEqual(abort[0]["completed"], 1)
+        self.assertEqual(len(abort[0]["pending"]),
+                         len(self.gw.EXERCISE_STEPS) - 1)
 
 
 if __name__ == "__main__":

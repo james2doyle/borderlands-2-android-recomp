@@ -40,7 +40,20 @@ GP_TIMES="3 8 15 25 35 45" bash tools/test_gameplay_entry.sh /tmp/opencode/<run>
 # Optional: one treatment CVAR and a specific device.
 ADB_SERIAL=30c1f958 BL_TEST_CVAR=bl_a29d08_full BL_TEST_VALUE=false \
   bash tools/test_gameplay_entry.sh /tmp/opencode/<run>
+# Optional: after hud_ready, hold forward for 45 s and exercise movement,
+# aiming and actions to reach new areas and surface MISSING_FUNC.
+EXERCISE_GAMEPLAY=1 TARGET=gameplay-hud \
+  bash tools/test_gameplay_entry.sh /tmp/opencode/<run>
 ```
+
+`EXERCISE_GAMEPLAY=1` (or `true`) makes `gameplay_watch.py` hold the MOVE
+touch stick forward for at least 45 s and, on observation-loop ticks, deliver
+sprint (L3/`F`), jump (A/`Space`), use (X/`L`), melee (R3/`K`), fire (RT/`E`),
+an AIM swipe, and skill (LB/`1`) through `input keyevent` so the held MOVE
+pointer is never disturbed. The AIM swipe briefly releases and re-grabs the
+MOVE stick because `input swipe` uses the same pointer id. Each delivered
+action is recorded as an `exercise_action` event in `events.jsonl` and
+`events.log`. The default is off, so existing runs are unchanged.
 
 `tools/test_gameplay_entry.sh` now:
 1. Copies the current device `borderlands.toml` to the run directory, applies `bl_intro_frameskip = true` and `bl_a29d08_full = true` idempotently, and optionally changes one `BL_TEST_CVAR`. It pulls the effective file back and requires a byte-for-byte match.

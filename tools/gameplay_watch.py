@@ -7,13 +7,17 @@ transition was observed while the app stayed alive; it is not a gameplay claim.
 The optional gameplay-hud target additionally requires the engine's own
 ``[borderlands][state] hud_ready`` marker from engine_state_probe.cpp. With
 ``--hold-forward-seconds`` it can then hold the MOVE touch stick forward for a
-bounded exercise window before the pass is recorded.
+bounded exercise window before the pass is recorded. ``--exercise-gameplay``
+additionally drives sprint, jump, use, melee, fire, aim and skill actions during
+that window, each logged as an ``exercise_action`` event.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 from dataclasses import asdict, dataclass
+import io
 import json
 import math
 from pathlib import Path
@@ -21,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 
@@ -47,6 +52,27 @@ STATE_FILE = {
 # engine_state_probe.cpp's transition-only marker; the full line carries
 # hud/movie/pawn/player/hp fields that this navigator does not need to parse.
 HUD_READY_RE = re.compile(r"\[borderlands\]\[state\]\s+hud_ready\b")
+
+# TouchControlsView.java createControls() normalized layout on 3200x1440:
+# MOVE (.18,.64) -> (576,922), AIM (.80,.78) -> (2560,1123), L3 (.33,.86),
+# R3 (.65,.86), A (.80,.55), X (.71,.46), RT (.965,.20), LB (.14,.20).
+# mnk_mode=true maps the buttons to keyevents, so the exercise never competes
+# with the single MOVE touch pointer held by --hold-forward-seconds.
+EXERCISE_HOLD_SECONDS = 45.0
+EXERCISE_AIM_X, EXERCISE_AIM_Y = 2560, 1123
+EXERCISE_AIM_DX, EXERCISE_AIM_MS = -160, 160
+# (offset_seconds, action, keycode); keycodes follow mnk_input_driver.cpp
+# (keybind_lstick_press=F, keybind_a=Space, keybind_x=L, keybind_rstick_press=K,
+# keybind_right_trigger=E, keybind_left_shoulder=1).
+EXERCISE_STEPS = (
+    (5.0, "sprint", "KEYCODE_F"),       # L3 SPRINT
+    (12.0, "jump", "KEYCODE_SPACE"),    # A JUMP
+    (18.0, "interact", "KEYCODE_L"),    # X USE
+    (24.0, "melee", "KEYCODE_K"),       # R3 MELEE
+    (30.0, "fire", "KEYCODE_E"),        # RT FIRE
+    (36.0, "aim_swipe", None),          # AIM touch stick nudge
+    (40.0, "skill", "KEYCODE_1"),       # LB SKILL
+)
 
 
 @dataclass(frozen=True)
@@ -174,6 +200,26 @@ def move_touch(serial, action, x, y):
             f"MOVE {action} delivery failed: {exc}") from exc
 
 
+def exercise_input(serial, action, keycode, aim_x=EXERCISE_AIM_X,
+                   aim_y=EXERCISE_AIM_Y):
+    """Deliver one exercise action; buttons use keyevents, never a touch pointer.
+
+    The aim nudge is a single-pointer swipe and is only safe while the MOVE
+    touch pointer is released (see Navigator.swipe_aim).
+    """
+    if action == "aim_swipe":
+        parts = ("swipe", str(aim_x), str(aim_y),
+                 str(aim_x + EXERCISE_AIM_DX), str(aim_y), str(EXERCISE_AIM_MS))
+    else:
+        parts = ("keyevent", keycode)
+    cmd = title_watch.adb_cmd(serial, "shell", "input", *parts)
+    try:
+        subprocess.run(cmd, check=True, timeout=10.0)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        raise title_watch.AdbError(
+            f"exercise {action} delivery failed: {exc}") from exc
+
+
 class Navigator:
     def __init__(self, args):
         self.args = args
@@ -185,6 +231,11 @@ class Navigator:
         self.hud_ready_seen = False
         self.hold_forward_active = False
         self.hold_forward_started_at = None
+        self.hold_forward_seconds = 0.0
+        self.exercise_active = False
+        self.exercise_started_at = None
+        self.exercise_next = 0
+        self.exercise_records = []
         self.started = time.monotonic()
         self.deadline = self.started + args.max_seconds
         self.pid = None
@@ -248,7 +299,8 @@ class Navigator:
         if self.args.target in ("post-confirm", "gameplay-hud"):
             # Keep the navigator alive while the optional MOVE exercise runs so
             # the run actually holds forward for the requested duration.
-            return self.observations_done() and not self.hold_forward_active
+            return (self.observations_done() and not self.hold_forward_active
+                    and not self.exercise_active)
         return True
 
     def save_gameplay_hud_shot(self):
@@ -289,19 +341,29 @@ class Navigator:
         self.start_hold_forward()
         return True
 
+    def press_forward_touch(self):
+        """Grab the MOVE stick and push it forward; raises AdbError on failure."""
+        move_touch(self.args.serial, "DOWN", self.args.move_x, self.args.move_y)
+        move_touch(self.args.serial, "MOVE", self.args.move_x,
+                   self.args.move_up_y)
+
     def start_hold_forward(self):
         """Press the MOVE stick forward once the gameplay HUD is confirmed."""
         if (self.hold_forward_active or self.hold_forward_started_at is not None
                 or self.args.target != "gameplay-hud"):
             return False
-        if self.args.hold_forward_seconds <= 0 or self.args.dry_run:
+        seconds = self.args.hold_forward_seconds
+        if self.args.exercise_gameplay:
+            # The exercise needs its whole window even when the caller did not
+            # request a hold; an explicitly longer hold is preserved.
+            seconds = max(seconds, EXERCISE_HOLD_SECONDS)
+        if seconds <= 0 or self.args.dry_run:
             return False
+        self.hold_forward_seconds = seconds
         self.hold_forward_active = True
         self.hold_forward_started_at = time.monotonic()
         try:
-            move_touch(self.args.serial, "DOWN", self.args.move_x, self.args.move_y)
-            move_touch(self.args.serial, "MOVE", self.args.move_x,
-                       self.args.move_up_y)
+            self.press_forward_touch()
         except title_watch.AdbError as exc:
             # A partial DOWN must never leave the stick pressed.
             self.event("hold_forward_error", error=str(exc))
@@ -309,7 +371,9 @@ class Navigator:
             return False
         self.event("hold_forward_start", x=self.args.move_x,
                    rest_y=self.args.move_y, forward_y=self.args.move_up_y,
-                   seconds=self.args.hold_forward_seconds)
+                   seconds=seconds)
+        if self.args.exercise_gameplay:
+            self.start_exercise()
         return True
 
     def poll_hold_forward(self):
@@ -317,7 +381,7 @@ class Navigator:
         if not self.hold_forward_active or self.hold_forward_started_at is None:
             return False
         if (time.monotonic() - self.hold_forward_started_at
-                < self.args.hold_forward_seconds):
+                < self.hold_forward_seconds):
             return False
         return self.stop_hold_forward()
 
@@ -325,6 +389,7 @@ class Navigator:
         """Release the MOVE stick; idempotent and safe on every exit path."""
         if not self.hold_forward_active:
             return False
+        self.abort_exercise("hold_forward_stop")
         self.hold_forward_active = False
         try:
             move_touch(self.args.serial, "UP", self.args.move_x,
@@ -334,6 +399,123 @@ class Navigator:
             return False
         self.event("hold_forward_stop", x=self.args.move_x,
                    y=self.args.move_up_y)
+        return True
+
+    def start_exercise(self):
+        """Start the post-hud_ready gameplay exercise clock."""
+        if (self.exercise_active or self.exercise_started_at is not None
+                or not self.args.exercise_gameplay
+                or self.args.target != "gameplay-hud"
+                or self.args.dry_run):
+            return False
+        self.exercise_active = True
+        self.exercise_started_at = time.monotonic()
+        self.exercise_next = 0
+        self.event("exercise_start", hold_seconds=self.hold_forward_seconds,
+                   steps=[{"offset_seconds": offset, "action": action,
+                           "keycode": keycode}
+                          for offset, action, keycode in EXERCISE_STEPS])
+        return True
+
+    def abort_exercise(self, reason):
+        """Stop pending exercise actions; idempotent and safe on exit paths."""
+        if not self.exercise_active:
+            return False
+        self.exercise_active = False
+        pending = ["{}@{:g}s".format(action, offset)
+                   for offset, action, _ in EXERCISE_STEPS[self.exercise_next:]]
+        self.event("exercise_abort", reason=reason,
+                   completed=len(self.exercise_records), pending=pending)
+        return True
+
+    def finish_exercise(self):
+        if not self.exercise_active:
+            return False
+        self.exercise_active = False
+        self.event("exercise_complete", actions=len(self.exercise_records))
+        return True
+
+    def exercise_completed(self):
+        return (self.args.exercise_gameplay
+                and len(self.exercise_records) == len(EXERCISE_STEPS))
+
+    def log_exercise_event(self, record):
+        """Mirror the delivered action into the live events.log stream."""
+        row = {"event": "exercise_action", **record}
+        try:
+            with self.events_log.open("a", encoding="utf-8") as stream:
+                stream.write("[exercise] " + json.dumps(row, sort_keys=True) + "\n")
+        except OSError as exc:
+            self.event("exercise_log_error", error=str(exc))
+
+    def swipe_aim(self):
+        """Nudge AIM without stranding the held MOVE pointer.
+
+        The input swipe command injects pointer 0, the same pointer
+        TouchControlsView hands to the MOVE stick, so forward is released for
+        the swipe and re-pressed at the same deflection afterwards. The hold
+        deadline is not extended, so the total forward window stays bounded.
+        """
+        if not self.hold_forward_active:
+            raise title_watch.AdbError("AIM swipe requires an active forward hold")
+        move_touch(self.args.serial, "UP", self.args.move_x, self.args.move_up_y)
+        self.hold_forward_active = False
+        try:
+            exercise_input(self.args.serial, "aim_swipe", None,
+                           self.args.aim_x, self.args.aim_y)
+        finally:
+            self.hold_forward_active = True
+            try:
+                self.press_forward_touch()
+            except title_watch.AdbError:
+                # Never leave a DOWN pointer behind, and never let the exit
+                # path send a second UP for an already-released touch.
+                try:
+                    move_touch(self.args.serial, "UP", self.args.move_x,
+                               self.args.move_up_y)
+                except title_watch.AdbError:
+                    pass
+                self.hold_forward_active = False
+                raise
+        self.event("exercise_forward_resume", x=self.args.move_x,
+                   y=self.args.move_up_y)
+
+    def poll_exercise(self):
+        """Deliver at most one due exercise action per observation tick."""
+        if not self.exercise_active or self.exercise_started_at is None:
+            return False
+        if self.exercise_next >= len(EXERCISE_STEPS):
+            return self.finish_exercise()
+        offset, action, keycode = EXERCISE_STEPS[self.exercise_next]
+        elapsed = time.monotonic() - self.exercise_started_at
+        if elapsed < offset:
+            return False
+        try:
+            if action == "aim_swipe":
+                self.swipe_aim()
+            else:
+                exercise_input(self.args.serial, action, keycode,
+                               self.args.aim_x, self.args.aim_y)
+        except title_watch.AdbError as exc:
+            self.event("exercise_input_error", action=action, error=str(exc))
+            self.abort_exercise("input_error")
+            return False
+        record = {"sequence": self.exercise_next + 1, "action": action,
+                  "offset_seconds": offset,
+                  "elapsed_seconds": round(elapsed, 3)}
+        if keycode:
+            record["keycode"] = keycode
+        else:
+            record["from_xy"] = [self.args.aim_x, self.args.aim_y]
+            record["to_xy"] = [self.args.aim_x + EXERCISE_AIM_DX,
+                               self.args.aim_y]
+            record["forward_hold_released"] = True
+        self.exercise_next += 1
+        self.exercise_records.append(record)
+        self.event("exercise_action", **record)
+        self.log_exercise_event(record)
+        if self.exercise_next >= len(EXERCISE_STEPS):
+            self.finish_exercise()
         return True
 
     def finish(self, status, message):
@@ -432,6 +614,7 @@ class Navigator:
         finally:
             # A pushed MOVE stick must never outlive the navigator, including
             # title-watcher failures and unexpected harness exceptions.
+            self.abort_exercise("navigator_exit")
             self.stop_hold_forward()
 
     def _navigate(self):
@@ -534,6 +717,9 @@ class Navigator:
                         break
 
             self.capture_observations()
+            # Exercise before the hold check so a due action still lands on the
+            # tick that ends the forward window.
+            self.poll_exercise()
             self.poll_hold_forward()
             # A marker that arrived during the final observation must still be
             # recorded before a post-confirm pass is written.
@@ -586,6 +772,10 @@ class Navigator:
                         "events_log": str(self.events_log),
                         "hud_ready_seen": self.hud_ready_seen,
                         "hold_forward_seconds": self.args.hold_forward_seconds,
+                        "hold_forward_effective_seconds": self.hold_forward_seconds,
+                        "exercise_gameplay": self.args.exercise_gameplay,
+                        "exercise_completed": self.exercise_completed(),
+                        "exercise_actions": self.exercise_records,
                         "pid_error": pid_error},
             "events": self.events,
         }
@@ -641,6 +831,16 @@ def build_parser():
                         "on 3200x1440)")
     p.add_argument("--move-up-y", type=int, default=740,
                    help="MOVE touch-stick forward Y for the hold")
+    p.add_argument("--aim-x", type=int, default=EXERCISE_AIM_X,
+                   help="AIM touch-stick X for the exercise swipe "
+                        "(TouchControlsView .80,.78 on 3200x1440)")
+    p.add_argument("--aim-y", type=int, default=EXERCISE_AIM_Y,
+                   help="AIM touch-stick Y for the exercise swipe")
+    p.add_argument("--exercise-gameplay", action="store_true",
+                   help="after hud_ready, hold MOVE forward for at least "
+                        f"{EXERCISE_HOLD_SECONDS:g} s and fire sprint/jump/use/"
+                        "melee/fire/aim/skill actions (keyevents need "
+                        "mnk_mode=true); default off")
     p.add_argument("--gp-times", type=parse_gp_times, default=[3.0, 8.0, 15.0],
                    help="space/comma-separated post-confirm observation times")
     p.add_argument("--skip-title", action="store_true",
@@ -685,8 +885,110 @@ def selftest():
     forced = parser.parse_args(["--hold-forward-seconds", "2.5"])
     if forced.hold_forward_seconds != 2.5:
         raise AssertionError("hold-forward-seconds parsing")
-    print(f"selftest: {len(cases) + 4} checks passed")
+    checks = len(cases) + 4
+    if defaults.exercise_gameplay:
+        raise AssertionError("--exercise-gameplay must default to False")
+    checks += 1
+    if (defaults.aim_x, defaults.aim_y) != (EXERCISE_AIM_X, EXERCISE_AIM_Y):
+        raise AssertionError("AIM touch-stick defaults")
+    checks += 1
+    if parser.parse_args(["--exercise-gameplay"]).exercise_gameplay is not True:
+        raise AssertionError("--exercise-gameplay parsing")
+    checks += 1
+    offsets = [offset for offset, _action, _keycode in EXERCISE_STEPS]
+    if offsets != sorted(offsets) or len(set(offsets)) != len(offsets):
+        raise AssertionError("exercise offsets must be strictly increasing")
+    checks += 1
+    if offsets[-1] >= EXERCISE_HOLD_SECONDS:
+        raise AssertionError("exercise must finish inside the forward hold")
+    checks += 1
+    expected_keys = {"sprint": "KEYCODE_F", "jump": "KEYCODE_SPACE",
+                     "interact": "KEYCODE_L", "melee": "KEYCODE_K",
+                     "fire": "KEYCODE_E", "skill": "KEYCODE_1"}
+    scheduled = {action: keycode for _offset, action, keycode in EXERCISE_STEPS}
+    if scheduled != {**expected_keys, "aim_swipe": None}:
+        raise AssertionError("exercise action keycodes")
+    checks += 1
+    checks += mock_exercise_selftest()
+    print(f"selftest: {checks} checks passed")
     return 0
+
+
+def mock_exercise_selftest():
+    """Drive the exercise schedule offline through the fake ADB seams."""
+    global move_touch, exercise_input
+    checks = 0
+    original_move, original_exercise = move_touch, exercise_input
+    try:
+        with tempfile.TemporaryDirectory(prefix="gameplay-selftest-") as tmp:
+            out = Path(tmp)
+            args = build_parser().parse_args([
+                "--out", str(out), "--target", "gameplay-hud",
+                "--gp-times", "3", "--exercise-gameplay"])
+            nav = Navigator(args)
+            (out / "events.log").write_text(
+                "[borderlands][state] hud_ready hud=408B0600 movie=42000100 "
+                "pawn=42000200 player=42000300 hp=100.0\n", encoding="utf-8")
+            shot = out / "latest.png"
+            shot.write_bytes(b"shot")
+            nav.last_shot = str(shot)
+            calls = []
+            move_touch = lambda serial, action, x, y: calls.append(
+                ("touch", action, x, y))
+            exercise_input = lambda serial, action, keycode, aim_x, aim_y: (
+                calls.append(("input", action, keycode, aim_x, aim_y)))
+            with contextlib.redirect_stdout(io.StringIO()):
+                if (not nav.poll_hud_ready()
+                        or not nav.hud_ready_seen
+                        or "gameplay_hud" not in nav.milestones):
+                    raise AssertionError("mock exercise: hud_ready not recorded")
+                if calls[:2] != [("touch", "DOWN", 576, 922),
+                                 ("touch", "MOVE", 576, 740)]:
+                    raise AssertionError("mock exercise: forward hold not started")
+                if not (nav.hold_forward_active and nav.exercise_active):
+                    raise AssertionError("mock exercise: exercise did not start")
+                if nav.hold_forward_seconds != EXERCISE_HOLD_SECONDS:
+                    raise AssertionError("mock exercise: hold is not the window")
+                checks += 1
+                nav.captured_times = set(nav.args.gp_times)
+                if nav.completion_ready():
+                    raise AssertionError("mock exercise: pass before the actions")
+                checks += 1
+                fired = []
+                for offset, action, _keycode in EXERCISE_STEPS:
+                    nav.exercise_started_at = time.monotonic() - offset
+                    if not nav.poll_exercise():
+                        raise AssertionError(
+                            "mock exercise: {} not delivered".format(action))
+                    fired.append(action)
+                if fired != [step[1] for step in EXERCISE_STEPS]:
+                    raise AssertionError("mock exercise: action order")
+                if (nav.exercise_active or not nav.exercise_completed()
+                        or nav.exercise_next != len(EXERCISE_STEPS)):
+                    raise AssertionError("mock exercise: did not complete")
+                checks += 1
+                if [row["event"] for row in nav.events].count(
+                        "exercise_action") != len(EXERCISE_STEPS):
+                    raise AssertionError("mock exercise: exercise_action events")
+                logged = (out / "events.log").read_text(encoding="utf-8")
+                if logged.count("exercise_action") != len(EXERCISE_STEPS):
+                    raise AssertionError("mock exercise: events.log mirror")
+                checks += 1
+                if nav.completion_ready():
+                    raise AssertionError("mock exercise: pass before release")
+                checks += 1
+                nav.hold_forward_started_at -= EXERCISE_HOLD_SECONDS + 1.0
+                if not nav.poll_hold_forward():
+                    raise AssertionError("mock exercise: hold did not release")
+                if calls[-1] != ("touch", "UP", 576, 740):
+                    raise AssertionError("mock exercise: stick not released")
+                if not nav.completion_ready():
+                    raise AssertionError("mock exercise: pass not ready")
+                checks += 1
+    finally:
+        move_touch = original_move
+        exercise_input = original_exercise
+    return checks
 
 
 def main(argv=None):
@@ -705,6 +1007,8 @@ def main(argv=None):
         raise SystemExit("all timing values must be finite and positive")
     if args.confirm_frames < 1 or args.max_presses_per_state < 1:
         raise SystemExit("confirm-frames and max-presses-per-state must be positive")
+    if args.aim_x <= 0 or args.aim_y <= 0:
+        raise SystemExit("aim-x and aim-y must be positive")
     if (not math.isfinite(args.hold_forward_seconds)
             or args.hold_forward_seconds < 0):
         raise SystemExit("hold-forward-seconds must be finite and nonnegative")

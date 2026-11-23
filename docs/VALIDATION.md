@@ -3975,3 +3975,10 @@ Continues the entry above. Same device/build line, frameskip fast path.
   `VERDICT: PASS`, `engine_hud_ready=true`, `0` `MISSING_FUNC`s, `0`
   `FATAL`s, `0` `VK_ERROR_DEVICE_LOST`; `ng_before_a.png` visually verified
   masked grass matching Xenia.
+- **Gameplay exercise QA** (`tools/gameplay_watch.py --exercise-gameplay`,
+  `EXERCISE_GAMEPLAY=1`, `/tmp/opencode/qa-exercise-r1`, `borderlands_916.log`):
+  `VERDICT: PASS`, `engine_hud_ready=true`, `0` `MISSING_FUNC`s, `0`
+  `FATAL`s, `0` `VK_ERROR_DEVICE_LOST` across 45 s `MOVE` hold + 7 actions
+  (`sprint`, `jump`, `interact`, `melee`, `fire`, `aim_swipe`, `skill`);
+  offline tests `test_android_harness.py` (25/25) and
+  `gameplay_watch.py --selftest` (25/25) pass.

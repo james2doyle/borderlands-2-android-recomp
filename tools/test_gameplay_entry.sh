@@ -17,6 +17,7 @@ TITLE_TIMEOUT=${TITLE_TIMEOUT:-90}
 RETRY_AFTER=${RETRY_AFTER:-6}
 A_HOLD_MS=${A_HOLD_MS:-110}
 HOLD_FORWARD_SECONDS=${HOLD_FORWARD_SECONDS:-0}
+EXERCISE_GAMEPLAY=${EXERCISE_GAMEPLAY:-0}
 BL_TEST_CVAR=${BL_TEST_CVAR:-}
 BL_TEST_VALUE=${BL_TEST_VALUE:-}
 VERIFY_RUN=${VERIFY_RUN:-1}
@@ -54,6 +55,16 @@ HOLD_FORWARD_ARGS=()
 if [ -n "${HOLD_FORWARD_SECONDS//[0.]/}" ]; then
     HOLD_FORWARD_ARGS=(--hold-forward-seconds "$HOLD_FORWARD_SECONDS")
 fi
+EXERCISE_ARGS=()
+EXERCISE_FLAG=0
+# EXERCISE_GAMEPLAY=1 (or true) opts into the post-hud_ready movement, aim
+# and action exercise. The default leaves existing runs unchanged.
+case "$EXERCISE_GAMEPLAY" in
+    1|[Tt][Rr][Uu][Ee])
+        EXERCISE_ARGS=(--exercise-gameplay)
+        EXERCISE_FLAG=1
+        ;;
+esac
 export PKG ADB_SERIAL NAV_MAX_SECONDS TITLE_TIMEOUT RETRY_AFTER A_HOLD_MS
 export TARGET
 export ALLOW_EXISTING_OUT=1
@@ -62,6 +73,9 @@ case "$TARGET" in
     post-confirm|gameplay-hud) ;;
     *) echo "TARGET must be post-confirm or gameplay-hud (got: $TARGET)" >&2; exit 2 ;;
 esac
+if [ "$EXERCISE_FLAG" -eq 1 ] && [ "$TARGET" != "gameplay-hud" ]; then
+    echo "EXERCISE_GAMEPLAY is only applied to TARGET=gameplay-hud" >&2
+fi
 
 if [ -e "$OUT" ] && [ ! -d "$OUT" ]; then
     echo "output path is not a directory: $OUT" >&2
@@ -161,7 +175,7 @@ if [ "$CLASS_STATUS" -eq 0 ]; then
     CAP_STAGE2=$!
     ( adb "${ADB_ARGS[@]}" logcat -T "$STAGE2_SINCE" -v threadtime 2>/dev/null | grep --line-buffered -E 'MISSING_FUNC|FATAL|unregistered function|VK_ERROR_DEVICE_LOST|Unhandled guest|Fatal signal|SIGABRT|SIGSEGV|\[a29d08\]|\[d78\]|\[borderlands\]\[state\]|MegaIntro|frameskip' >> "$OUT/events.log" ) &
     CAP_STAGE2_EVENTS=$!
-    python3 -B "$ROOT/tools/gameplay_watch.py" --out "$OUT" --target "$TARGET" --skip-title --package "$PKG" --max-seconds "$NAV_MAX_SECONDS" --retry-after "$RETRY_AFTER" --a-hold-ms "$A_HOLD_MS" --gp-times "$GP_TIMES" "${HOLD_FORWARD_ARGS[@]}" "${SERIAL_ARGS[@]}"
+    python3 -B "$ROOT/tools/gameplay_watch.py" --out "$OUT" --target "$TARGET" --skip-title --package "$PKG" --max-seconds "$NAV_MAX_SECONDS" --retry-after "$RETRY_AFTER" --a-hold-ms "$A_HOLD_MS" --gp-times "$GP_TIMES" "${HOLD_FORWARD_ARGS[@]}" "${EXERCISE_ARGS[@]}" "${SERIAL_ARGS[@]}"
     NAV_STATUS=$?
 else
     NAV_STATUS=$CLASS_STATUS
