@@ -40,7 +40,7 @@ public final class TouchControlsView extends View {
     private static final String PREFS = "borderlands_controls";
     // Bump when the default positions/sizes change: an older saved layout is
     // ignored once instead of leaving controls under the new compatibility hotspots.
-    private static final int LAYOUT_VERSION = 2;
+    private static final int LAYOUT_VERSION = 3;
 
     static native void nativeSetTouchState(int buttons, int leftX, int leftY, int rightX, int rightY,
                                            int leftTrigger, int rightTrigger);
@@ -149,23 +149,23 @@ public final class TouchControlsView extends View {
         // above the legacy A hotspot at the bottom-left (BorderlandsActivity).
         add(new Control("ls", STICK, "", "MOVE", 0, TRIGGER_NONE, grey, .18f, .64f, .24f, true));
         add(new Control("dpad", DPAD, "", "", 0, TRIGGER_NONE, grey, .113f, .38f, .22f, true));
-        add(new Control("lb", BUTTON, "LB", "", LB, TRIGGER_NONE, grey, .14f, .20f, .12f, true));
+        add(new Control("lb", BUTTON, "LB", "SKILL", LB, TRIGGER_NONE, grey, .14f, .20f, .12f, true));
         add(new Control("lt", PEDAL, "LT", "ADS", 0, TRIGGER_LEFT, 0xFF6B2323, .035f, .20f, .20f, true));
         // Right hand: triggers, A/B/X/Y diamond, RB.
         add(new Control("rt", PEDAL, "RT", "FIRE", 0, TRIGGER_RIGHT, 0xFF1E5E3A, .965f, .20f, .20f, true));
         add(new Control("a", BUTTON, "A", "JUMP", A, TRIGGER_NONE, 0xFF2E7D32, .80f, .55f, .12f, true));
-        add(new Control("b", BUTTON, "B", "MELEE", B, TRIGGER_NONE, 0xFFC62828, .89f, .46f, .12f, true));
+        add(new Control("b", BUTTON, "B", "CROUCH", B, TRIGGER_NONE, 0xFFC62828, .89f, .46f, .12f, true));
         add(new Control("x", BUTTON, "X", "USE", X, TRIGGER_NONE, 0xFF1565C0, .71f, .46f, .12f, true));
-        add(new Control("y", BUTTON, "Y", "GRENADE", Y, TRIGGER_NONE, 0xFFF9A825, .80f, .37f, .12f, true));
-        add(new Control("rb", BUTTON, "RB", "", RB, TRIGGER_NONE, grey, .86f, .20f, .12f, true));
+        add(new Control("y", BUTTON, "Y", "SWAP", Y, TRIGGER_NONE, 0xFFF9A825, .80f, .37f, .12f, true));
+        add(new Control("rb", BUTTON, "RB", "GRENADE", RB, TRIGGER_NONE, grey, .86f, .20f, .12f, true));
         // Middle: Back, Start and the editor.
-        add(new Control("back", BUTTON, "BACK", "", BACK, TRIGGER_NONE, grey, .37f, .12f, .11f, true));
+        add(new Control("back", BUTTON, "BACK", "ECHO", BACK, TRIGGER_NONE, grey, .37f, .12f, .11f, true));
         add(new Control("menu", MENU, "⚙", "", 0, TRIGGER_NONE, grey, .50f, .12f, .10f, true));
-        add(new Control("start", BUTTON, "START", "", START, TRIGGER_NONE, grey, .63f, .12f, .11f, true));
+        add(new Control("start", BUTTON, "START", "PAUSE", START, TRIGGER_NONE, grey, .63f, .12f, .11f, true));
         // Aim stick (always needed for a shooter) and the stick clicks.
         add(new Control("rs", STICK, "", "AIM", 0, TRIGGER_NONE, grey, .80f, .78f, .24f, true));
-        add(new Control("l3", BUTTON, "L3", "", LTHUMB, TRIGGER_NONE, grey, .28f, .92f, .11f, false));
-        add(new Control("r3", BUTTON, "R3", "", RTHUMB, TRIGGER_NONE, grey, .46f, .92f, .11f, false));
+        add(new Control("l3", BUTTON, "L3", "SPRINT", LTHUMB, TRIGGER_NONE, grey, .33f, .86f, .11f, true));
+        add(new Control("r3", BUTTON, "R3", "MELEE", RTHUMB, TRIGGER_NONE, grey, .65f, .86f, .11f, true));
     }
 
     private void add(Control c) {
