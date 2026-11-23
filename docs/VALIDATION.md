@@ -3900,3 +3900,34 @@ Continues the entry above. Same device/build line, frameskip fast path.
     an unhandled guest null read at `lr=0x82B174D0`.
   - All runs restored `borderlands.toml` == `borderlands.toml.bak-20261121-d78`
     and left `com.borderlands.recomp` stopped.
+
+### 2026-11-22: Turnip v26.3.0-R5 unblocks Windshear Waste gameplay HUD (`1546` -> `1698` entries)
+
+- **Driver isolation (`Turnip-Rutabaga-v3` vs `Turnip_v26.3.0-R5`):**
+  - On `1578` entries (`85983d1`) + synchronous `MegaIntro.bik` EOS jump
+    (`18c4480`) + state-driven harness (`9f4cbcc`), `Turnip-Rutabaga-v3`
+    (`Mesa 26.3.0-devel`) hit `tu_knl_kgsl.cc:837` `VK_ERROR_DEVICE_LOST`
+    (`Protocol error`) with `0` `MISSING_FUNC`s across six configs even at
+    `27–31 °C` battery: baseline (`start-883-batch-r11`, `r12`),
+    `resolution="540p"` (ignored by guest, stayed `1280x720`),
+    `depth_float24_convert_in_pixel_shader=true`,
+    `vulkan_submit_on_primary_buffer_end=false`, and
+    `gpu_sonda_pula_12F18000_parcial=true`.
+  - `gpu_escala_render=50/75` scaled host 3D RTs without scaling dependent
+    passes, corrupting the screen and timing out at title (`29.7 fps`, `0`
+    crashes). Stock Qualcomm Vulkan froze on a solid red screen at title.
+  - Swapping in `Turnip_v26.3.0-R5.zip` (`Vulkan 1.4.359`) eliminated
+    `VK_ERROR_DEVICE_LOST` completely (`0` device losses, `0` crashes).
+- **Verified runs (device `30c1f958`, `Turnip_v26.3.0-R5`):**
+  - `/tmp/opencode/start-883-turnip-r5-1` (`1578` entries, `borderlands_901.log`):
+    `VERDICT: PASS` through `+45 s` (`gp_35s.png` / `gp_45s.png` showing
+    `LV 01`, `+ 10` health bar, `INITIALIZING... DIGITAL MAP DISPLAY`, and
+    top-right minimap), surfacing `0x82C25210` (`lr=0x82C2535C`) and
+    `0x82DF2B10` (`lr=0x824450D4`) at `+46 s` (`120`-function closure
+    applied -> `1698` entries).
+  - `/tmp/opencode/start-901-turnip-r5-1` (`1698` entries, `borderlands_902.log`):
+    `VERDICT: PASS` through `+60 s` (`gp_60s.png` showing full Windshear Waste
+    HUD: top-right minimap, `Basic Movement` tutorial box, `LV 01`, `+ 10`
+    health bar, Claptrap walking away), `0` `VK_ERROR_DEVICE_LOST`, surfacing
+    `0x82E0A000` (`UWillowActionSequencePawnexecWaitForPawnToTurn`, 2-fn
+    closure `0x82E09FE0`, `0x82E0A000` previewed).

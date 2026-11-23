@@ -3022,6 +3022,391 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-11-22 Turnip R5 Windshear HUD gap
+[entrypoint.functions.0x82C25210]
+name = "sub_82C25210"
+
+[entrypoint.functions.0x82C25D00]
+name = "sub_82C25D00"
+
+[entrypoint.functions.0x82C27B60]
+name = "sub_82C27B60"
+
+[entrypoint.functions.0x82C27B90]
+name = "sub_82C27B90"
+
+[entrypoint.functions.0x82C27BD0]
+name = "sub_82C27BD0"
+
+[entrypoint.functions.0x82C27C30]
+name = "sub_82C27C30"
+
+[entrypoint.functions.0x82C2AF38]
+name = "sub_82C2AF38"
+
+[entrypoint.functions.0x82C2AF40]
+name = "sub_82C2AF40"
+
+[entrypoint.functions.0x82C321A8]
+name = "sub_82C321A8"
+
+[entrypoint.functions.0x82C321B0]
+name = "sub_82C321B0"
+
+[entrypoint.functions.0x82C321B8]
+name = "sub_82C321B8"
+
+[entrypoint.functions.0x82C321C0]
+name = "sub_82C321C0"
+
+[entrypoint.functions.0x82C321C8]
+name = "sub_82C321C8"
+
+[entrypoint.functions.0x82C36E48]
+name = "sub_82C36E48"
+
+[entrypoint.functions.0x82C36E50]
+name = "sub_82C36E50"
+
+[entrypoint.functions.0x82C36E58]
+name = "sub_82C36E58"
+
+[entrypoint.functions.0x82C36E60]
+name = "sub_82C36E60"
+
+[entrypoint.functions.0x82C36E68]
+name = "sub_82C36E68"
+
+[entrypoint.functions.0x82C36E70]
+name = "sub_82C36E70"
+
+[entrypoint.functions.0x82C36E78]
+name = "sub_82C36E78"
+
+[entrypoint.functions.0x82C36E80]
+name = "sub_82C36E80"
+
+[entrypoint.functions.0x82C3BE88]
+name = "sub_82C3BE88"
+
+[entrypoint.functions.0x82C3BE90]
+name = "sub_82C3BE90"
+
+[entrypoint.functions.0x82C3BE98]
+name = "sub_82C3BE98"
+
+[entrypoint.functions.0x82C3BEA0]
+name = "sub_82C3BEA0"
+
+[entrypoint.functions.0x82C3BEA8]
+name = "sub_82C3BEA8"
+
+[entrypoint.functions.0x82C3BEB0]
+name = "sub_82C3BEB0"
+
+[entrypoint.functions.0x82C3BEB8]
+name = "sub_82C3BEB8"
+
+[entrypoint.functions.0x82C3BEC0]
+name = "sub_82C3BEC0"
+
+[entrypoint.functions.0x82C3BEC8]
+name = "sub_82C3BEC8"
+
+[entrypoint.functions.0x82C3BED0]
+name = "sub_82C3BED0"
+
+[entrypoint.functions.0x82C3BED8]
+name = "sub_82C3BED8"
+
+[entrypoint.functions.0x82C3BEE0]
+name = "sub_82C3BEE0"
+
+[entrypoint.functions.0x82C3BEE8]
+name = "sub_82C3BEE8"
+
+[entrypoint.functions.0x82C3BEF0]
+name = "sub_82C3BEF0"
+
+[entrypoint.functions.0x82C3BEF8]
+name = "sub_82C3BEF8"
+
+[entrypoint.functions.0x82C3BF00]
+name = "sub_82C3BF00"
+
+[entrypoint.functions.0x82C3BF08]
+name = "sub_82C3BF08"
+
+[entrypoint.functions.0x82C3BF10]
+name = "sub_82C3BF10"
+
+[entrypoint.functions.0x82C3BF18]
+name = "sub_82C3BF18"
+
+[entrypoint.functions.0x82C3BF20]
+name = "sub_82C3BF20"
+
+[entrypoint.functions.0x82C3BF28]
+name = "sub_82C3BF28"
+
+[entrypoint.functions.0x82C3BF30]
+name = "sub_82C3BF30"
+
+[entrypoint.functions.0x82C3BF38]
+name = "sub_82C3BF38"
+
+[entrypoint.functions.0x82C3BF40]
+name = "sub_82C3BF40"
+
+[entrypoint.functions.0x82C3BF48]
+name = "sub_82C3BF48"
+
+[entrypoint.functions.0x82C3BF50]
+name = "sub_82C3BF50"
+
+[entrypoint.functions.0x82C3BF58]
+name = "sub_82C3BF58"
+
+[entrypoint.functions.0x82C3BF60]
+name = "sub_82C3BF60"
+
+[entrypoint.functions.0x82C3BF68]
+name = "sub_82C3BF68"
+
+[entrypoint.functions.0x82C3BF70]
+name = "sub_82C3BF70"
+
+[entrypoint.functions.0x82C3BF78]
+name = "sub_82C3BF78"
+
+[entrypoint.functions.0x82C3BF80]
+name = "sub_82C3BF80"
+
+[entrypoint.functions.0x82C3BF88]
+name = "sub_82C3BF88"
+
+[entrypoint.functions.0x82C3BF90]
+name = "sub_82C3BF90"
+
+[entrypoint.functions.0x82C3BF98]
+name = "sub_82C3BF98"
+
+[entrypoint.functions.0x82C3BFA0]
+name = "sub_82C3BFA0"
+
+[entrypoint.functions.0x82C3BFA8]
+name = "sub_82C3BFA8"
+
+[entrypoint.functions.0x82C3C028]
+name = "sub_82C3C028"
+
+[entrypoint.functions.0x82C3CB30]
+name = "sub_82C3CB30"
+
+[entrypoint.functions.0x82C3CB38]
+name = "sub_82C3CB38"
+
+[entrypoint.functions.0x82C3CB40]
+name = "sub_82C3CB40"
+
+[entrypoint.functions.0x82C3CB48]
+name = "sub_82C3CB48"
+
+[entrypoint.functions.0x82C3CB50]
+name = "sub_82C3CB50"
+
+[entrypoint.functions.0x82C3CB58]
+name = "sub_82C3CB58"
+
+[entrypoint.functions.0x82C3CB60]
+name = "sub_82C3CB60"
+
+[entrypoint.functions.0x82C3CB78]
+name = "sub_82C3CB78"
+
+[entrypoint.functions.0x82C3CB80]
+name = "sub_82C3CB80"
+
+[entrypoint.functions.0x82C3CD18]
+name = "sub_82C3CD18"
+
+[entrypoint.functions.0x82C3CDA8]
+name = "sub_82C3CDA8"
+
+[entrypoint.functions.0x82C3CDB8]
+name = "sub_82C3CDB8"
+
+[entrypoint.functions.0x82C3CEB0]
+name = "sub_82C3CEB0"
+
+[entrypoint.functions.0x82C3CEB8]
+name = "sub_82C3CEB8"
+
+[entrypoint.functions.0x82C3CEC0]
+name = "sub_82C3CEC0"
+
+[entrypoint.functions.0x82C3CED0]
+name = "sub_82C3CED0"
+
+[entrypoint.functions.0x82C3CEE0]
+name = "sub_82C3CEE0"
+
+[entrypoint.functions.0x82C3CF58]
+name = "sub_82C3CF58"
+
+[entrypoint.functions.0x82C3CF68]
+name = "sub_82C3CF68"
+
+[entrypoint.functions.0x82C3CF78]
+name = "sub_82C3CF78"
+
+[entrypoint.functions.0x82C3CF88]
+name = "sub_82C3CF88"
+
+[entrypoint.functions.0x82C3CFA0]
+name = "sub_82C3CFA0"
+
+[entrypoint.functions.0x82C3CFB0]
+name = "sub_82C3CFB0"
+
+[entrypoint.functions.0x82C3CFC0]
+name = "sub_82C3CFC0"
+
+[entrypoint.functions.0x82C3CFD0]
+name = "sub_82C3CFD0"
+
+[entrypoint.functions.0x82C3CFE0]
+name = "sub_82C3CFE0"
+
+[entrypoint.functions.0x82C3CFF0]
+name = "sub_82C3CFF0"
+
+[entrypoint.functions.0x82C3D010]
+name = "sub_82C3D010"
+
+[entrypoint.functions.0x82C3D020]
+name = "sub_82C3D020"
+
+[entrypoint.functions.0x82C3D030]
+name = "sub_82C3D030"
+
+[entrypoint.functions.0x82C3D090]
+name = "sub_82C3D090"
+
+[entrypoint.functions.0x82C3D0A0]
+name = "sub_82C3D0A0"
+
+[entrypoint.functions.0x82C3D0B0]
+name = "sub_82C3D0B0"
+
+[entrypoint.functions.0x82C3D0C0]
+name = "sub_82C3D0C0"
+
+[entrypoint.functions.0x82C3D1D0]
+name = "sub_82C3D1D0"
+
+[entrypoint.functions.0x82C3D3A0]
+name = "sub_82C3D3A0"
+
+[entrypoint.functions.0x82C3D3A8]
+name = "sub_82C3D3A8"
+
+[entrypoint.functions.0x82C3D660]
+name = "sub_82C3D660"
+
+# AWillowPawnexecFullyReplenishLife
+[entrypoint.functions.0x82DC06C0]
+name = "sub_82DC06C0"
+
+# AWillowPawnexecFullyReplenishShields
+[entrypoint.functions.0x82DC06E8]
+name = "sub_82DC06E8"
+
+# AWillowPawnexecRemoveAllStatusEffects
+[entrypoint.functions.0x82DC0710]
+name = "sub_82DC0710"
+
+# AWillowPawnexecUpdateClientFloorValue
+[entrypoint.functions.0x82DC07E0]
+name = "sub_82DC07E0"
+
+# AWillowPawnexecCloak
+[entrypoint.functions.0x82DC4630]
+name = "sub_82DC4630"
+
+# AWillowPawnexecUncloak
+[entrypoint.functions.0x82DC4650]
+name = "sub_82DC4650"
+
+# AWillowPawnexecDoneTurning
+[entrypoint.functions.0x82DC4DC8]
+name = "sub_82DC4DC8"
+
+# AWillowAIPawnexecUpdateClan
+[entrypoint.functions.0x82DF1E30]
+name = "sub_82DF1E30"
+
+# AWillowAIPawnexecEndSpawnStyleLerp
+[entrypoint.functions.0x82DF2008]
+name = "sub_82DF2008"
+
+# AWillowAIPawnexecDoneDodging
+[entrypoint.functions.0x82DF21E0]
+name = "sub_82DF21E0"
+
+# AWillowAIPawnexecDoMovementDodge
+[entrypoint.functions.0x82DF2418]
+name = "sub_82DF2418"
+
+# AWillowAIPawnexecSetMovementDodgeTimer
+[entrypoint.functions.0x82DF2438]
+name = "sub_82DF2438"
+
+# AWillowAIPawnexecHardFlinchFinished
+[entrypoint.functions.0x82DF25E8]
+name = "sub_82DF25E8"
+
+# AWillowAIPawnexecGetCoverBody
+[entrypoint.functions.0x82DF27E8]
+name = "sub_82DF27E8"
+
+# AWillowAIPawnexecGetMoveStyle
+[entrypoint.functions.0x82DF2B10]
+name = "sub_82DF2B10"
+
+# AWillowAIPawnexecReleaseAIFromMatinee
+[entrypoint.functions.0x82DF2C50]
+name = "sub_82DF2C50"
+
+# AWillowAIPawnexecDropCombatPerch
+[entrypoint.functions.0x82DF2DE8]
+name = "sub_82DF2DE8"
+
+# AWillowAIPawnexecPlayUnprovokedAnim
+[entrypoint.functions.0x82DF2FD8]
+name = "sub_82DF2FD8"
+
+# AWillowAIPawnexecGetHitLocationBody
+[entrypoint.functions.0x82DF3198]
+name = "sub_82DF3198"
+
+# AWillowAIPawnexecToggleDebugAIFlight
+[entrypoint.functions.0x82DF3368]
+name = "sub_82DF3368"
+
+# AWillowAIPawnexecIsDebugAIFlightEnabled
+[entrypoint.functions.0x82DF3390]
+name = "sub_82DF3390"
+
+# AWillowAIPawnexecToggleDebugAIRotation
+[entrypoint.functions.0x82DF33B0]
+name = "sub_82DF33B0"
+
+# AWillowAIPawnexecIsDebugAIRotationEnabled
+[entrypoint.functions.0x82DF33D8]
+name = "sub_82DF33D8"
+
+
 # 2026-11-22 Windshear Waste Claptrap intro +35s gaps (borderlands_883.log)
 [entrypoint.functions.0x82A78780]
 name = "sub_82A78780"
