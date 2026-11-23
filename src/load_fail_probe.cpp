@@ -491,12 +491,25 @@ REX_HOOK_RAW(sub_824D8E20) {
   constexpr uint32_t kMovieActive = 0x83A096F0u;
   const uint32_t flag = ReadGuestU32(kMovieActive);
   const uint32_t movie_obj = rex::kernel::xboxkrnl::BinkMovieObject();
+  // Do not gate on stale g_bink_movie_obj (+8 == 0): BinkSetMovieObject only
+  // records the first movie object and is never updated for later movies.
   const bool forced_drain = REXCVAR_GET(bl_movie_stop_clear_active_around_drain) &&
                             g_in_824d85f8_tid6 &&
                             rex::kernel::xboxkrnl::BinkStopApcPending() && flag != 0 &&
-                            flag != 0xFFFFFFFFu && movie_obj != 0 &&
-                            ReadGuestU32(movie_obj + 8) == 0;
+                            flag != 0xFFFFFFFFu;
   if (!forced_drain) {
+    if (g_in_824d85f8_tid6) {
+      static std::atomic<uint32_t> s_skip{0};
+      const uint32_t sn = s_skip.fetch_add(1, std::memory_order_relaxed) + 1;
+      if (sn <= 4) {
+        const uint32_t f8 = movie_obj ? ReadGuestU32(movie_obj + 8) : 0xDEADu;
+        REXKRNL_INFO(
+            "[borderlands][moviestop] skip forced_drain n={} cvar={} apc={} flag={:08X} "
+            "obj={:08X} f8={}",
+            sn, REXCVAR_GET(bl_movie_stop_clear_active_around_drain) ? 1 : 0,
+            rex::kernel::xboxkrnl::BinkStopApcPending() ? 1 : 0, flag, movie_obj, f8);
+      }
+    }
     __imp__sub_824D8E20(ctx, base);
     return;
   }

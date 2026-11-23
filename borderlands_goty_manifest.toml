@@ -3022,6 +3022,65 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-11-23 qa-moviestop-fix gameplay MISSING_FUNC closure
+[entrypoint.functions.0x8242BF38]
+name = "sub_8242BF38"
+
+[entrypoint.functions.0x824E5940]
+name = "sub_824E5940"
+
+[entrypoint.functions.0x829CE008]
+name = "sub_829CE008"
+
+[entrypoint.functions.0x82D884D8]
+name = "sub_82D884D8"
+
+[entrypoint.functions.0x82D8C2D0]
+name = "sub_82D8C2D0"
+
+[entrypoint.functions.0x82D8C310]
+name = "sub_82D8C310"
+
+[entrypoint.functions.0x82D8D280]
+name = "sub_82D8D280"
+
+[entrypoint.functions.0x82D8D288]
+name = "sub_82D8D288"
+
+[entrypoint.functions.0x82D8D290]
+name = "sub_82D8D290"
+
+[entrypoint.functions.0x82D8D298]
+name = "sub_82D8D298"
+
+[entrypoint.functions.0x82D8D2A0]
+name = "sub_82D8D2A0"
+
+[entrypoint.functions.0x82D8D2A8]
+name = "sub_82D8D2A8"
+
+[entrypoint.functions.0x82D90518]
+name = "sub_82D90518"
+
+[entrypoint.functions.0x82D90520]
+name = "sub_82D90520"
+
+[entrypoint.functions.0x82D90918]
+name = "sub_82D90918"
+
+[entrypoint.functions.0x82D90920]
+name = "sub_82D90920"
+
+[entrypoint.functions.0x82D916F8]
+name = "sub_82D916F8"
+
+[entrypoint.functions.0x82D91700]
+name = "sub_82D91700"
+
+[entrypoint.functions.0x82D917F8]
+name = "sub_82D917F8"
+
+
 # 2026-11-23 static scan: 0x82A3A4F0 tail-call closure
 [entrypoint.functions.0x82A89CA0]
 name = "sub_82A89CA0"

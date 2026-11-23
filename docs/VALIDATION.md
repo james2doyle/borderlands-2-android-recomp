@@ -4023,3 +4023,14 @@ Continues the entry above. Same device/build line, frameskip fast path.
   16-instruction tool window) raised it to `1977` total
   (`tomllib` valid); codegen `234` written / `353` unchanged / `8`
   deleted + `build_apk.sh install` rebuilt and installed on `30c1f958`.
+- **`qa-moviestop-fix` gameplay closure (`1977 -> 1996` entries):**
+  `src/load_fail_probe.cpp`'s `sub_824D8E20` fix removed the stale
+  `g_bink_movie_obj` `+8 == 0` gate from `forced_drain`, so forced teardown
+  applies to all movies, not just the first. `qa-moviestop-fix`
+  (`/tmp/opencode/qa-moviestop-fix`, `borderlands_927.log`) reached
+  `engine_hud_ready=true` and surfaced 4 `MISSING_FUNC`s (`0x8242BF38`,
+  `0x824E5940`, `0x829CE008`, `0x82D8C2D0`); `register_closure.py` registered
+  19 vtable entries (`0` tail targets -> `1996` total in
+  `borderlands_goty_manifest.toml`, `tomllib` valid), then codegen `60`
+  written / `527` unchanged / `8` deleted + `build_apk.sh install`
+  rebuilt/installed on `30c1f958`.
