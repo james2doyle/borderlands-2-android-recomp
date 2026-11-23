@@ -4046,3 +4046,14 @@ Continues the entry above. Same device/build line, frameskip fast path.
   tails (same 28 as the prior run), codegen `52` written / `535`
   unchanged / `8` deleted + `build_apk.sh install` rebuilt/installed on
   `30c1f958`.
+- **`touch-rec-session-3` ECHO Map closure (`2011 -> 2012` entries):**
+  `touch-rec-session-3` (`/tmp/opencode/touch-rec-session-3`, ECHO Map
+  screen in Windshear Waste) stalled in a tight
+  `MISSING_FUNC 0x8316B4F8 lr=0x831694B8` loop (`498,945` repeats, 49 MB
+  across 10 logcat rotations, evicting the earlier
+  `[borderlands][touch]` lines); `register_closure.py` registered
+  `2011 -> 2012` entries (seed only, `0` vtable/exec/tail additions),
+  `tomllib` valid; no new `UnresolvedCall` tails from `0x8316B4F8`
+  (same 28 as the prior run), codegen `32` written / `555` unchanged /
+  `8` deleted + `build_apk.sh install` rebuilt/installed on
+  `30c1f958`.

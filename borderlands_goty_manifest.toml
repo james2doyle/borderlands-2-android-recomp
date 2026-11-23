@@ -3022,6 +3022,11 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-11-23 ECHO Map stall MISSING_FUNC 0x8316B4F8
+[entrypoint.functions.0x8316B4F8]
+name = "sub_8316B4F8"
+
+
 # 2026-11-23 qa-replay-927 gameplay MISSING_FUNC closure
 [entrypoint.functions.0x8252BDD8]
 name = "sub_8252BDD8"
