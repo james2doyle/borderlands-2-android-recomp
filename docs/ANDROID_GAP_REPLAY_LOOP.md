@@ -12,6 +12,7 @@ Assume a fresh `NEW GAME` each run.
 - **Device config (`/sdcard/Android/data/com.borderlands.recomp/files/home/borderlands.toml`):**
   - `mnk_mode = true` (required so `adb shell input keyevent` / `keycombination` maps to guest XInput).
   - `bl_touch_input_log = true` for manual recording sessions (set back to `false` when not recording).
+  - `[borderlands][touch]` `t_ms` counts from the first logged touch state of that app process and resets every launch. Convert only the composite `tools/run_log.py collect` writes from the pre-launch snapshot; never concatenate touch logs from two sessions.
 - **Never** run `adb shell pm clear com.borderlands.recomp` (it wipes game data, saves, and the Turnip driver).
 - **Never** bulk-import `functions_gaps_goty_all.toml` / `functions_gaps_goty_final.toml` or register `MISSING_FUNC-GARBAGE` / null / heap addresses.
 - **Always** use a fresh output directory per run (e.g. `/tmp/qa-<name>`).
@@ -71,6 +72,7 @@ grep -hiE 'FATAL|VK_ERROR_DEVICE_LOST|unregistered function|Unhandled guest|appE
 - **Valid guest code addresses** are in the Xbox 360 code range (`0x82340000–0x83560000`). Ignore `MISSING_FUNC-GARBAGE` (heap/data pointers).
 - **Tight `MISSING_FUNC` stall:** If the process is still alive but frozen and one `MISSING_FUNC` repeats across rotated logs, it is spinning in an unregistered helper/polling loop (which can evict earlier `[borderlands][touch]` lines from the 10-file log ring).
 - **Guest AV / `appErrorf`:** Note the last `MISSING_FUNC`s before the AV, the faulting guest `lr` / `sub_XXXXXXXX`, and any `[borderlands][loadfail]` line.
+- **Async AV after `hud_ready`:** no input for seconds before the AV means an object-update path, not replay timing. Record the missing functions on the same thread and the faulting `sub_XXXXXXXX+offset`; a null manager field can be the symptom rather than the missing call itself.
 
 ---
 
@@ -81,6 +83,8 @@ grep -hiE 'FATAL|VK_ERROR_DEVICE_LOST|unregistered function|Unhandled guest|appE
 ```sh
 python3 -B tools/register_closure.py --addr 0x... --addr 0x...
 ```
+
+   The `.rdata` scan walks while words are code pointers (`tools/register_closure.py:88,93`), so consecutive UE3 vtables merge into one run. On 2026-11-23 one seed reported `0x82270638..0x822719E4` (1259 slots, 46 unregistered) and would have added 43 unrelated class slots; use `--no-vtable` when the reported run is that wide and note the seed-only closure in the comment.
 
 2. **Apply** and validate TOML:
 
@@ -117,22 +121,44 @@ If `replay.sh` starts after `hud_ready` (or if menu navigation was driven by `ga
 REPLAY_OUT=/tmp/qa-replay-N
 mkdir -p "$REPLAY_OUT/logs"
 adb -s "$SERIAL" shell am force-stop com.borderlands.recomp
+# Fresh NEW GAME without pm clear: back up, then remove the profile.
+adb -s "$SERIAL" pull /sdcard/Android/data/com.borderlands.recomp/files/home/borderlands/5454087C "$REPLAY_OUT/profile-before-run"
+adb -s "$SERIAL" shell 'rm -rf /sdcard/Android/data/com.borderlands.recomp/files/home/borderlands/5454087C'
 adb -s "$SERIAL" logcat -c
 python3 -B tools/run_log.py snapshot --serial "$SERIAL" --out "$REPLAY_OUT"
+# gameplay_watch reads hud_ready from this stream; without it the run always times out.
+# Run it detached in its own session: a plain ( ... ) & inherits stdout and can
+# keep a piped tail alive after the script finishes.
+cat > "$REPLAY_OUT/capture.sh" <<'SH'
+#!/bin/sh
+echo $$ > "$1/events.pid"
+adb -s "$2" logcat -v threadtime 2>/dev/null | grep --line-buffered -E '\[borderlands\]\[state\]|MISSING_FUNC|Unhandled guest|FATAL|appErrorf|BaseHeap|\[borderlands\]\[padreplay\]' >> "$1/events.log"
+SH
+setsid sh "$REPLAY_OUT/capture.sh" "$REPLAY_OUT" "$SERIAL" </dev/null >/dev/null 2>&1 &
 adb -s "$SERIAL" shell am start -n com.borderlands.recomp/.BorderlandsActivity
 python3 -B tools/title_watch.py --serial "$SERIAL" --out "$REPLAY_OUT"
-python3 -B tools/gameplay_watch.py --serial "$SERIAL" --out "$REPLAY_OUT" --target gameplay-hud --skip-title --package com.borderlands.recomp --max-seconds 220
+python3 -B tools/gameplay_watch.py --serial "$SERIAL" --out "$REPLAY_OUT" --events-log "$REPLAY_OUT/events.log" --target gameplay-hud --skip-title --package com.borderlands.recomp --max-seconds 220
 ```
+
+`tools/test_gameplay_entry.sh:174-176` uses the same capture; keep its filter as the reference. `hud_ready` in `events.log` is authoritative: a `timeout` with a live app and a `timeout.png` showing the HUD means the screenshot classifier missed gameplay, not that navigation failed.
+
+`title_watch` ignores title-like frames for the first 8 s (`--min-title-seconds`) because startup cards match the legacy cyan fallback; `gameplay_watch` retries a reappearing title (up to 2) even with `--skip-title`.
 
 2. **Execute the recorded gameplay script:**
 
+Chain navigation and the replay in one invocation so no agent or turn latency sits between the marker and the replay. `at()` runs overdue actions immediately, so a late start collapses the opening inputs into a burst (55 s was enough to distort the 2026-11-23 run).
+
 ```sh
-bash "$OUT/replay_gameplay.sh"
+python3 -B tools/gameplay_watch.py --serial "$SERIAL" --out "$REPLAY_OUT" --events-log "$REPLAY_OUT/events.log" --target gameplay-hud --skip-title --package com.borderlands.recomp --max-seconds 220 \
+  && bash "$OUT/replay_gameplay.sh"
 sleep 3
 adb -s "$SERIAL" exec-out screencap -p > "$REPLAY_OUT/after_replay.png"
 adb -s "$SERIAL" shell pidof com.borderlands.recomp || echo DEAD
 adb -s "$SERIAL" shell am force-stop com.borderlands.recomp
+kill -- -"$(cat "$REPLAY_OUT/events.pid")" 2>/dev/null
 python3 -B tools/run_log.py collect --serial "$SERIAL" --snapshot "$REPLAY_OUT/log_snapshot.json" --out "$REPLAY_OUT/logs"
 ```
+
+Do not force-stop a live app when navigation failed: a `stuck` verdict with a live PID is a harness state, not a crash. Leave it running, collect logs, and inspect `after_replay.png`; force-stop only after a successful replay or a confirmed death.
 
 3. **Repeat from Phase 2:** Confirm the previous `MISSING_FUNC`s and crash are resolved, then register any new `MISSING_FUNC`s surfaced further into gameplay.

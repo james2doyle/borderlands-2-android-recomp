@@ -4070,3 +4070,26 @@ Continues the entry above. Same device/build line, frameskip fast path.
   codegen `178` written / `409` unchanged / `8` deleted with `0`
   `UnresolvedCall` (no new tails), then `build_apk.sh install` rebuilt and
   installed on `30c1f958` (`lastUpdateTime=2026-11-23 12:29:50`).
+- **`touch-rec-session-5` X/USE closure (`2126 -> 2137` entries):**
+  `touch-rec-session-5` (`/tmp/touch-rec-session-5`, `logs/borderlands_004.log`,
+  `1747` `[borderlands][touch]` states) ended in `MISSING_FUNC
+  0x829ADC58 lr=0x8294BB7C` -> `BaseHeap::Alloc page count too big` ->
+  `FMallocXenonPooled.cpp` `appErrorf` -> guest AV `write 0x3`
+  (`lr=0x82B4E8C0`) one frame after X/USE at `13:20:48.652`. The seed-only
+  closures took the manifest `2126 -> 2132` (`0x82D33E50`, `0x82C843B0`,
+  `0x833EBC60`, `0x83464E30`, `0x82A57F20`, `0x829ADC58`), `2135`
+  (`0x83473EE0`, `0x83484968`, `0x83464EB8`; post-hud object-update AV in
+  `sub_833BE398`) and `2137` (`0x83464DC8`, `0x823C1A80`; the thunk returned
+  its object pointer as an element count, so the alloca stack probe in
+  `sub_83171DE4` walked 53 MB off the stack). Two replays of the rebased
+  post-hud segment (`--from-ms 93803`, `159846 ms`) ran clean on `30c1f958`:
+  - exact pad replay (`src/pad_replay.cpp`, `1647` states, started
+    `14:16:35.811` at `hud_ready`, done `14:19:15.661`): no `MISSING_FUNC`,
+    no guest AV, four `hud_ready` movie-pair transitions survived;
+  - keyboard replay (`68` actions, X at `159797 ms`): no
+    `MISSING_FUNC`/AV/`appErrorf`, process alive after the span.
+  APK `2896e878…f317fa`, `librexgpu-xenos.so` `c03ef248…800dc7` (unchanged),
+  installed `14:13:03`. Harness now navigates only with mnk keyevents
+  (`title_watch` ignores title-like frames for 8 s, `gameplay_watch` retries a
+  reappearing title, run scripts do not force-stop a live app after a failed
+  navigation).
