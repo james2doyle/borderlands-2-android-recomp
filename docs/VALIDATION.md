@@ -3992,3 +3992,15 @@ Continues the entry above. Same device/build line, frameskip fast path.
   `borderlands_goty_manifest.toml`), rebuilt/installed on `30c1f958`, and
   `tools/touch_log_to_adb.py` (`--selftest` 34/34) generated
   `replay.sh`.
+- **`CLASS SELECT` character-switch QA & closure (`1716 -> 1730` entries):**
+  `qa-dpad-right-r2` (`/tmp/opencode/qa-dpad-right-r2`, `borderlands_922.log`)
+  confirmed the `1716`-entry APK no longer hit the `0x82C56140`/
+  `0x828333A8` guest AV and switched `Axton -> Zer0 -> Maya` cleanly
+  (`0` `FATAL`s, `0` `VK_ERROR_DEVICE_LOST`, `0` `unregistered function`),
+  while exposing 5 unique character-switch seeds (`0x82AC7FE0`,
+  `0x82AC8010`, `0x82AC8070`, `0x82AC80A0`, `0x82D18F38`).
+  `register_closure.py` added the remaining 14 `CLASS SELECT`
+  character-switch `MISSING_FUNC`s (`0x82AC7FE0..0x82D1EF48`, vtable
+  slots, `0` tail targets -> `1730` total in
+  `borderlands_goty_manifest.toml`), then codegen + `build_apk.sh install`
+  rebuilt/installed on `30c1f958`.

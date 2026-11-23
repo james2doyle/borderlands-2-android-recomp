@@ -3022,6 +3022,50 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-11-23 class-select character-switch (Zer0/Maya) 0x82AC7FE0/0x82D18F38 gap
+[entrypoint.functions.0x82AC7FE0]
+name = "sub_82AC7FE0"
+
+[entrypoint.functions.0x82AC8010]
+name = "sub_82AC8010"
+
+[entrypoint.functions.0x82AC8070]
+name = "sub_82AC8070"
+
+[entrypoint.functions.0x82AC80A0]
+name = "sub_82AC80A0"
+
+[entrypoint.functions.0x82AC80D0]
+name = "sub_82AC80D0"
+
+[entrypoint.functions.0x82AC9478]
+name = "sub_82AC9478"
+
+[entrypoint.functions.0x82AC94E8]
+name = "sub_82AC94E8"
+
+[entrypoint.functions.0x82AC9520]
+name = "sub_82AC9520"
+
+[entrypoint.functions.0x82D18F38]
+name = "sub_82D18F38"
+
+[entrypoint.functions.0x82D1A768]
+name = "sub_82D1A768"
+
+[entrypoint.functions.0x82D1E198]
+name = "sub_82D1E198"
+
+[entrypoint.functions.0x82D1E298]
+name = "sub_82D1E298"
+
+[entrypoint.functions.0x82D1EAA8]
+name = "sub_82D1EAA8"
+
+[entrypoint.functions.0x82D1EF48]
+name = "sub_82D1EF48"
+
+
 # 2026-11-23 class-select D-pad right 0x82C56140/0x828333A8 crash
 [entrypoint.functions.0x828333A8]
 name = "sub_828333A8"
