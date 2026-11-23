@@ -4004,3 +4004,11 @@ Continues the entry above. Same device/build line, frameskip fast path.
   slots, `0` tail targets -> `1730` total in
   `borderlands_goty_manifest.toml`), then codegen + `build_apk.sh install`
   rebuilt/installed on `30c1f958`.
+- **`MAIN MENU / OPTIONS` touch-recording closure (`1730 -> 1734` entries):**
+  `touch-rec-session-1` (`/tmp/opencode/touch-rec-session-1`,
+  `borderlands_923.log`) recorded 76 `[borderlands][touch]` states -> 38
+  actions in `replay.sh`; `MAIN MENU / OPTIONS` hit `0x8304E170` &
+  `0x825B0780`, so `register_closure.py` added the 4-function
+  `ADecalManager` closure (`0x825B06C0`, `0x825B0780`, `0x8304E170`,
+  `0x8304E1A4` -> `1734` total in `borderlands_goty_manifest.toml`), then
+  codegen + `build_apk.sh install` rebuilt/installed on `30c1f958`.

@@ -3022,6 +3022,972 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-11-23 static scan: 4 tail targets + 236 non-pawn exec natives
+# UObjectexecSaveConfig
+[entrypoint.functions.0x82384790]
+name = "sub_82384790"
+
+# UObjectexecGetEngineVersion
+[entrypoint.functions.0x82386310]
+name = "sub_82386310"
+
+# UObjectexecGetBuildChangelistNumber
+[entrypoint.functions.0x82386330]
+name = "sub_82386330"
+
+# UObjectexecGetLanguage
+[entrypoint.functions.0x82386350]
+name = "sub_82386350"
+
+# UObjectexecPrintScriptStack
+[entrypoint.functions.0x82386AA0]
+name = "sub_82386AA0"
+
+# ULightComponentexecGetOrigin
+[entrypoint.functions.0x8248EDC8]
+name = "sub_8248EDC8"
+
+# ULightComponentexecGetDirection
+[entrypoint.functions.0x8248EDF0]
+name = "sub_8248EDF0"
+
+# UPrimitiveComponentexecGetPosition
+[entrypoint.functions.0x824D1AB8]
+name = "sub_824D1AB8"
+
+# UAudioComponentexecPlay
+[entrypoint.functions.0x82567BE8]
+name = "sub_82567BE8"
+
+# UAudioComponentexecStop
+[entrypoint.functions.0x82567BF8]
+name = "sub_82567BF8"
+
+# UAudioComponentexecIsPlaying
+[entrypoint.functions.0x82567C08]
+name = "sub_82567C08"
+
+# UAudioComponentexecIsFadingIn
+[entrypoint.functions.0x82567C40]
+name = "sub_82567C40"
+
+# UAudioComponentexecIsFadingOut
+[entrypoint.functions.0x82567C88]
+name = "sub_82567C88"
+
+# ARB_ConstraintActorexecTermConstraint
+[entrypoint.functions.0x825A0890]
+name = "sub_825A0890"
+
+# ARB_LineImpulseActorexecFireLineImpulse
+[entrypoint.functions.0x825A0990]
+name = "sub_825A0990"
+
+# URB_BodyInstanceexecIsValidBodyInstance
+[entrypoint.functions.0x825A3218]
+name = "sub_825A3218"
+
+# UNxForceFieldComponentexecDoInitRBPhys
+[entrypoint.functions.0x825A6028]
+name = "sub_825A6028"
+
+# UHUDWidget_MissionsexecRefreshMissionWidget
+[entrypoint.functions.0x825AC258]
+name = "sub_825AC258"
+
+# UAnimNodeSequenceexecGetNormalizedPosition
+[entrypoint.functions.0x825ACA60]
+name = "sub_825ACA60"
+
+# UAnimNodeSequenceBlendByAimexecCheckAnimsUpToDate
+[entrypoint.functions.0x825AEAB8]
+name = "sub_825AEAB8"
+
+# USkelControlBaseexecGetControlMetadataWeight
+[entrypoint.functions.0x825AF428]
+name = "sub_825AF428"
+
+# UDecalComponentexecResetToDefaults
+[entrypoint.functions.0x825B0868]
+name = "sub_825B0868"
+
+# UDecalComponentexecGetDecalMaterial
+[entrypoint.functions.0x825B08E0]
+name = "sub_825B08E0"
+
+# UAudioComponentexecResetToDefaults
+[entrypoint.functions.0x8263C2D0]
+name = "sub_8263C2D0"
+
+# AWeaponexecGetTraceRange
+[entrypoint.functions.0x8263CA28]
+name = "sub_8263CA28"
+
+# AWeaponexecGetTraceOwner
+[entrypoint.functions.0x8263CA40]
+name = "sub_8263CA40"
+
+# APlayerControllerexecHandleWalking
+[entrypoint.functions.0x82650508]
+name = "sub_82650508"
+
+# APlayerControllerexecIsLookInputIgnored
+[entrypoint.functions.0x826509B0]
+name = "sub_826509B0"
+
+# APlayerControllerexecClientFlushLevelStreaming
+[entrypoint.functions.0x82650BC0]
+name = "sub_82650BC0"
+
+# APlayerControllerexecNativeTestMovieStop
+[entrypoint.functions.0x82651128]
+name = "sub_82651128"
+
+# APlayerControllerexecToggleAnimThreading
+[entrypoint.functions.0x826511E0]
+name = "sub_826511E0"
+
+# APlayerControllerexecClearAllPoolComponents
+[entrypoint.functions.0x82651488]
+name = "sub_82651488"
+
+# AControllerexecFinishRotation
+[entrypoint.functions.0x82651E00]
+name = "sub_82651E00"
+
+# AControllerexecStopLatentExecution
+[entrypoint.functions.0x826525E0]
+name = "sub_826525E0"
+
+# UDynamicLightEnvironmentComponentexecResetEnvironment
+[entrypoint.functions.0x826527E8]
+name = "sub_826527E8"
+
+# ULightEnvironmentComponentexecIsEnabled
+[entrypoint.functions.0x82652880]
+name = "sub_82652880"
+
+# UTexture2DCompositeexecResetSourceRegions
+[entrypoint.functions.0x82652C38]
+name = "sub_82652C38"
+
+# ULocalPlayerexecSendSplitJoin
+[entrypoint.functions.0x826558C8]
+name = "sub_826558C8"
+
+# ULocalPlayerexecGetTranslationContext
+[entrypoint.functions.0x82655F60]
+name = "sub_82655F60"
+
+# UOnlineSubsystemexecGetNumSupportedLogins
+[entrypoint.functions.0x82656500]
+name = "sub_82656500"
+
+# UDamagePipelineexecGetDamageTypeDef
+[entrypoint.functions.0x8265BA00]
+name = "sub_8265BA00"
+
+# UInventoryBalanceDefinitionexecGetInventoryDefinition
+[entrypoint.functions.0x8265BA18]
+name = "sub_8265BA18"
+
+# UDamagePipelineexecGetCanInflictFriendlyFire
+[entrypoint.functions.0x8265BA30]
+name = "sub_8265BA30"
+
+# UDamagePipelineexecGetOvercharged
+[entrypoint.functions.0x8265BAC0]
+name = "sub_8265BAC0"
+
+# UActionSequenceexecGetRuleNative
+[entrypoint.functions.0x8265BAE0]
+name = "sub_8265BAE0"
+
+# ADynamicPylonexecFlushDynamicEdges
+[entrypoint.functions.0x8265CF40]
+name = "sub_8265CF40"
+
+# AEmitterPoolexecClearAllPoolComponents
+[entrypoint.functions.0x8265FC18]
+name = "sub_8265FC18"
+
+# AActorexecFlushPersistentDebugLines
+[entrypoint.functions.0x82661088]
+name = "sub_82661088"
+
+# UEngineexecGetLargeFont
+[entrypoint.functions.0x82664C48]
+name = "sub_82664C48"
+
+# UEngineexecGetSubtitleFont
+[entrypoint.functions.0x82664C68]
+name = "sub_82664C68"
+
+# UEngineexecRemoveAllOverlays
+[entrypoint.functions.0x82664F80]
+name = "sub_82664F80"
+
+# UEngineexecGetFacebookIntegration
+[entrypoint.functions.0x82665640]
+name = "sub_82665640"
+
+# AWorldInfoexecGetDetailMode
+[entrypoint.functions.0x826672E8]
+name = "sub_826672E8"
+
+# AWorldInfoexecIsRecordingDemo
+[entrypoint.functions.0x82667308]
+name = "sub_82667308"
+
+# AWorldInfoexecIsPlayingDemo
+[entrypoint.functions.0x82667348]
+name = "sub_82667348"
+
+# AWorldInfoexecDoMemoryTracking
+[entrypoint.functions.0x826675C8]
+name = "sub_826675C8"
+
+# UReachSpecexecGetEnd
+[entrypoint.functions.0x82762368]
+name = "sub_82762368"
+
+# USkeletalMeshComponentexecUpdateParentBoneMap
+[entrypoint.functions.0x827DE288]
+name = "sub_827DE288"
+
+# USkeletalMeshComponentexecInitSkelControls
+[entrypoint.functions.0x827DE298]
+name = "sub_827DE298"
+
+# USkeletalMeshComponentexecForceSkelUpdate
+[entrypoint.functions.0x827DFEF8]
+name = "sub_827DFEF8"
+
+# USkeletalMeshComponentexecStopFaceFXAnim
+[entrypoint.functions.0x827E0138]
+name = "sub_827E0138"
+
+# USkeletalMeshComponentexecIsPlayingFaceFXAnim
+[entrypoint.functions.0x827E0148]
+name = "sub_827E0148"
+
+# USkeletalMeshComponentexecInitBoneVisibilityStates
+[entrypoint.functions.0x827E0838]
+name = "sub_827E0838"
+
+# UPrimitiveComponentexecInitRBPhys
+[entrypoint.functions.0x8286CDB0]
+name = "sub_8286CDB0"
+
+# USkeletalMeshComponentexecGetClothThickness
+[entrypoint.functions.0x82871A50]
+name = "sub_82871A50"
+
+# USkeletalMeshComponentexecGetClothSolverIterations
+[entrypoint.functions.0x82871A70]
+name = "sub_82871A70"
+
+# USkeletalMeshComponentexecSaveAnimSets
+[entrypoint.functions.0x82872918]
+name = "sub_82872918"
+
+# USkeletalMeshComponentexecRestoreSavedAnimSets
+[entrypoint.functions.0x82872928]
+name = "sub_82872928"
+
+# USkeletalMeshComponentexecUpdateMeshForBrokenConstraints
+[entrypoint.functions.0x82872D88]
+name = "sub_82872D88"
+
+# URB_ConstraintInstanceexecTermConstraint
+[entrypoint.functions.0x82877E28]
+name = "sub_82877E28"
+
+# UCanvasexecPopTransform
+[entrypoint.functions.0x82896D90]
+name = "sub_82896D90"
+
+# UUIRootexecGetSceneClient
+[entrypoint.functions.0x828BBA48]
+name = "sub_828BBA48"
+
+# UUIManagerexecGetUIManager
+[entrypoint.functions.0x828BC858]
+name = "sub_828BC858"
+
+# UGearboxEngineexecGetCurrentDeviceID
+[entrypoint.functions.0x82A286C8]
+name = "sub_82A286C8"
+
+# UGearboxGFxMovieexecMovieState_Init
+[entrypoint.functions.0x82A294A8]
+name = "sub_82A294A8"
+
+# UGearboxGFxMovieexecGetRenderTexture
+[entrypoint.functions.0x82A29920]
+name = "sub_82A29920"
+
+# UGearboxGlobalsexecGetExposureUtility
+[entrypoint.functions.0x82A29CF0]
+name = "sub_82A29CF0"
+
+# UGearboxGlobalsexecGetPopulationMaster
+[entrypoint.functions.0x82A29DB0]
+name = "sub_82A29DB0"
+
+# UGearboxGlobalsexecGetDialogManager
+[entrypoint.functions.0x82A2A158]
+name = "sub_82A2A158"
+
+# UGearboxLocationRequestexecGetLastOrigin
+[entrypoint.functions.0x82A2A698]
+name = "sub_82A2A698"
+
+# UGearboxLocationRequestexecGetLastDirection
+[entrypoint.functions.0x82A2A6D8]
+name = "sub_82A2A6D8"
+
+# UWillowAIComponentexecGetTargets
+[entrypoint.functions.0x82A33338]
+name = "sub_82A33338"
+
+# UAIComponentexecRemoveTargets
+[entrypoint.functions.0x82A33378]
+name = "sub_82A33378"
+
+# UAIComponentexecChooseBestTarget
+[entrypoint.functions.0x82A33408]
+name = "sub_82A33408"
+
+# UActionSequenceexecStartAtomic
+[entrypoint.functions.0x82A34060]
+name = "sub_82A34060"
+
+# UActionSequenceexecStopAtomic
+[entrypoint.functions.0x82A34088]
+name = "sub_82A34088"
+
+# UActionSequenceexecIsAtomic
+[entrypoint.functions.0x82A340B0]
+name = "sub_82A340B0"
+
+# UActionSequenceexecPreventNewRulesFromStarting
+[entrypoint.functions.0x82A34208]
+name = "sub_82A34208"
+
+# UPawnRelevanceUtilityFixedCostexecPrintBuckets
+[entrypoint.functions.0x82A38E78]
+name = "sub_82A38E78"
+
+# AGearboxMindexecGetNoTargetAllEnemies
+[entrypoint.functions.0x82A39CD0]
+name = "sub_82A39CD0"
+
+# UGearboxCoverStateManagerexecOnCoverStateChanged
+[entrypoint.functions.0x82A3A4F0]
+name = "sub_82A3A4F0"
+
+# UGearboxCoverStateManagerexecIsUsingCover
+[entrypoint.functions.0x82A3A550]
+name = "sub_82A3A550"
+
+# UGearboxCoverStateManagerexecIsMountedOnCover
+[entrypoint.functions.0x82A3A5B8]
+name = "sub_82A3A5B8"
+
+# UGearboxCoverStateManagerexecWasMountedOnCover
+[entrypoint.functions.0x82A3A5E8]
+name = "sub_82A3A5E8"
+
+# UGearboxCoverStateManagerexecIsMountInProgress
+[entrypoint.functions.0x82A3A608]
+name = "sub_82A3A608"
+
+# UGearboxCoverStateManagerexecIsDismountInProgress
+[entrypoint.functions.0x82A3A630]
+name = "sub_82A3A630"
+
+# UGearboxCoverStateManagerexecClearDesiredCover
+[entrypoint.functions.0x82A3AB18]
+name = "sub_82A3AB18"
+
+# UGearboxCoverStateManagerexecOnMountAnimEnd
+[entrypoint.functions.0x82A3AFE0]
+name = "sub_82A3AFE0"
+
+# UGearboxCoverStateManagerexecOnDismountAnimEnd
+[entrypoint.functions.0x82A3AFF0]
+name = "sub_82A3AFF0"
+
+# UGearboxCoverStateManagerexecOnTransitionAnimEndEx
+[entrypoint.functions.0x82A3B070]
+name = "sub_82A3B070"
+
+# UGearboxCoverStateManagerexecOnMantleOverCoverAnimEnd
+[entrypoint.functions.0x82A3B0B0]
+name = "sub_82A3B0B0"
+
+# UGearboxCoverStateManagerexecGetCurrentTransition
+[entrypoint.functions.0x82A3B0C0]
+name = "sub_82A3B0C0"
+
+# UGearboxCoverStateManagerexecGetDesiredState
+[entrypoint.functions.0x82A3B0D8]
+name = "sub_82A3B0D8"
+
+# UGearboxCoverStateManagerexecIsExecutingAnyTransition
+[entrypoint.functions.0x82A3B0F0]
+name = "sub_82A3B0F0"
+
+# UGearboxCoverStateManagerexecIsPopUpTransitionInProgress
+[entrypoint.functions.0x82A3B1A8]
+name = "sub_82A3B1A8"
+
+# UGearboxCoverStateManagerexecIsReturnFromPopUpInProgress
+[entrypoint.functions.0x82A3B1D0]
+name = "sub_82A3B1D0"
+
+# UGearboxCoverStateManagerexecIsLeanOutTransitionInProgress
+[entrypoint.functions.0x82A3B2A0]
+name = "sub_82A3B2A0"
+
+# UGearboxCoverStateManagerexecIsReturnFromLeanOutInProgress
+[entrypoint.functions.0x82A3B2C8]
+name = "sub_82A3B2C8"
+
+# UGearboxCoverStateManagerexecIsPeekTransitionInProgress
+[entrypoint.functions.0x82A3B398]
+name = "sub_82A3B398"
+
+# UGearboxCoverStateManagerexecIsReturnFromPeekInProgress
+[entrypoint.functions.0x82A3B3C0]
+name = "sub_82A3B3C0"
+
+# UCombatMusicManagerexecUpdate
+[entrypoint.functions.0x82A4DC70]
+name = "sub_82A4DC70"
+
+# UOnlineGameInterfaceImplexecCancelNATNegotiation
+[entrypoint.functions.0x82AD2228]
+name = "sub_82AD2228"
+
+# UGFxInteractionexecCloseAllMoviePlayers
+[entrypoint.functions.0x82AF1738]
+name = "sub_82AF1738"
+
+# UGFxMoviePlayerexecGetGameViewportClient
+[entrypoint.functions.0x82AF1E60]
+name = "sub_82AF1E60"
+
+# UGFxMoviePlayerexecUpdateSplitscreenLayout
+[entrypoint.functions.0x82AF37D0]
+name = "sub_82AF37D0"
+
+# UGFxMoviePlayerexecGetGFxManager
+[entrypoint.functions.0x82AF3870]
+name = "sub_82AF3870"
+
+# UGFxObjectexecRemoveMovieClip
+[entrypoint.functions.0x82AF6048]
+name = "sub_82AF6048"
+
+# UGFxDataStoreSubscriberexecClearBoundDataStores
+[entrypoint.functions.0x82AF7C18]
+name = "sub_82AF7C18"
+
+# UGFxObjectexecActionScriptArray
+[entrypoint.functions.0x82B14190]
+name = "sub_82B14190"
+
+# UOnlineSubsystemLiveexecDumpLiveSessionState
+[entrypoint.functions.0x82B6C0C8]
+name = "sub_82B6C0C8"
+
+# UOnlineSubsystemLiveexecDumpVoiceRegistration
+[entrypoint.functions.0x82B6C0E8]
+name = "sub_82B6C0E8"
+
+# UWillowPhysicalMaterialPropertyexecToggleImpactDebug
+[entrypoint.functions.0x82DA67D8]
+name = "sub_82DA67D8"
+
+# UWillowPhysicalMaterialPropertyexecIsImpactDebugEnabled
+[entrypoint.functions.0x82DA6800]
+name = "sub_82DA6800"
+
+# UItemPoolexecToggleAllItemTypesDebug
+[entrypoint.functions.0x82DB7158]
+name = "sub_82DB7158"
+
+# UExplosionDefinitionexecToggleExplosionDebug
+[entrypoint.functions.0x82DBA380]
+name = "sub_82DBA380"
+
+# UExplosionDefinitionexecIsExplosionDebugEnabled
+[entrypoint.functions.0x82DBA3A8]
+name = "sub_82DBA3A8"
+
+# UMeleeDefinitionexecToggleMeleeDebug
+[entrypoint.functions.0x82DCAE08]
+name = "sub_82DCAE08"
+
+# UMeleeDefinitionexecIsMeleeDebugEnabled
+[entrypoint.functions.0x82DCAE60]
+name = "sub_82DCAE60"
+
+# AMissionTrackerexecGetActiveMission
+[entrypoint.functions.0x82DCC8B8]
+name = "sub_82DCC8B8"
+
+# AMissionTrackerexecValidateData
+[entrypoint.functions.0x82DCDBB0]
+name = "sub_82DCDBB0"
+
+# AMissionTrackerexecIsDataValid
+[entrypoint.functions.0x82DCDBC0]
+name = "sub_82DCDBC0"
+
+# AMissionTrackerexecInitializeMissionsWithCompletedDependencies
+[entrypoint.functions.0x82DCDCD0]
+name = "sub_82DCDCD0"
+
+# AWillowInteractiveObjectexecSetCollisionFromCollisionType
+[entrypoint.functions.0x82DD0770]
+name = "sub_82DD0770"
+
+# AWillowInteractiveObjectexecApplyPreviewBodyComposition
+[entrypoint.functions.0x82DD0BE0]
+name = "sub_82DD0BE0"
+
+# AWillowInteractiveObjectexecClearBodyCompositionInstance
+[entrypoint.functions.0x82DD0C70]
+name = "sub_82DD0C70"
+
+# AWillowInteractiveObjectexecGetLastDamagedByController
+[entrypoint.functions.0x82DD0D80]
+name = "sub_82DD0D80"
+
+# APlayerStandInexecRefreshCustomizationsOnInstanceData
+[entrypoint.functions.0x82DD6A80]
+name = "sub_82DD6A80"
+
+# APlayerStandInexecApplyPreviewBodyComposition
+[entrypoint.functions.0x82DD6E28]
+name = "sub_82DD6E28"
+
+# APlayerStandInexecClearBodyCompositionInstance
+[entrypoint.functions.0x82DD6E50]
+name = "sub_82DD6E50"
+
+# APopulationOpportunityDenexecFindPerches
+[entrypoint.functions.0x82DD74D8]
+name = "sub_82DD74D8"
+
+# APopulationOpportunityDenexecChooseNewRallyPoint
+[entrypoint.functions.0x82DD7588]
+name = "sub_82DD7588"
+
+# AWillowPickupexecInitializePickupForRBPhysics
+[entrypoint.functions.0x82DF4808]
+name = "sub_82DF4808"
+
+# UWillowPointLightexecResetLight
+[entrypoint.functions.0x82DF5A78]
+name = "sub_82DF5A78"
+
+# AWillowPopulationPointexecApplyPreviewBodyComposition
+[entrypoint.functions.0x82DF5E90]
+name = "sub_82DF5E90"
+
+# AWillowPopulationPointexecClearBodyCompositionInstance
+[entrypoint.functions.0x82DF5F20]
+name = "sub_82DF5F20"
+
+# AWillowProjectileexecToggleHomingDebug
+[entrypoint.functions.0x82DF7148]
+name = "sub_82DF7148"
+
+# AWillowProjectileexecIsHomingDebugEnabled
+[entrypoint.functions.0x82DF7170]
+name = "sub_82DF7170"
+
+# AWillowProjectileexecResetDetonationDelta
+[entrypoint.functions.0x82DF76D0]
+name = "sub_82DF76D0"
+
+# AWillowProjectileexecGetNextDetonationDelta
+[entrypoint.functions.0x82DF76F8]
+name = "sub_82DF76F8"
+
+# AWillowProjectileexecApplyPreviewBodyComposition
+[entrypoint.functions.0x82DF7FF8]
+name = "sub_82DF7FF8"
+
+# AWillowProjectileexecClearBodyCompositionInstance
+[entrypoint.functions.0x82DF8088]
+name = "sub_82DF8088"
+
+# AWillowGameReplicationInfoexecClearNPCAllies
+[entrypoint.functions.0x82DF8AD0]
+name = "sub_82DF8AD0"
+
+# UWillowSystemSettingsexecLoadSystemSettings
+[entrypoint.functions.0x82DF9378]
+name = "sub_82DF9378"
+
+# UWillowUIInteractionexecShouldProcessUIInput
+[entrypoint.functions.0x82DFA0E8]
+name = "sub_82DFA0E8"
+
+# UWillowUIInteractionexecGenerateListOfPossibleCustomizationsToBuild
+[entrypoint.functions.0x82DFA108]
+name = "sub_82DFA108"
+
+# UWillowUIInteractionexecGenerateListOfPossibleWeaponsToBuild
+[entrypoint.functions.0x82DFA118]
+name = "sub_82DFA118"
+
+# AWillowVehicleexecFullyReplenishLife
+[entrypoint.functions.0x82DFB728]
+name = "sub_82DFB728"
+
+# AWillowVehicleexecFullyReplenishShields
+[entrypoint.functions.0x82DFB750]
+name = "sub_82DFB750"
+
+# AWillowVehicleexecRemoveAllStatusEffects
+[entrypoint.functions.0x82DFB778]
+name = "sub_82DFB778"
+
+# AWillowVehicleexecRefreshCustomizationsOnInstanceData
+[entrypoint.functions.0x82DFB988]
+name = "sub_82DFB988"
+
+# AWillowVehicleexecApplyPreviewBodyComposition
+[entrypoint.functions.0x82DFBCC8]
+name = "sub_82DFBCC8"
+
+# AWillowVehicleexecClearBodyCompositionInstance
+[entrypoint.functions.0x82DFBD58]
+name = "sub_82DFBD58"
+
+# AWillowVehicleexecTerminateRBPhys
+[entrypoint.functions.0x82DFCCA8]
+name = "sub_82DFCCA8"
+
+# AWillowVehicleexecInitializeRBPhys
+[entrypoint.functions.0x82DFCCC8]
+name = "sub_82DFCCC8"
+
+# AWillowVehicleexecToggleVehiclePursuitDebug
+[entrypoint.functions.0x82DFCCE8]
+name = "sub_82DFCCE8"
+
+# AWillowVehicleexecIsVehiclePursuitDebugEnabled
+[entrypoint.functions.0x82DFCD10]
+name = "sub_82DFCD10"
+
+# AWillowVehicleexecToggleVehiclePatrolDebug
+[entrypoint.functions.0x82DFCD30]
+name = "sub_82DFCD30"
+
+# AWillowVehicleexecIsVehiclePatrolDebugEnabled
+[entrypoint.functions.0x82DFCD58]
+name = "sub_82DFCD58"
+
+# AWillowVehicleexecToggleReverseConeDebug
+[entrypoint.functions.0x82DFCD78]
+name = "sub_82DFCD78"
+
+# AWillowVehicleexecIsReverseConeDebugEnabled
+[entrypoint.functions.0x82DFCDA0]
+name = "sub_82DFCDA0"
+
+# AWillowVehicleexecToggleCollisionDebug
+[entrypoint.functions.0x82DFCDC0]
+name = "sub_82DFCDC0"
+
+# AWillowVehicleexecIsCollisionDebugEnabled
+[entrypoint.functions.0x82DFCDE8]
+name = "sub_82DFCDE8"
+
+# AWillowVehicleexecCheckForCollision
+[entrypoint.functions.0x82DFD520]
+name = "sub_82DFD520"
+
+# AWillowVehicleexecRecalculateAttributeInitializedState
+[entrypoint.functions.0x82DFD6A0]
+name = "sub_82DFD6A0"
+
+# AWillowVehicleexecShutOffVehicleEffectsOnDeath
+[entrypoint.functions.0x82DFDC08]
+name = "sub_82DFDC08"
+
+# AWillowVehicleexecHasOccupiedTurret
+[entrypoint.functions.0x82DFDEB0]
+name = "sub_82DFDEB0"
+
+# AWillowVehicleexecGetTotalOccupants
+[entrypoint.functions.0x82DFE008]
+name = "sub_82DFE008"
+
+# AWillowPawnexecDoneCringing
+[entrypoint.functions.0x82DFE870]
+name = "sub_82DFE870"
+
+# AWillowVehicleexecValidateAfterburner
+[entrypoint.functions.0x82DFE9E0]
+name = "sub_82DFE9E0"
+
+# AStationTeleporterDestinationexecUpdateExitPointHeights
+[entrypoint.functions.0x82DFFB80]
+name = "sub_82DFFB80"
+
+# UWillowAnimNodeAimOffsetexecToggleAimNodeDebug
+[entrypoint.functions.0x82E015F0]
+name = "sub_82E015F0"
+
+# UWillowAnimNodeAimOffsetexecIsAimNodeDebugEnabled
+[entrypoint.functions.0x82E01618]
+name = "sub_82E01618"
+
+# UWillowSkelControl_RotateFlapFromFiringexecStop
+[entrypoint.functions.0x82E02E68]
+name = "sub_82E02E68"
+
+# UWillowSkelControl_RotateFlapFromFiringexecPause
+[entrypoint.functions.0x82E02E90]
+name = "sub_82E02E90"
+
+# UWillowSkelControl_RotateFlapFromFiringexecUnPause
+[entrypoint.functions.0x82E02EB8]
+name = "sub_82E02EB8"
+
+# UWillowSeqAct_PrepareMapChangeFromDefinitionexecGetPersistentMap
+[entrypoint.functions.0x82E05568]
+name = "sub_82E05568"
+
+# UWillowAIComponentexecGetTargetsFromParents
+[entrypoint.functions.0x82E09060]
+name = "sub_82E09060"
+
+# UWillowAIComponentexecMarkCurrentCombatZone
+[entrypoint.functions.0x82E096E0]
+name = "sub_82E096E0"
+
+# UWillowAIComponentexecTryExitCover
+[entrypoint.functions.0x82E09A78]
+name = "sub_82E09A78"
+
+# UWillowAIComponentexecTryEnterCover
+[entrypoint.functions.0x82E09A88]
+name = "sub_82E09A88"
+
+# UWillowAIComponentexecDrawAttackDebug
+[entrypoint.functions.0x82E09F00]
+name = "sub_82E09F00"
+
+# UWillowAIComponentexecToggleAttackDebug
+[entrypoint.functions.0x82E09F20]
+name = "sub_82E09F20"
+
+# UWillowAIComponentexecIsAttackDebugEnabled
+[entrypoint.functions.0x82E09F78]
+name = "sub_82E09F78"
+
+# APerchexecApplyPreviewBodyComposition
+[entrypoint.functions.0x82E0AED8]
+name = "sub_82E0AED8"
+
+# APerchexecClearBodyCompositionInstance
+[entrypoint.functions.0x82E0AF68]
+name = "sub_82E0AF68"
+
+# AWillowMindexecGetAIGod
+[entrypoint.functions.0x82E0D360]
+name = "sub_82E0D360"
+
+# AWillowMindexecGetAIDemigod
+[entrypoint.functions.0x82E0D3E0]
+name = "sub_82E0D3E0"
+
+# AWillowMindexecStartRotationAudio
+[entrypoint.functions.0x82E0D4E0]
+name = "sub_82E0D4E0"
+
+# AWillowMindexecStopRotationAudio
+[entrypoint.functions.0x82E0D500]
+name = "sub_82E0D500"
+
+# UWillowNavigationHandleexecFindActionPaths
+[entrypoint.functions.0x82E0DAE0]
+name = "sub_82E0DAE0"
+
+# UWillowSaveGameManagerexecDestroyAllRegisteredDelegates
+[entrypoint.functions.0x82E0DB00]
+name = "sub_82E0DB00"
+
+# UWillowNavigationHandleexecClearSpecialMovement
+[entrypoint.functions.0x82E0DCE0]
+name = "sub_82E0DCE0"
+
+# UWillowNavigationHandleexecFixAnchor
+[entrypoint.functions.0x82E0DD00]
+name = "sub_82E0DD00"
+
+# UWillowNavigationHandleexecFixByMoving
+[entrypoint.functions.0x82E0DD20]
+name = "sub_82E0DD20"
+
+# UWillowNavigationHandleexecFixByLerping
+[entrypoint.functions.0x82E0DD40]
+name = "sub_82E0DD40"
+
+# UWillowNavigationHandleexecNotifyAvoidingObstacle
+[entrypoint.functions.0x82E0DD60]
+name = "sub_82E0DD60"
+
+# UWillowNavigationHandleexecProcessObstacleAvoidance
+[entrypoint.functions.0x82E0DD80]
+name = "sub_82E0DD80"
+
+# UWillowNavigationHandleexecCheckFlying
+[entrypoint.functions.0x82E0DF28]
+name = "sub_82E0DF28"
+
+# ADeployableTurretActorexecShutOffTurretEffectsOnDeath
+[entrypoint.functions.0x82E0E378]
+name = "sub_82E0E378"
+
+# ADeployableTurretActorexecCheckTurretDamage
+[entrypoint.functions.0x82E0E410]
+name = "sub_82E0E410"
+
+# ADeployableTurretActorexecPostSpawnCheckForPlayerOverlap
+[entrypoint.functions.0x82E0E430]
+name = "sub_82E0E430"
+
+# AWillowBaseStatsexecUpdateChallengeBaseValues
+[entrypoint.functions.0x82E10078]
+name = "sub_82E10078"
+
+# AWillowBaseStatsexecReportDirtyStats
+[entrypoint.functions.0x82E10088]
+name = "sub_82E10088"
+
+# AWillowBaseStatsexecDirtyAllStats
+[entrypoint.functions.0x82E10098]
+name = "sub_82E10098"
+
+# AWillowBaseStatsexecClearSparkCallbacks
+[entrypoint.functions.0x82E100E8]
+name = "sub_82E100E8"
+
+# AWillowPlayerStatsexecResetPlayerShotStats
+[entrypoint.functions.0x82E10338]
+name = "sub_82E10338"
+
+# UInventoryListPanelGFxObjectexecInitializePlayerClasses
+[entrypoint.functions.0x82E11570]
+name = "sub_82E11570"
+
+# UHUDWidget_ChallengesexecShowNextQueuedChallenge
+[entrypoint.functions.0x82E11FD0]
+name = "sub_82E11FD0"
+
+# UHUDWidget_ChallengesexecConditionalShowNextQueuedChallenge
+[entrypoint.functions.0x82E11FE0]
+name = "sub_82E11FE0"
+
+# UHUDWidget_MissionsexecClearNextCheckmark
+[entrypoint.functions.0x82E124A0]
+name = "sub_82E124A0"
+
+# UStatusMenuMapGFxObjectexecInitMapFrameVars
+[entrypoint.functions.0x82E12F60]
+name = "sub_82E12F60"
+
+# UStatusMenuMapGFxObjectexecSetMapHeader
+[entrypoint.functions.0x82E12F70]
+name = "sub_82E12F70"
+
+# UStatusMenuMapGFxObjectexecApplyFlash
+[entrypoint.functions.0x82E12F80]
+name = "sub_82E12F80"
+
+# UStatusMenuMapGFxObjectexecFindPlayers
+[entrypoint.functions.0x82E13010]
+name = "sub_82E13010"
+
+# UStatusMenuMapGFxObjectexecFindObjects
+[entrypoint.functions.0x82E13020]
+name = "sub_82E13020"
+
+# UStatusMenuMapGFxObjectexecGetUnrealMapScale
+[entrypoint.functions.0x82E13030]
+name = "sub_82E13030"
+
+# UStatusMenuMapGFxObjectexecAddCustomObjective
+[entrypoint.functions.0x82E130E0]
+name = "sub_82E130E0"
+
+# UStatusMenuMapGFxObjectexecRemoveCustomObjective
+[entrypoint.functions.0x82E130F0]
+name = "sub_82E130F0"
+
+# UStatusMenuMapGFxObjectexecPlaceCustomObjective
+[entrypoint.functions.0x82E13100]
+name = "sub_82E13100"
+
+# UWillowGFxMovie3DexecUpdateFocusOffset
+[entrypoint.functions.0x82E14350]
+name = "sub_82E14350"
+
+# UWillowGFxMovie3DexecClampFocusOffset
+[entrypoint.functions.0x82E14370]
+name = "sub_82E14370"
+
+# UStatusMenuExGFxMovieexecUpdateMissionTextList
+[entrypoint.functions.0x82E14AA0]
+name = "sub_82E14AA0"
+
+# UWillowAnimNodeSlotexecStopCustomAnimationOnLastFrame
+[entrypoint.functions.0x82E14AC0]
+name = "sub_82E14AC0"
+
+# UItemPickupGFxMovieexecUpdateCompareAgainstThing
+[entrypoint.functions.0x82E14EA8]
+name = "sub_82E14EA8"
+
+# UWillowAnimNode_SimpleexecStop
+[entrypoint.functions.0x82E15948]
+name = "sub_82E15948"
+
+# UWillowGFxMovieCreditsexecClearSplatTexture
+[entrypoint.functions.0x82E15D30]
+name = "sub_82E15D30"
+
+# UWillowGFxMoviePressStartexecStopAttractLoop
+[entrypoint.functions.0x82E187B8]
+name = "sub_82E187B8"
+
+[entrypoint.functions.0x82EEB450]
+name = "sub_82EEB450"
+
+# tail target
+[entrypoint.functions.0x82EEEE88]
+name = "sub_82EEEE88"
+
+[entrypoint.functions.0x82F39430]
+name = "sub_82F39430"
+
+[entrypoint.functions.0x82F3A410]
+name = "sub_82F3A410"
+
+[entrypoint.functions.0x82F3B888]
+name = "sub_82F3B888"
+
+
 # 2026-11-23 MAIN MENU OPTIONS 0x8304E170/0x825B0780 ADecalManager gap
 # ADecalManagerexecAreDynamicDecalsEnabled
 [entrypoint.functions.0x825B06C0]
