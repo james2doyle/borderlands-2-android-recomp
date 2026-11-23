@@ -3022,6 +3022,11 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-11-23 touch-rec-session-6: X/USE loot thunk slot 0x1C -> null AV sub_833F5F58+0x118
+[entrypoint.functions.0x83464DE0]
+name = "sub_83464DE0"
+
+
 # 2026-11-23 qa-replay-6: post-hud transition, 0x83464DC8 thunk return used as alloca count -> stack probe AV 0x83171DE4
 [entrypoint.functions.0x823C1A80]
 name = "sub_823C1A80"
