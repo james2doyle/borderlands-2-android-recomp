@@ -228,6 +228,8 @@ def render_script(intervals, source, states=0, serial=None, tap_ms=150,
         "# the events after it. Holds run in the background so overlapping input",
         "# keeps its concurrency. keycombination needs two keycodes, so a single",
         "# held key is repeated (the second down is a repeat, the first up ends it).",
+        "# at() reads the clock with GNU date (+%s%N): run this on the Linux/WSL",
+        "# Android harness host, not on a BSD/macOS date.",
     ]
     if longpress:
         lines += [
