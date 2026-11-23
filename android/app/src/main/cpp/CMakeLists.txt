@@ -27,7 +27,7 @@ endif()
 if(NOT EXISTS "${BL_ROOT}/generated/default/sources.cmake")
     message(FATAL_ERROR
         "generated/default is missing. Run the host codegen first: "
-        "rexglue codegen borderlands_manifest.toml --ignore-stamp")
+        "android/codegen_goty.sh")
 endif()
 
 set(CMAKE_CXX_STANDARD 23)
