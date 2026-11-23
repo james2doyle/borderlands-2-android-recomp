@@ -4012,3 +4012,14 @@ Continues the entry above. Same device/build line, frameskip fast path.
   `ADecalManager` closure (`0x825B06C0`, `0x825B0780`, `0x8304E170`,
   `0x8304E1A4` -> `1734` total in `borderlands_goty_manifest.toml`), then
   codegen + `build_apk.sh install` rebuilt/installed on `30c1f958`.
+- **Static-scan native closure (`1734 -> 1977` entries):**
+  `/tmp/opencode/static_scan_candidates.json` (image
+  `default_image.pe`, SHA-256 `1e7a6591...`) supplied 4 safe `b` tail
+  gaps + 236 exclusive non-pawn `*exec*` natives; `register_closure.py`
+  added 242 entries (the 240 seeds, shared
+  `AWillowVehicleexecCheckVehicleDamage` `0x82DFE870`, tool-found tail
+  `0x82EEEE88` -> `1976`), then codegen `UnresolvedCall` on the
+  `0x82A3A4F0` tail `0x82A89CA0` (from `0x82A3A548`, beyond the
+  16-instruction tool window) raised it to `1977` total
+  (`tomllib` valid); codegen `234` written / `353` unchanged / `8`
+  deleted + `build_apk.sh install` rebuilt and installed on `30c1f958`.

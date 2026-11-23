@@ -3022,6 +3022,11 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-11-23 static scan: 0x82A3A4F0 tail-call closure
+[entrypoint.functions.0x82A89CA0]
+name = "sub_82A89CA0"
+
+
 # 2026-11-23 static scan: 4 tail targets + 236 non-pawn exec natives
 # UObjectexecSaveConfig
 [entrypoint.functions.0x82384790]
