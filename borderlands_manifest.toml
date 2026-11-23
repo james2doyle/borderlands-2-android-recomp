@@ -33,3 +33,11 @@ name = "sub_829227D8"
 [entrypoint.functions.0x82A771E8]
 name = "sub_82A771E8"
 
+# src/engine_state_probe.cpp hook target: AWillowHUDexecGetHUDMovie.
+# Reached through the AWillowHUD native table (0x8396775C / 0x8396C1FC), so a
+# direct-call analyzer cannot see it; the Android runtime reported it as a
+# MISSING_FUNC after Confirm Character (borderlands_851.1.log:44662). Register
+# it for Windows too so both builds can link the probe's __imp__ alias.
+[entrypoint.functions.0x82DBF6E8]
+name = "sub_82DBF6E8"
+
