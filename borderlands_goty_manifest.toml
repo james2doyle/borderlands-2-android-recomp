@@ -3022,6 +3022,798 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-11-23 touch-rec-session-9: 0x82D23FC8 seed only (its 0x82270638..0x822719E4 run is a 1259-slot merge)
+[entrypoint.functions.0x82D23FC8]
+name = "sub_82D23FC8"
+
+
+# 2026-11-23 touch-rec-session-9: close class vtables for hot missing accessors (0x833D07E0 dispatch slot 20 of 0x820B14B0; heap exhaustion follow-up)
+[entrypoint.functions.0x8294E6B8]
+name = "sub_8294E6B8"
+
+[entrypoint.functions.0x8296ABF0]
+name = "sub_8296ABF0"
+
+# tail target
+[entrypoint.functions.0x8296AC10]
+name = "sub_8296AC10"
+
+# tail target
+[entrypoint.functions.0x8296AC2C]
+name = "sub_8296AC2C"
+
+[entrypoint.functions.0x8296AC80]
+name = "sub_8296AC80"
+
+[entrypoint.functions.0x8296BEF8]
+name = "sub_8296BEF8"
+
+[entrypoint.functions.0x82971568]
+name = "sub_82971568"
+
+# tail target
+[entrypoint.functions.0x82971588]
+name = "sub_82971588"
+
+# tail target
+[entrypoint.functions.0x829715A4]
+name = "sub_829715A4"
+
+[entrypoint.functions.0x82971998]
+name = "sub_82971998"
+
+[entrypoint.functions.0x82973C20]
+name = "sub_82973C20"
+
+[entrypoint.functions.0x8297B630]
+name = "sub_8297B630"
+
+[entrypoint.functions.0x8297B640]
+name = "sub_8297B640"
+
+[entrypoint.functions.0x8297B650]
+name = "sub_8297B650"
+
+[entrypoint.functions.0x8297C6E0]
+name = "sub_8297C6E0"
+
+[entrypoint.functions.0x829AE868]
+name = "sub_829AE868"
+
+[entrypoint.functions.0x829AE880]
+name = "sub_829AE880"
+
+[entrypoint.functions.0x829AE898]
+name = "sub_829AE898"
+
+[entrypoint.functions.0x829C23E0]
+name = "sub_829C23E0"
+
+[entrypoint.functions.0x82BA6CB0]
+name = "sub_82BA6CB0"
+
+[entrypoint.functions.0x82D26AF8]
+name = "sub_82D26AF8"
+
+[entrypoint.functions.0x82D26B00]
+name = "sub_82D26B00"
+
+[entrypoint.functions.0x82D4A4E8]
+name = "sub_82D4A4E8"
+
+[entrypoint.functions.0x82D4A4F0]
+name = "sub_82D4A4F0"
+
+[entrypoint.functions.0x82D4A620]
+name = "sub_82D4A620"
+
+[entrypoint.functions.0x83393920]
+name = "sub_83393920"
+
+[entrypoint.functions.0x833946A8]
+name = "sub_833946A8"
+
+[entrypoint.functions.0x83394AD8]
+name = "sub_83394AD8"
+
+[entrypoint.functions.0x83394EA8]
+name = "sub_83394EA8"
+
+[entrypoint.functions.0x83394FE8]
+name = "sub_83394FE8"
+
+[entrypoint.functions.0x83396020]
+name = "sub_83396020"
+
+[entrypoint.functions.0x83396178]
+name = "sub_83396178"
+
+[entrypoint.functions.0x83396180]
+name = "sub_83396180"
+
+[entrypoint.functions.0x833962B8]
+name = "sub_833962B8"
+
+[entrypoint.functions.0x8339B830]
+name = "sub_8339B830"
+
+[entrypoint.functions.0x833D03F0]
+name = "sub_833D03F0"
+
+[entrypoint.functions.0x833D07E0]
+name = "sub_833D07E0"
+
+[entrypoint.functions.0x833D0A30]
+name = "sub_833D0A30"
+
+[entrypoint.functions.0x833D0A98]
+name = "sub_833D0A98"
+
+[entrypoint.functions.0x833D0B08]
+name = "sub_833D0B08"
+
+[entrypoint.functions.0x833D0B10]
+name = "sub_833D0B10"
+
+[entrypoint.functions.0x833D0B18]
+name = "sub_833D0B18"
+
+[entrypoint.functions.0x833D0B20]
+name = "sub_833D0B20"
+
+[entrypoint.functions.0x833D0B28]
+name = "sub_833D0B28"
+
+[entrypoint.functions.0x833D0B30]
+name = "sub_833D0B30"
+
+[entrypoint.functions.0x833D0B38]
+name = "sub_833D0B38"
+
+[entrypoint.functions.0x833D0BA0]
+name = "sub_833D0BA0"
+
+[entrypoint.functions.0x833D0BA8]
+name = "sub_833D0BA8"
+
+[entrypoint.functions.0x833D0BC0]
+name = "sub_833D0BC0"
+
+[entrypoint.functions.0x833D0C18]
+name = "sub_833D0C18"
+
+[entrypoint.functions.0x833D0C20]
+name = "sub_833D0C20"
+
+[entrypoint.functions.0x833D0C30]
+name = "sub_833D0C30"
+
+[entrypoint.functions.0x833D0C50]
+name = "sub_833D0C50"
+
+[entrypoint.functions.0x833D0CA0]
+name = "sub_833D0CA0"
+
+[entrypoint.functions.0x833D3098]
+name = "sub_833D3098"
+
+[entrypoint.functions.0x833D30E0]
+name = "sub_833D30E0"
+
+[entrypoint.functions.0x833D3138]
+name = "sub_833D3138"
+
+[entrypoint.functions.0x833D32C8]
+name = "sub_833D32C8"
+
+[entrypoint.functions.0x833D4FA0]
+name = "sub_833D4FA0"
+
+[entrypoint.functions.0x833D6CA8]
+name = "sub_833D6CA8"
+
+[entrypoint.functions.0x833D6CB8]
+name = "sub_833D6CB8"
+
+[entrypoint.functions.0x833D6FE0]
+name = "sub_833D6FE0"
+
+[entrypoint.functions.0x833D6FE8]
+name = "sub_833D6FE8"
+
+[entrypoint.functions.0x833D7488]
+name = "sub_833D7488"
+
+[entrypoint.functions.0x833E5130]
+name = "sub_833E5130"
+
+[entrypoint.functions.0x833E5138]
+name = "sub_833E5138"
+
+[entrypoint.functions.0x833E5250]
+name = "sub_833E5250"
+
+[entrypoint.functions.0x833E5268]
+name = "sub_833E5268"
+
+[entrypoint.functions.0x833E5990]
+name = "sub_833E5990"
+
+[entrypoint.functions.0x833E5AA0]
+name = "sub_833E5AA0"
+
+[entrypoint.functions.0x833E5BC8]
+name = "sub_833E5BC8"
+
+[entrypoint.functions.0x833E5DB0]
+name = "sub_833E5DB0"
+
+[entrypoint.functions.0x833E5DC8]
+name = "sub_833E5DC8"
+
+[entrypoint.functions.0x833E5DE0]
+name = "sub_833E5DE0"
+
+[entrypoint.functions.0x833E5DF8]
+name = "sub_833E5DF8"
+
+[entrypoint.functions.0x833E5E10]
+name = "sub_833E5E10"
+
+[entrypoint.functions.0x833E60C0]
+name = "sub_833E60C0"
+
+[entrypoint.functions.0x833E6220]
+name = "sub_833E6220"
+
+[entrypoint.functions.0x833E6238]
+name = "sub_833E6238"
+
+[entrypoint.functions.0x833E6250]
+name = "sub_833E6250"
+
+[entrypoint.functions.0x833E6268]
+name = "sub_833E6268"
+
+[entrypoint.functions.0x833E6280]
+name = "sub_833E6280"
+
+[entrypoint.functions.0x833E6298]
+name = "sub_833E6298"
+
+[entrypoint.functions.0x833E62B0]
+name = "sub_833E62B0"
+
+[entrypoint.functions.0x833E6888]
+name = "sub_833E6888"
+
+[entrypoint.functions.0x833E6908]
+name = "sub_833E6908"
+
+[entrypoint.functions.0x833E6920]
+name = "sub_833E6920"
+
+[entrypoint.functions.0x833E6938]
+name = "sub_833E6938"
+
+[entrypoint.functions.0x833E8E18]
+name = "sub_833E8E18"
+
+[entrypoint.functions.0x833E8E20]
+name = "sub_833E8E20"
+
+[entrypoint.functions.0x833E8F38]
+name = "sub_833E8F38"
+
+[entrypoint.functions.0x833E8F50]
+name = "sub_833E8F50"
+
+[entrypoint.functions.0x833E9678]
+name = "sub_833E9678"
+
+[entrypoint.functions.0x833E9788]
+name = "sub_833E9788"
+
+[entrypoint.functions.0x833E98B0]
+name = "sub_833E98B0"
+
+[entrypoint.functions.0x833E9A98]
+name = "sub_833E9A98"
+
+[entrypoint.functions.0x833E9AB0]
+name = "sub_833E9AB0"
+
+[entrypoint.functions.0x833E9AC8]
+name = "sub_833E9AC8"
+
+[entrypoint.functions.0x833E9AE0]
+name = "sub_833E9AE0"
+
+[entrypoint.functions.0x833E9AF8]
+name = "sub_833E9AF8"
+
+[entrypoint.functions.0x833E9DA8]
+name = "sub_833E9DA8"
+
+[entrypoint.functions.0x833E9F98]
+name = "sub_833E9F98"
+
+[entrypoint.functions.0x833E9FB0]
+name = "sub_833E9FB0"
+
+[entrypoint.functions.0x833EA2A0]
+name = "sub_833EA2A0"
+
+[entrypoint.functions.0x833FF3F8]
+name = "sub_833FF3F8"
+
+[entrypoint.functions.0x833FF5B0]
+name = "sub_833FF5B0"
+
+[entrypoint.functions.0x833FF5B8]
+name = "sub_833FF5B8"
+
+[entrypoint.functions.0x833FF5F0]
+name = "sub_833FF5F0"
+
+[entrypoint.functions.0x834020D8]
+name = "sub_834020D8"
+
+[entrypoint.functions.0x834020E0]
+name = "sub_834020E0"
+
+[entrypoint.functions.0x834020E8]
+name = "sub_834020E8"
+
+[entrypoint.functions.0x834020F0]
+name = "sub_834020F0"
+
+[entrypoint.functions.0x834020F8]
+name = "sub_834020F8"
+
+[entrypoint.functions.0x83402100]
+name = "sub_83402100"
+
+[entrypoint.functions.0x83402108]
+name = "sub_83402108"
+
+[entrypoint.functions.0x83402110]
+name = "sub_83402110"
+
+[entrypoint.functions.0x83402118]
+name = "sub_83402118"
+
+[entrypoint.functions.0x83402120]
+name = "sub_83402120"
+
+[entrypoint.functions.0x83402128]
+name = "sub_83402128"
+
+[entrypoint.functions.0x83402130]
+name = "sub_83402130"
+
+[entrypoint.functions.0x83402138]
+name = "sub_83402138"
+
+[entrypoint.functions.0x83402140]
+name = "sub_83402140"
+
+[entrypoint.functions.0x83402148]
+name = "sub_83402148"
+
+[entrypoint.functions.0x83402170]
+name = "sub_83402170"
+
+[entrypoint.functions.0x83402190]
+name = "sub_83402190"
+
+[entrypoint.functions.0x834021B0]
+name = "sub_834021B0"
+
+[entrypoint.functions.0x834021B8]
+name = "sub_834021B8"
+
+[entrypoint.functions.0x834021C0]
+name = "sub_834021C0"
+
+[entrypoint.functions.0x834021D0]
+name = "sub_834021D0"
+
+[entrypoint.functions.0x83402208]
+name = "sub_83402208"
+
+[entrypoint.functions.0x83402240]
+name = "sub_83402240"
+
+[entrypoint.functions.0x83402278]
+name = "sub_83402278"
+
+[entrypoint.functions.0x83403B20]
+name = "sub_83403B20"
+
+[entrypoint.functions.0x83403B70]
+name = "sub_83403B70"
+
+[entrypoint.functions.0x83403B78]
+name = "sub_83403B78"
+
+[entrypoint.functions.0x83407500]
+name = "sub_83407500"
+
+[entrypoint.functions.0x834095C8]
+name = "sub_834095C8"
+
+[entrypoint.functions.0x834095E8]
+name = "sub_834095E8"
+
+[entrypoint.functions.0x834095F0]
+name = "sub_834095F0"
+
+[entrypoint.functions.0x834095F8]
+name = "sub_834095F8"
+
+[entrypoint.functions.0x83409600]
+name = "sub_83409600"
+
+[entrypoint.functions.0x83409608]
+name = "sub_83409608"
+
+[entrypoint.functions.0x83409610]
+name = "sub_83409610"
+
+[entrypoint.functions.0x8340A948]
+name = "sub_8340A948"
+
+[entrypoint.functions.0x8340A970]
+name = "sub_8340A970"
+
+[entrypoint.functions.0x8340A9C8]
+name = "sub_8340A9C8"
+
+[entrypoint.functions.0x8340A9D0]
+name = "sub_8340A9D0"
+
+[entrypoint.functions.0x8340C3C8]
+name = "sub_8340C3C8"
+
+[entrypoint.functions.0x8340CBE0]
+name = "sub_8340CBE0"
+
+[entrypoint.functions.0x8340D6D0]
+name = "sub_8340D6D0"
+
+[entrypoint.functions.0x8340D6F8]
+name = "sub_8340D6F8"
+
+[entrypoint.functions.0x8340D738]
+name = "sub_8340D738"
+
+[entrypoint.functions.0x8340D750]
+name = "sub_8340D750"
+
+[entrypoint.functions.0x8340EA50]
+name = "sub_8340EA50"
+
+[entrypoint.functions.0x8340EE38]
+name = "sub_8340EE38"
+
+[entrypoint.functions.0x8340EE60]
+name = "sub_8340EE60"
+
+[entrypoint.functions.0x8340F908]
+name = "sub_8340F908"
+
+[entrypoint.functions.0x8340F9F8]
+name = "sub_8340F9F8"
+
+[entrypoint.functions.0x8340FA30]
+name = "sub_8340FA30"
+
+[entrypoint.functions.0x8340FAC0]
+name = "sub_8340FAC0"
+
+[entrypoint.functions.0x8340FAD0]
+name = "sub_8340FAD0"
+
+[entrypoint.functions.0x8340FAE0]
+name = "sub_8340FAE0"
+
+[entrypoint.functions.0x8340FAF0]
+name = "sub_8340FAF0"
+
+[entrypoint.functions.0x83411198]
+name = "sub_83411198"
+
+[entrypoint.functions.0x834111B8]
+name = "sub_834111B8"
+
+[entrypoint.functions.0x83411A20]
+name = "sub_83411A20"
+
+[entrypoint.functions.0x83411A48]
+name = "sub_83411A48"
+
+[entrypoint.functions.0x83411D60]
+name = "sub_83411D60"
+
+[entrypoint.functions.0x83411DB8]
+name = "sub_83411DB8"
+
+[entrypoint.functions.0x83411E88]
+name = "sub_83411E88"
+
+[entrypoint.functions.0x83412238]
+name = "sub_83412238"
+
+[entrypoint.functions.0x83412260]
+name = "sub_83412260"
+
+# tail target
+[entrypoint.functions.0x8342F8F0]
+name = "sub_8342F8F0"
+
+
+# 2026-11-23 touch-rec-session-8: close class vtable 0x820C07E4..0x820C08D0 (call-site-derived, loot/use dispatch at 0x833F5CE8/0x833F5FB8/0x833F6040)
+[entrypoint.functions.0x83481118]
+name = "sub_83481118"
+
+[entrypoint.functions.0x83481120]
+name = "sub_83481120"
+
+# tail target
+[entrypoint.functions.0x83481140]
+name = "sub_83481140"
+
+[entrypoint.functions.0x83481170]
+name = "sub_83481170"
+
+[entrypoint.functions.0x83481178]
+name = "sub_83481178"
+
+[entrypoint.functions.0x83481180]
+name = "sub_83481180"
+
+[entrypoint.functions.0x83481188]
+name = "sub_83481188"
+
+[entrypoint.functions.0x834811A0]
+name = "sub_834811A0"
+
+[entrypoint.functions.0x834811A8]
+name = "sub_834811A8"
+
+[entrypoint.functions.0x834811B8]
+name = "sub_834811B8"
+
+[entrypoint.functions.0x834811C0]
+name = "sub_834811C0"
+
+[entrypoint.functions.0x834811D0]
+name = "sub_834811D0"
+
+[entrypoint.functions.0x834811D8]
+name = "sub_834811D8"
+
+[entrypoint.functions.0x834811E8]
+name = "sub_834811E8"
+
+[entrypoint.functions.0x834811F0]
+name = "sub_834811F0"
+
+[entrypoint.functions.0x83481200]
+name = "sub_83481200"
+
+[entrypoint.functions.0x83481208]
+name = "sub_83481208"
+
+[entrypoint.functions.0x83481218]
+name = "sub_83481218"
+
+[entrypoint.functions.0x83481220]
+name = "sub_83481220"
+
+[entrypoint.functions.0x83481230]
+name = "sub_83481230"
+
+[entrypoint.functions.0x83481238]
+name = "sub_83481238"
+
+[entrypoint.functions.0x83481248]
+name = "sub_83481248"
+
+[entrypoint.functions.0x83481250]
+name = "sub_83481250"
+
+[entrypoint.functions.0x83481258]
+name = "sub_83481258"
+
+[entrypoint.functions.0x83481260]
+name = "sub_83481260"
+
+[entrypoint.functions.0x83481278]
+name = "sub_83481278"
+
+[entrypoint.functions.0x83481280]
+name = "sub_83481280"
+
+[entrypoint.functions.0x83481290]
+name = "sub_83481290"
+
+[entrypoint.functions.0x83481298]
+name = "sub_83481298"
+
+[entrypoint.functions.0x834812A8]
+name = "sub_834812A8"
+
+[entrypoint.functions.0x83481420]
+name = "sub_83481420"
+
+[entrypoint.functions.0x83481430]
+name = "sub_83481430"
+
+[entrypoint.functions.0x83481928]
+name = "sub_83481928"
+
+[entrypoint.functions.0x83481970]
+name = "sub_83481970"
+
+[entrypoint.functions.0x83481998]
+name = "sub_83481998"
+
+[entrypoint.functions.0x834819C0]
+name = "sub_834819C0"
+
+[entrypoint.functions.0x834819D0]
+name = "sub_834819D0"
+
+[entrypoint.functions.0x83484940]
+name = "sub_83484940"
+
+
+# 2026-11-23 touch-rec-session-7: tail target from 0x83460608 (class vtable closure follow-up)
+[entrypoint.functions.0x83464EF8]
+name = "sub_83464EF8"
+
+
+# 2026-11-23 touch-rec-session-7: close exact class vtables 0x820BF390/0x820BFAB8/0x820B76A0 (call-site-proven bases)
+# tail target
+[entrypoint.functions.0x833AB900]
+name = "sub_833AB900"
+
+[entrypoint.functions.0x833EBC58]
+name = "sub_833EBC58"
+
+[entrypoint.functions.0x833EBD78]
+name = "sub_833EBD78"
+
+[entrypoint.functions.0x833EBD90]
+name = "sub_833EBD90"
+
+[entrypoint.functions.0x833EC4B8]
+name = "sub_833EC4B8"
+
+[entrypoint.functions.0x833EC5C8]
+name = "sub_833EC5C8"
+
+[entrypoint.functions.0x833EC6F0]
+name = "sub_833EC6F0"
+
+[entrypoint.functions.0x833EC8D8]
+name = "sub_833EC8D8"
+
+[entrypoint.functions.0x833EC8F0]
+name = "sub_833EC8F0"
+
+[entrypoint.functions.0x833EC908]
+name = "sub_833EC908"
+
+[entrypoint.functions.0x833EC920]
+name = "sub_833EC920"
+
+[entrypoint.functions.0x833EC938]
+name = "sub_833EC938"
+
+[entrypoint.functions.0x833ECBE8]
+name = "sub_833ECBE8"
+
+[entrypoint.functions.0x8345AF20]
+name = "sub_8345AF20"
+
+[entrypoint.functions.0x8345B220]
+name = "sub_8345B220"
+
+[entrypoint.functions.0x8345B248]
+name = "sub_8345B248"
+
+[entrypoint.functions.0x8345B250]
+name = "sub_8345B250"
+
+[entrypoint.functions.0x8345B320]
+name = "sub_8345B320"
+
+[entrypoint.functions.0x8345B340]
+name = "sub_8345B340"
+
+[entrypoint.functions.0x8345B350]
+name = "sub_8345B350"
+
+# tail target
+[entrypoint.functions.0x834605E0]
+name = "sub_834605E0"
+
+[entrypoint.functions.0x83464D48]
+name = "sub_83464D48"
+
+[entrypoint.functions.0x83464D50]
+name = "sub_83464D50"
+
+[entrypoint.functions.0x83464D58]
+name = "sub_83464D58"
+
+[entrypoint.functions.0x83464D60]
+name = "sub_83464D60"
+
+[entrypoint.functions.0x83464D68]
+name = "sub_83464D68"
+
+[entrypoint.functions.0x83464D70]
+name = "sub_83464D70"
+
+[entrypoint.functions.0x83464D78]
+name = "sub_83464D78"
+
+[entrypoint.functions.0x83464D88]
+name = "sub_83464D88"
+
+[entrypoint.functions.0x83464D98]
+name = "sub_83464D98"
+
+[entrypoint.functions.0x83464DA8]
+name = "sub_83464DA8"
+
+[entrypoint.functions.0x83464DB0]
+name = "sub_83464DB0"
+
+[entrypoint.functions.0x83464DB8]
+name = "sub_83464DB8"
+
+[entrypoint.functions.0x83464DF8]
+name = "sub_83464DF8"
+
+[entrypoint.functions.0x83464E10]
+name = "sub_83464E10"
+
+[entrypoint.functions.0x83464E18]
+name = "sub_83464E18"
+
+[entrypoint.functions.0x83464E20]
+name = "sub_83464E20"
+
+[entrypoint.functions.0x83464E28]
+name = "sub_83464E28"
+
+[entrypoint.functions.0x83464EA8]
+name = "sub_83464EA8"
+
+[entrypoint.functions.0x83464EC0]
+name = "sub_83464EC0"
+
+[entrypoint.functions.0x83464EC8]
+name = "sub_83464EC8"
+
+[entrypoint.functions.0x83464ED8]
+name = "sub_83464ED8"
+
+[entrypoint.functions.0x83464EE0]
+name = "sub_83464EE0"
+
+[entrypoint.functions.0x83464EE8]
+name = "sub_83464EE8"
+
+[entrypoint.functions.0x83464EF0]
+name = "sub_83464EF0"
+
+
 # 2026-11-23 touch-rec-session-6: X/USE loot thunk slot 0x1C -> null AV sub_833F5F58+0x118
 [entrypoint.functions.0x83464DE0]
 name = "sub_83464DE0"
