@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  offline-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python test dependencies
+        run: python3 -m pip install --no-cache-dir pillow numpy
+
+      - name: Publish guard
+        run: sh scripts/check-publish.sh --all
+
+      - name: Validate TOML manifests and includes
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, tomllib
+
+          m = tomllib.loads(pathlib.Path("borderlands_goty_manifest.toml").read_text())
+          for inc in m["entrypoint"].get("includes", []):
+              assert pathlib.Path(inc).is_file(), f"missing include: {inc}"
+              tomllib.loads(pathlib.Path(inc).read_text())
+          pat = re.compile(r"^0x[0-9A-F]{8}$")
+          for addr in m["entrypoint"]["functions"]:
+              assert pat.match(addr), f"bad manifest address key: {addr}"
+          print(f"Manifest OK: {len(m['entrypoint']['functions'])} entrypoint.functions")
+          PY
+
+      - name: Shell syntax checks
+        run: |
+          sh -n scripts/check-publish.sh .githooks/pre-commit
+          bash -n android/*.sh tools/*.sh
+
+      - name: Run offline unit and self-tests
+        run: |
+          python3 -B tools/test_android_harness.py
+          python3 -B tools/test_xex_info.py
+          python3 -B tools/run_log.py --self-test
+          python3 -B tools/ab_test.py --self-test
+          bash tools/verify_run.sh --self-test
+          python3 -B tools/touch_log_to_adb.py --selftest
+          python3 -B tools/gameplay_watch.py --selftest
+          python3 -B tools/despejo_png.py --selftest
+          python3 -B tools/textura_png.py --selftest
