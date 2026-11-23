@@ -3022,6 +3022,18 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-11-22 Turnip R5 +90s active gameplay 0x825553C0/F26478 gap
+[entrypoint.functions.0x825553C0]
+name = "sub_825553C0"
+
+# tail target
+[entrypoint.functions.0x825553D8]
+name = "sub_825553D8"
+
+[entrypoint.functions.0x82F26478]
+name = "sub_82F26478"
+
+
 # 2026-11-22 Turnip R5 +77s 0x82C899F0/D1F730/D1F828 gap
 [entrypoint.functions.0x82501DA8]
 name = "sub_82501DA8"
