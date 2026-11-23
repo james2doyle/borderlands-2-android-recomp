@@ -3949,3 +3949,29 @@ Continues the entry above. Same device/build line, frameskip fast path.
     (`lr=0x8278E33C`) -> registered and rebuilt (`1712` entries).
 - **Offline tool tests:** `tools/test_android_harness.py` `19/19`;
   `tools/gameplay_watch.py --selftest` `13/13`.
+
+### 2026-11-22 / 2026-11-23: Forward-walk QA, scoped movie-stop drain fix, Turnip native BC rebind
+
+- **45 s forward-walk QA** (`/tmp/opencode/qa-walk-r2`, `borderlands_914.log`):
+  `VERDICT: PASS`, `engine_hud_ready=true`, `HOLD_FORWARD_SECONDS=45` through
+  `+120 s`, `0` `MISSING_FUNC`s, `0` `FATAL`s, `0` `VK_ERROR_DEVICE_LOST`;
+  `0x82B2CD20` closure verified (`sub_82B2CD20` registered in
+  `borderlands_goty_manifest.toml`).
+- **Scoped `sub_824D8E20` movie-stop fix** (`src/borderlands_cvars.{h,cpp}`,
+  `src/load_fail_probe.cpp`): added `bl_movie_stop_clear_active_around_drain =
+  true`, which clears `0x83A096F0` around `sub_824D8E20` only on `tid=6`
+  inside `sub_824D85F8` when `BinkStopApcPending()` and Bink `[8]==0`;
+  prevents the intermittent `WATCHDOGNUDGE` -> `824D8A68` spin hang observed
+  in `qa-gameplay-hud-r4`.
+- **Turnip native BC rebind fix**
+  (`android/patches/09-turnip-native-bc-rebind.patch`,
+  `src/graphics/vulkan/texture_cache.cpp:2353-2365` in
+  `tools/rexglue-sdk-android`): broadened `force_rebind` on
+  `VK_DRIVER_ID_MESA_TURNIP` from BC1-only to all native BC formats
+  (`BC1_RGBA`, `BC2`, `BC3`, `BC4`, `BC5` with
+  `kLoadShaderIndex64bpb`/`kLoadShaderIndex128bpb`), fixing DXT5/BC3
+  alpha-masking (`kill_gt`) on Main Menu grass.
+- **Grass BC QA** (`/tmp/opencode/qa-grass-bc-r1`, `borderlands_915.log`):
+  `VERDICT: PASS`, `engine_hud_ready=true`, `0` `MISSING_FUNC`s, `0`
+  `FATAL`s, `0` `VK_ERROR_DEVICE_LOST`; `ng_before_a.png` visually verified
+  masked grass matching Xenia.

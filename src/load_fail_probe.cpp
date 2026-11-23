@@ -47,6 +47,30 @@ namespace {
 std::atomic<bool> g_stop_apc_delivered{false};
 // Frame whose F1 stream is the post-movie latent-callback wait.
 std::atomic<uint32_t> g_movie_stuck_frame{0};
+// Set while this host thread is executing the original sub_824D85F8 on guest
+// tid 6. The stop APC runs the teardown on the game thread, so the nested
+// sub_824D8E20 hook can tell the forced-teardown drain from other callers.
+thread_local bool g_in_824d85f8_tid6 = false;
+
+// RAII guard keeping g_in_824d85f8_tid6 scoped to the original call.
+class In824D85F8Tid6Scope {
+ public:
+  explicit In824D85F8Tid6Scope(bool active) : active_(active) {
+    if (active_) {
+      g_in_824d85f8_tid6 = true;
+    }
+  }
+  ~In824D85F8Tid6Scope() {
+    if (active_) {
+      g_in_824d85f8_tid6 = false;
+    }
+  }
+  In824D85F8Tid6Scope(const In824D85F8Tid6Scope&) = delete;
+  In824D85F8Tid6Scope& operator=(const In824D85F8Tid6Scope&) = delete;
+
+ private:
+  bool active_;
+};
 
 // === UE3 name resolution (bl_ue3_names, default off) =======================
 // GNames is the TArray<FNameEntry*> (Data +0x00, Count +0x04, Max +0x08) that
@@ -262,6 +286,7 @@ REX_HOOK_RAW(sub_8356CD08) {
 REX_EXTERN(__imp__sub_8355D4B8);
 namespace rex::kernel::xboxkrnl {
 void BinkNoteMovieObj(uint32_t o);
+uint32_t BinkMovieObject();
 void BinkQueueStopApc();
 bool BinkStopApcPending();
 bool BinkIsMegaIntroMovie();
@@ -442,10 +467,51 @@ REX_HOOK_RAW(sub_824D85F8) {
     REXKRNL_INFO("[borderlands][moviestop] n={} tid={} lr={:08X} enter flag={} obj={:08X}", n,
                  tid, lr, before, ReadGuestU32(kMovieStopObj));
   }
+  // Mark the forced-teardown drain on the game thread so the nested
+  // sub_824D8E20 hook can clear the movie-active flag for this call only.
+  In824D85F8Tid6Scope tid6_scope(tid == 6);
   __imp__sub_824D85F8(ctx, base);
   if (n <= 8) {
     REXKRNL_INFO("[borderlands][moviestop] n={} tid={} exit flag={}", n, tid,
                  ReadGuestU32(kMovieActive));
+  }
+}
+
+// MAIN MENU -> CLASS SELECT intermittent hang (BL2): the watchdog nudge clears
+// 0x83A096F0 so the movie clock loop can exit; sub_824D84B8 then restores 1 and
+// queues the stop APC, which runs sub_824D85F8 on tid 6. Inside that teardown,
+// sub_824D8E20 -> sub_824D88D8 sees the flag nonzero, takes its enqueue branch
+// (+1 and a callback that the dead Bink workers never run), and sub_824D8A68
+// waits on that stack counter forever. For this one drain call, clear the flag
+// so sub_824D88D8's increment/decrement pair cancels out and the wait returns;
+// sub_824D85F8 clears the flag itself immediately afterwards.
+REX_EXTERN(__imp__sub_824D8E20);
+REX_HOOK_RAW(sub_824D8E20) {
+  constexpr uint32_t kMovieActive = 0x83A096F0u;
+  const uint32_t flag = ReadGuestU32(kMovieActive);
+  const uint32_t movie_obj = rex::kernel::xboxkrnl::BinkMovieObject();
+  const bool forced_drain = REXCVAR_GET(bl_movie_stop_clear_active_around_drain) &&
+                            g_in_824d85f8_tid6 &&
+                            rex::kernel::xboxkrnl::BinkStopApcPending() && flag != 0 &&
+                            flag != 0xFFFFFFFFu && movie_obj != 0 &&
+                            ReadGuestU32(movie_obj + 8) == 0;
+  if (!forced_drain) {
+    __imp__sub_824D8E20(ctx, base);
+    return;
+  }
+  WriteGuestU32(kMovieActive, 0);
+  __imp__sub_824D8E20(ctx, base);
+  // Restore the in-progress state so sub_824D85F8's own "clear the flag"
+  // step still runs on the expected nonzero value.
+  WriteGuestU32(kMovieActive, 1);
+  static std::atomic<uint32_t> s_clear{0};
+  const uint32_t n = s_clear.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n == 1) {
+    auto* th = rex::system::XThread::GetCurrentThread();
+    REXKRNL_INFO(
+        "[borderlands][moviestop] cleared 0x83A096F0 around sub_824D8E20 n={} tid={} "
+        "obj={:08X} flag={}",
+        n, th ? th->thread_id() : 0, movie_obj, flag);
   }
 }
 

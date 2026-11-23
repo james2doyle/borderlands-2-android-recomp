@@ -21,6 +21,11 @@ REXCVAR_DEFINE_BOOL(bl_movie_stop_force_pending_done, false, kCategory,
                     "Clear the dead pending-task counter in the movie-stop teardown wait")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
+REXCVAR_DEFINE_BOOL(bl_movie_stop_clear_active_around_drain, true, kCategory,
+                    "Temporarily clear 0x83A096F0 around sub_824D8E20 inside forced "
+                    "sub_824D85F8 teardown on tid=6 when Bink object [8]==0")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
 REXCVAR_DEFINE_BOOL(bl_movie_wait_bypass, false, kCategory,
                     "Bypass the engine movie-wait entry once the movie-stop APC is pending")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);

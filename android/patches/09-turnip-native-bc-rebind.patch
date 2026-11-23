@@ -1,0 +1,22 @@
+--- a/src/graphics/vulkan/texture_cache.cpp
++++ b/src/graphics/vulkan/texture_cache.cpp
+@@ -2350,10 +2350,16 @@
+                 command_processor_.GetCurrentSubmission());
+   }
+ 
+-  // Turnip can leave native BC1 upload output unwritten when the bind is elided.
++  // Turnip can leave native BC upload output unwritten when the bind is elided.
++  // Covers every native BC format: BC1/BC4 (64bpb) and BC2/BC3/BC5 (128bpb).
+   const bool force_rebind = !texture_key.scaled_resolve &&
+-                            host_format.format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK &&
+-                            load_shader == kLoadShaderIndex64bpb &&
++                            (host_format.format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK ||
++                             host_format.format == VK_FORMAT_BC2_UNORM_BLOCK ||
++                             host_format.format == VK_FORMAT_BC3_UNORM_BLOCK ||
++                             host_format.format == VK_FORMAT_BC4_UNORM_BLOCK ||
++                             host_format.format == VK_FORMAT_BC5_UNORM_BLOCK) &&
++                            (load_shader == kLoadShaderIndex64bpb ||
++                             load_shader == kLoadShaderIndex128bpb) &&
+                             command_processor_.GetVulkanDevice()->properties().driverID ==
+                                 VK_DRIVER_ID_MESA_TURNIP;
+   command_processor_.BindExternalComputePipeline(pipeline, force_rebind);

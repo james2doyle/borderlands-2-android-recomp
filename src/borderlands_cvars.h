@@ -15,6 +15,9 @@ REXCVAR_DECLARE(bool, bl_intro_frameskip);
 REXCVAR_DECLARE(bool, bl_movie_stop_apc_deliver);
 // Clear the dead pending-task counter in the movie-stop teardown wait.
 REXCVAR_DECLARE(bool, bl_movie_stop_force_pending_done);
+// Temporarily clear 0x83A096F0 around sub_824D8E20 inside the forced
+// sub_824D85F8 teardown on tid=6 when the Bink object [8]==0.
+REXCVAR_DECLARE(bool, bl_movie_stop_clear_active_around_drain);
 // Bypass the engine movie-wait entry once the movie-stop APC is pending.
 REXCVAR_DECLARE(bool, bl_movie_wait_bypass);
 // Skip the F1 consumer call after the movie stop; never block on the dead
