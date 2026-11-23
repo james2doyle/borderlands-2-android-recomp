@@ -4057,3 +4057,16 @@ Continues the entry above. Same device/build line, frameskip fast path.
   (same 28 as the prior run), codegen `32` written / `555` unchanged /
   `8` deleted + `build_apk.sh install` rebuilt/installed on
   `30c1f958`.
+- **`touch-rec-session-4` gameplay closure (`2012 -> 2126` entries):**
+  `touch-rec-session-4` (`/tmp/opencode/touch-rec-session-4`,
+  `logs/borderlands_930.log`..`930.4.log`, `2427` `[borderlands][touch]`
+  states -> `120` actions over `286421 ms` in `replay.sh`) surfaced 15 valid
+  `MISSING_FUNC`s (`0x823C1948`, `0x8248B430`, `0x82985660`, `0x82ACAF70`,
+  `0x82B78708`, `0x82BF7AF8`, `0x82C077D0`, `0x82C7BA60`, `0x82C85BA8`,
+  `0x82CAF310`, `0x82CAF368`, `0x830218A8`, `0x830342C8`, `0x83394FD8`,
+  `0x83394FE0`) ending in a guest AV (`sub_82FBAC80+0xC8`, `lr=0x82FBAC88`,
+  read of `0x68`); `register_closure.py` registered `2012 -> 2126` entries
+  (`+15` seeds, `+98` vtable slots, `+1` tail target), `tomllib` valid;
+  codegen `178` written / `409` unchanged / `8` deleted with `0`
+  `UnresolvedCall` (no new tails), then `build_apk.sh install` rebuilt and
+  installed on `30c1f958` (`lastUpdateTime=2026-11-23 12:29:50`).
