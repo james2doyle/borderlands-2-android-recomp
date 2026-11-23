@@ -1,5 +1,13 @@
 #!/bin/sh
 # Refuse commits that would publish game data, binaries or personal paths.
 # Enable once per clone:  git config core.hooksPath .githooks
-if command -v pwsh >/dev/null 2>&1; then PS=pwsh; else PS=powershell.exe; fi
-exec "$PS" -NoProfile -ExecutionPolicy Bypass -File scripts/check-publish.ps1 -Staged
+if command -v python3 >/dev/null 2>&1; then
+  exec sh scripts/check-publish.sh --staged
+elif command -v pwsh >/dev/null 2>&1; then
+  exec pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/check-publish.ps1 -Staged
+elif command -v powershell.exe >/dev/null 2>&1; then
+  exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-publish.ps1 -Staged
+else
+  echo "pre-commit: need python3 or pwsh to run publish guard" >&2
+  exit 1
+fi
