@@ -3022,6 +3022,20 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-11-23 class-select D-pad right 0x82C56140/0x828333A8 crash
+[entrypoint.functions.0x828333A8]
+name = "sub_828333A8"
+
+[entrypoint.functions.0x82C50DB8]
+name = "sub_82C50DB8"
+
+[entrypoint.functions.0x82C56140]
+name = "sub_82C56140"
+
+[entrypoint.functions.0x82C6E8E0]
+name = "sub_82C6E8E0"
+
+
 # 2026-11-22 Turnip R5 +45s forward walk 0x82B2CD20 gap
 [entrypoint.functions.0x82B2CD20]
 name = "sub_82B2CD20"

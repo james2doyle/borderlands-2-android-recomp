@@ -3982,3 +3982,13 @@ Continues the entry above. Same device/build line, frameskip fast path.
   (`sprint`, `jump`, `interact`, `melee`, `fire`, `aim_swipe`, `skill`);
   offline tests `test_android_harness.py` (25/25) and
   `gameplay_watch.py --selftest` (25/25) pass.
+- **Touch recording & `CLASS SELECT` D-pad Right closure (`1712 -> 1716`
+  entries):** `qa-touch-record-r1` (`bl_touch_input_log = true`,
+  `borderlands_917.log`) recorded 10 `[borderlands][touch]` transitions
+  and uncovered `0x82C56140` (`lr=0x82E11130`) + `0x828333A8`
+  (`lr=0x8281BBC0`) -> guest AV on `CLASS SELECT` D-pad Right.
+  `register_closure.py` added 4 entries (`0x828333A8`, `0x82C50DB8`,
+  `0x82C56140`, `0x82C6E8E0` -> `1716` total in
+  `borderlands_goty_manifest.toml`), rebuilt/installed on `30c1f958`, and
+  `tools/touch_log_to_adb.py` (`--selftest` 34/34) generated
+  `replay.sh`.
