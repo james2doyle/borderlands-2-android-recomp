@@ -151,9 +151,7 @@ def read_hud_ready(path, offset):
 
 def hold_a(args):
     cmd = title_watch.adb_cmd(
-        args.serial, "shell", "input", "swipe",
-        str(args.a_x), str(args.a_y), str(args.a_x), str(args.a_y),
-        str(args.a_hold_ms),
+        args.serial, "shell", "input", "keyevent", "--longpress", "KEYCODE_SPACE",
     )
     try:
         subprocess.run(cmd, check=True,

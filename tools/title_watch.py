@@ -62,11 +62,10 @@ def adb_cmd(serial, *args):
 
 
 def hold_start(serial, x, y, ms):
-    # The title/menu only register a sustained START, not a quick keyevent.
-    # A zero-distance swipe is Android's long-press injection.
+    # Send sustained START via keyboard (mnk_mode keybind_start = "X,Return").
     try:
-        subprocess.run(adb_cmd(serial, "shell", "input", "swipe",
-                               str(x), str(y), str(x), str(y), str(ms)),
+        subprocess.run(adb_cmd(serial, "shell", "input", "keyevent",
+                               "--longpress", "KEYCODE_ENTER"),
                        check=True, timeout=max(15.0, ms / 1000.0 + 10.0))
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         raise AdbError(f"START input delivery failed: {exc}") from exc

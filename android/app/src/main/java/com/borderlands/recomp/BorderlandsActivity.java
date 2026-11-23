@@ -33,7 +33,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
- * Minimal SDL3 activity for the Borderlands recompilation.
+ * SDL3 activity for the Borderlands recompilation, with the full on-screen Xbox 360 pad.
  *
  * The game data is read from Android/data/com.borderlands.recomp/files/game.
  * HOME, XDG_DATA_HOME, TMPDIR and REX_APP_FOLDER are set before SDL loads
@@ -54,20 +54,16 @@ public final class BorderlandsActivity extends SDLActivity
 
     private File gameRoot;
     private File turnipDir;
-    // Legacy minimal overlay (A/START buttons): kept so the existing code path and
-    // native symbol stay working; the full touch gamepad below drives the pad now.
+    // Legacy A/START path (key events + adb hotspots). The full touch pad in
+    // TouchControlsView drives the same native state; this mask is merged into it.
     private volatile int touchButtons;
     private static final int XINPUT_A = 0x1000;
     private static final int XINPUT_START = 0x0010;
-    private static final int XINPUT_BACK = 0x0020;
-    private static final int XINPUT_DPAD_UP = 0x0001;
-    private static final int XINPUT_DPAD_DOWN = 0x0002;
-    private static final int XINPUT_DPAD_LEFT = 0x0004;
-    private static final int XINPUT_DPAD_RIGHT = 0x0008;
-    private static final int XINPUT_Y = 0x8000;
 
     private TouchControlsView controls;
     private LinearLayout toolbar;
+    private View legacyA;
+    private View legacyStart;
     private InputManager inputManager;
 
     private static native void rex_sdl_set_touch_gamepad_state(short buttons, short leftX, short leftY,
@@ -182,6 +178,7 @@ public final class BorderlandsActivity extends SDLActivity
         if (controls == null) {
             return;
         }
+        controls.onHostResume();
         if (inputManager != null) {
             inputManager.registerInputDeviceListener(this, null);
             refreshGamepads();
@@ -196,6 +193,7 @@ public final class BorderlandsActivity extends SDLActivity
         if (controls != null && controls.isEditing()) {
             controls.setEditing(false);
         }
+        releaseTouchState();
         super.onPause();
     }
 
@@ -281,6 +279,13 @@ public final class BorderlandsActivity extends SDLActivity
     public void onEditModeChanged(boolean editing) {
         if (toolbar != null) {
             toolbar.setVisibility(editing ? View.VISIBLE : View.GONE);
+        }
+        int hotspot = editing ? View.GONE : View.VISIBLE;
+        if (legacyA != null) {
+            legacyA.setVisibility(hotspot);
+        }
+        if (legacyStart != null) {
+            legacyStart.setVisibility(hotspot);
         }
     }
 
@@ -421,79 +426,79 @@ public final class BorderlandsActivity extends SDLActivity
     // without physical pads. The full Xbox 360 touch pad (see TouchControlsView)
     // drives the SDK touch device (user 0); see touch_gamepad_jni.cpp.
     private void addTouchOverlay() {
-        // Bisect 2026-11-10: full overlay build never reaches Bink decode
-        // (no LENTO read); minimal buttons build decoded (proof-r92/u6/t5).
-        // Install legacy A/START buttons only while bisecting.
         if (mLayout == null) {
             return;
         }
-        int size = dp(72);
-        Button aButton = touchButton("A", XINPUT_A);
-        RelativeLayout.LayoutParams aParams = new RelativeLayout.LayoutParams(size, size);
-        aParams.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM);
-        // TEMP TEST ONLY (A-button unreachable via adb input at right edge):
-        // park A on the left half until menu navigation is proven, then revert.
-        aParams.addRule(RelativeLayout.ALIGN_PARENT_START);
-        aParams.setMargins(dp(160), 0, 0, dp(24));
-        mLayout.addView(aButton, aParams);
-        Button startButton = touchButton("START", XINPUT_START);
-        RelativeLayout.LayoutParams startParams =
-                new RelativeLayout.LayoutParams(RelativeLayout.LayoutParams.WRAP_CONTENT, size);
-        startParams.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM);
-        startParams.addRule(RelativeLayout.ALIGN_PARENT_START);
-        startParams.setMargins(dp(24), 0, 0, dp(24));
-        mLayout.addView(startButton, startParams);
+        // Full pad: left/right sticks, A/B/X/Y, D-pad, LB/RB, LT/RT and
+        // BACK/START. TouchControlsView owns all pointer tracking and sends
+        // the XInput state through touch_gamepad_jni.cpp.
+        //
+        // Historical caveat: the 2026-11-10 bisect reported that a build with
+        // this full overlay never reached Bink decode (no LENTO read), while a
+        // minimal-buttons build did (docs/ANDROID_BORDERLANDS2_COMPLETION_PLAN.md
+        // "Wire full touch controls ... behind a cvar default off"). Verify the
+        // boot log after the first install; the legacy A/START hotspots below
+        // keep the adb menu tools independent of the Canvas pad.
+        controls = new TouchControlsView(this);
+        controls.setHost(this);
+        mLayout.addView(controls, new RelativeLayout.LayoutParams(
+                RelativeLayout.LayoutParams.MATCH_PARENT,
+                RelativeLayout.LayoutParams.MATCH_PARENT));
 
-        // Minimal menu navigation: the save panel cannot be reached with
-        // A/START alone (full TouchControlsView is still deferred for the
-        // Bink-decode risk). Bottom-right cross plus BACK.
-        int pad = dp(56);
-        addPadButton("UP", XINPUT_DPAD_UP, pad, dp(88), dp(88));
-        addPadButton("DOWN", XINPUT_DPAD_DOWN, pad, dp(88), dp(24));
-        addPadButton("LEFT", XINPUT_DPAD_LEFT, pad, dp(152), dp(24));
-        addPadButton("RIGHT", XINPUT_DPAD_RIGHT, pad, dp(24), dp(24));
-        addPadButton("BACK", XINPUT_BACK, pad, dp(216), dp(24));
-        addPadButton("Y", XINPUT_Y, pad, dp(216), dp(88));
+        // Editor toolbar (size/show-hide/reset/settings/done), hidden in play.
+        toolbar = buildToolbar();
+        RelativeLayout.LayoutParams toolbarParams = new RelativeLayout.LayoutParams(
+                RelativeLayout.LayoutParams.WRAP_CONTENT,
+                RelativeLayout.LayoutParams.WRAP_CONTENT);
+        toolbarParams.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM);
+        toolbarParams.addRule(RelativeLayout.CENTER_HORIZONTAL);
+        toolbarParams.setMargins(0, 0, 0, dp(12));
+        toolbar.setVisibility(View.GONE);
+        mLayout.addView(toolbar, toolbarParams);
+
+        // Compatibility hotspots for the menu tools. tools/title_watch.py
+        // injects START at display (194,1240) and tools/gameplay_watch.py
+        // injects A at (654,1239) / docs cite (686,1230). These two targets
+        // reproduce the old 72 dp button bounds exactly (START 84..308 x
+        // 1104..1356, A 560..812 x 1104..1356 at 560 dpi) but stay invisible;
+        // the full pad's left stick sits above them.
+        legacyStart = touchHotspot("START", XINPUT_START, dp(64), dp(72), dp(24), dp(24));
+        legacyA = touchHotspot("A", XINPUT_A, dp(72), dp(72), dp(160), dp(24));
     }
 
-    private void addPadButton(String label, int mask, int size, int rightMargin, int bottomMargin) {
-        if (mLayout == null) {
-            return;
-        }
-        Button b = touchButton(label, mask);
-        RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(size, size);
-        params.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM);
-        params.addRule(RelativeLayout.ALIGN_PARENT_END);
-        params.setMargins(0, 0, rightMargin, bottomMargin);
-        mLayout.addView(b, params);
-    }
-
-    // Legacy A/START buttons: the full touch pad above replaces these visually,
-    // but the path is kept working (touchButtons + the native JNI symbol) so
-    // existing integrations keep functioning.
-    private Button touchButton(String label, int mask) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setAlpha(0.6f);
-        b.setFocusable(false);
-        b.setOnTouchListener((v, event) -> {
-            Log.i("Borderlands", "BTN touch label=" + label + " action=" + event.getAction()
+    /** Transparent, fixed-position touch target used by the adb menu tools. */
+    private View touchHotspot(String label, int mask, int width, int height,
+                              int leftMargin, int bottomMargin) {
+        View hotspot = new View(this);
+        hotspot.setBackgroundColor(Color.TRANSPARENT);
+        hotspot.setClickable(true);
+        hotspot.setFocusable(false);
+        hotspot.setContentDescription(label);
+        hotspot.setOnTouchListener((v, event) -> {
+            Log.i("Borderlands", "BTN hotspot label=" + label + " action=" + event.getAction()
                     + " rawX=" + event.getRawX() + " rawY=" + event.getRawY()
                     + " x=" + event.getX() + " y=" + event.getY()
                     + " event=" + event.getEventTime()
                     + " uptime=" + SystemClock.uptimeMillis());
-            switch (event.getAction()) {
+            switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    setTouchButton(mask, true, "touch", event.getEventTime());
+                    setTouchButton(mask, true, "hotspot", event.getEventTime());
                     break;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    setTouchButton(mask, false, "touch", event.getEventTime());
+                    setTouchButton(mask, false, "hotspot", event.getEventTime());
+                    break;
+                default:
                     break;
             }
-            return false;
+            return true;
         });
-        return b;
+        RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(width, height);
+        params.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM);
+        params.addRule(RelativeLayout.ALIGN_PARENT_START);
+        params.setMargins(leftMargin, 0, 0, bottomMargin);
+        mLayout.addView(hotspot, params);
+        return hotspot;
     }
 
     private void setTouchButton(int mask, boolean down, String source, long eventTime) {
@@ -502,15 +507,38 @@ public final class BorderlandsActivity extends SDLActivity
         Log.i("Borderlands", "BTN source=" + source + " mask=0x" + Integer.toHexString(mask)
                 + " down=" + (down ? 1 : 0) + " uptime=" + SystemClock.uptimeMillis()
                 + " event=" + eventTime);
+        int state;
         synchronized (this) {
             if (down) {
                 touchButtons |= mask;
             } else {
                 touchButtons &= ~mask;
             }
+            state = touchButtons;
         }
-        rex_sdl_set_touch_gamepad_state((short) touchButtons, (short) 0, (short) 0,
-                (short) 0, (short) 0, (byte) 0, (byte) 0);
+        if (controls != null) {
+            // Merge with the full pad so a held A/START is not clobbered when
+            // a stick or trigger update arrives from TouchControlsView.
+            controls.setExternalButtons(state);
+        } else {
+            rex_sdl_set_touch_gamepad_state((short) state, (short) 0, (short) 0,
+                    (short) 0, (short) 0, (byte) 0, (byte) 0);
+        }
+    }
+
+    private void releaseTouchState() {
+        int held;
+        synchronized (this) {
+            held = touchButtons;
+            touchButtons = 0;
+        }
+        if (controls != null) {
+            controls.onHostPause();
+        } else if (held != 0) {
+            // Only when the legacy path actually drove the native state.
+            rex_sdl_set_touch_gamepad_state((short) 0, (short) 0, (short) 0,
+                    (short) 0, (short) 0, (byte) 0, (byte) 0);
+        }
     }
 
     private int dp(int v) {

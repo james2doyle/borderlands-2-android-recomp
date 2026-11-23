@@ -121,7 +121,7 @@ if [ -n "$BL_TEST_CVAR" ] || [ -n "$BL_TEST_VALUE" ]; then
     [[ "$BL_TEST_CVAR" =~ ^bl_[A-Za-z0-9_]+$ ]] || { echo "invalid BL_TEST_CVAR" >&2; exit 2; }
 fi
 
-ASSIGN=(--assign bl_intro_frameskip=true --assign bl_a29d08_full=true)
+ASSIGN=(--assign bl_intro_frameskip=true --assign bl_a29d08_full=true --assign mnk_mode=true)
 [ -z "$BL_TEST_CVAR" ] || ASSIGN+=(--assign "$BL_TEST_CVAR=$BL_TEST_VALUE")
 python3 -B "$ROOT/tools/android_cvar.py" --input "$OUT/config.before.toml" --output "$OUT/config.effective.toml" "${ASSIGN[@]}" || exit 2
 adb "${ADB_ARGS[@]}" push "$OUT/config.effective.toml" "$TOML" >/dev/null || exit 2

@@ -25,8 +25,9 @@ import java.util.List;
  * fraction of the height, so a layout keeps its shape on any screen. The state goes to the SDK's touch pad
  * (rex_sdl_set_touch_gamepad_state) only when it changes, and the view redraws only then.
  *
- * Ported from the NFSMW Android port (TouchControlsView), adapted for Borderlands: both sticks are visible by
- * default (move + aim), triggers are fire/aim, and racing tilt steering / screen stretch are omitted.
+ * Ported from the NFSMW Android port (TouchControlsView), with the 15-control Xbox layout adapted from
+ * ff13-lr-recomp's TouchControlLayout: both sticks are visible by default (move + aim), triggers are fire/aim,
+ * and racing tilt steering / screen stretch are omitted.
  */
 public final class TouchControlsView extends View {
     // XInput button bits (X_INPUT_GAMEPAD_*).
@@ -37,6 +38,9 @@ public final class TouchControlsView extends View {
     private static final int BUTTON = 0, STICK = 1, DPAD = 2, PEDAL = 3, MENU = 4;
     private static final int TRIGGER_NONE = 0, TRIGGER_LEFT = 1, TRIGGER_RIGHT = 2;
     private static final String PREFS = "borderlands_controls";
+    // Bump when the default positions/sizes change: an older saved layout is
+    // ignored once instead of leaving controls under the new compatibility hotspots.
+    private static final int LAYOUT_VERSION = 2;
 
     static native void nativeSetTouchState(int buttons, int leftX, int leftY, int rightX, int rightY,
                                            int leftTrigger, int rightTrigger);
@@ -112,11 +116,14 @@ public final class TouchControlsView extends View {
     private float dragDX, dragDY;
     private float pinchStart, sizeAtPinch;
     private int lastButtons = -1, lastLX, lastLY, lastRX, lastRY, lastLT = -1, lastRT = -1;
+    private int externalButtons;
 
     public TouchControlsView(Context context) {
         super(context);
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         setClickable(true);
+        setFocusable(false);
+        setFocusableInTouchMode(false);
         setHapticFeedbackEnabled(true);
         text.setTypeface(Typeface.DEFAULT_BOLD);
         text.setTextAlign(Paint.Align.CENTER);
@@ -135,26 +142,30 @@ public final class TouchControlsView extends View {
 
     private void createControls() {
         final int grey = 0xFF2A3440;
-        // Left hand: movement stick, D-pad, LB.
-        add(new Control("ls", STICK, "", "MOVE", 0, TRIGGER_NONE, grey, .15f, .70f, .40f, true));
-        add(new Control("dpad", DPAD, "", "", 0, TRIGGER_NONE, grey, .10f, .30f, .27f, true));
-        add(new Control("lb", BUTTON, "LB", "", LB, TRIGGER_NONE, grey, .07f, .09f, .13f, true));
+        // Standard 16:9 Xbox layout, adapted from the ff13-lr-recomp pad:
+        // movement stick low-left, both bumpers/triggers top corners, D-pad
+        // on the left edge, face diamond on the right, aim stick low-right,
+        // and BACK/START/editor along the top centre. The left stick sits
+        // above the legacy A hotspot at the bottom-left (BorderlandsActivity).
+        add(new Control("ls", STICK, "", "MOVE", 0, TRIGGER_NONE, grey, .18f, .64f, .24f, true));
+        add(new Control("dpad", DPAD, "", "", 0, TRIGGER_NONE, grey, .113f, .38f, .22f, true));
+        add(new Control("lb", BUTTON, "LB", "", LB, TRIGGER_NONE, grey, .14f, .20f, .12f, true));
+        add(new Control("lt", PEDAL, "LT", "ADS", 0, TRIGGER_LEFT, 0xFF6B2323, .035f, .20f, .20f, true));
         // Right hand: triggers, A/B/X/Y diamond, RB.
-        add(new Control("rt", PEDAL, "RT", "FIRE", 0, TRIGGER_RIGHT, 0xFF1E5E3A, .92f, .70f, .42f, true));
-        add(new Control("lt", PEDAL, "LT", "ADS", 0, TRIGGER_LEFT, 0xFF6B2323, .80f, .76f, .32f, true));
-        add(new Control("a", BUTTON, "A", "JUMP", A, TRIGGER_NONE, 0xFF2E7D32, .78f, .45f, .15f, true));
-        add(new Control("b", BUTTON, "B", "MELEE", B, TRIGGER_NONE, 0xFFC62828, .87f, .36f, .15f, true));
-        add(new Control("x", BUTTON, "X", "USE", X, TRIGGER_NONE, 0xFF1565C0, .69f, .36f, .15f, true));
-        add(new Control("y", BUTTON, "Y", "GRENADE", Y, TRIGGER_NONE, 0xFFF9A825, .78f, .27f, .15f, true));
-        add(new Control("rb", BUTTON, "RB", "", RB, TRIGGER_NONE, grey, .93f, .09f, .13f, true));
+        add(new Control("rt", PEDAL, "RT", "FIRE", 0, TRIGGER_RIGHT, 0xFF1E5E3A, .965f, .20f, .20f, true));
+        add(new Control("a", BUTTON, "A", "JUMP", A, TRIGGER_NONE, 0xFF2E7D32, .80f, .55f, .12f, true));
+        add(new Control("b", BUTTON, "B", "MELEE", B, TRIGGER_NONE, 0xFFC62828, .89f, .46f, .12f, true));
+        add(new Control("x", BUTTON, "X", "USE", X, TRIGGER_NONE, 0xFF1565C0, .71f, .46f, .12f, true));
+        add(new Control("y", BUTTON, "Y", "GRENADE", Y, TRIGGER_NONE, 0xFFF9A825, .80f, .37f, .12f, true));
+        add(new Control("rb", BUTTON, "RB", "", RB, TRIGGER_NONE, grey, .86f, .20f, .12f, true));
         // Middle: Back, Start and the editor.
-        add(new Control("back", BUTTON, "BACK", "", BACK, TRIGGER_NONE, grey, .37f, .08f, .10f, true));
-        add(new Control("menu", MENU, "⚙", "", 0, TRIGGER_NONE, grey, .50f, .08f, .09f, true));
-        add(new Control("start", BUTTON, "START", "", START, TRIGGER_NONE, grey, .63f, .08f, .10f, true));
+        add(new Control("back", BUTTON, "BACK", "", BACK, TRIGGER_NONE, grey, .37f, .12f, .11f, true));
+        add(new Control("menu", MENU, "⚙", "", 0, TRIGGER_NONE, grey, .50f, .12f, .10f, true));
+        add(new Control("start", BUTTON, "START", "", START, TRIGGER_NONE, grey, .63f, .12f, .11f, true));
         // Aim stick (always needed for a shooter) and the stick clicks.
-        add(new Control("rs", STICK, "", "AIM", 0, TRIGGER_NONE, grey, .55f, .72f, .30f, true));
-        add(new Control("l3", BUTTON, "L3", "", LTHUMB, TRIGGER_NONE, grey, .28f, .88f, .11f, false));
-        add(new Control("r3", BUTTON, "R3", "", RTHUMB, TRIGGER_NONE, grey, .45f, .88f, .11f, false));
+        add(new Control("rs", STICK, "", "AIM", 0, TRIGGER_NONE, grey, .80f, .78f, .24f, true));
+        add(new Control("l3", BUTTON, "L3", "", LTHUMB, TRIGGER_NONE, grey, .28f, .92f, .11f, false));
+        add(new Control("r3", BUTTON, "R3", "", RTHUMB, TRIGGER_NONE, grey, .46f, .92f, .11f, false));
     }
 
     private void add(Control c) {
@@ -165,6 +176,9 @@ public final class TouchControlsView extends View {
         opacity = prefs.getFloat("opacity", opacity);
         haptics = prefs.getBoolean("haptics", haptics);
         hideWithGamepad = prefs.getBoolean("hide_with_gamepad", hideWithGamepad);
+        if (prefs.getInt("layout_version", 0) != LAYOUT_VERSION) {
+            return;
+        }
         String json = prefs.getString("layout", null);
         if (json == null) {
             return;
@@ -198,6 +212,7 @@ public final class TouchControlsView extends View {
         }
         prefs.edit()
                 .putString("layout", all.toString())
+                .putInt("layout_version", LAYOUT_VERSION)
                 .putFloat("opacity", opacity)
                 .putBoolean("haptics", haptics)
                 .putBoolean("hide_with_gamepad", hideWithGamepad)
@@ -272,6 +287,30 @@ public final class TouchControlsView extends View {
         }
     }
 
+    /**
+     * Buttons held by the activity's key-event / legacy-coordinate hotspot
+     * path. Merged into send() so the pad's own A/START/stick updates never
+     * clear a tool-held button.
+     */
+    void setExternalButtons(int buttons) {
+        int value = buttons & 0xFFFF;
+        if (externalButtons == value) {
+            return;
+        }
+        externalButtons = value;
+        send();
+    }
+
+    /** Activity pause: drop every finger and any external START/A hold. */
+    void onHostPause() {
+        externalButtons = 0;
+        releaseAll();
+    }
+
+    void onHostResume() {
+        invalidate();
+    }
+
     // ---- Input -------------------------------------------------------------------------------------------
 
     @Override
@@ -291,6 +330,11 @@ public final class TouchControlsView extends View {
         if (action == MotionEvent.ACTION_CANCEL) {
             releaseAll();
             return true;
+        }
+        // Only claim a gesture that starts on the pad; empty-screen touches
+        // still reach SDL and the on-screen text editor underneath.
+        if (action == MotionEvent.ACTION_DOWN && hitAny(event.getX(), event.getY()) == null) {
+            return false;
         }
         final int liftedIndex = (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP)
                 ? event.getActionIndex() : -1;
@@ -500,7 +544,7 @@ public final class TouchControlsView extends View {
     /** Sends the pad to the game if it changed, and redraws. */
     private void send() {
         boolean active = !editing && !hiddenByGamepad;
-        int buttons = active ? buttonState() : 0;
+        int buttons = (active ? buttonState() : 0) | externalButtons;
         int lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
         if (active) {
             for (Control c : controls) {
