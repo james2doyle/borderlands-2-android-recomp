@@ -16,6 +16,7 @@ NAV_MAX_SECONDS=${NAV_MAX_SECONDS:-180}
 TITLE_TIMEOUT=${TITLE_TIMEOUT:-90}
 RETRY_AFTER=${RETRY_AFTER:-6}
 A_HOLD_MS=${A_HOLD_MS:-110}
+HOLD_FORWARD_SECONDS=${HOLD_FORWARD_SECONDS:-0}
 BL_TEST_CVAR=${BL_TEST_CVAR:-}
 BL_TEST_VALUE=${BL_TEST_VALUE:-}
 VERIFY_RUN=${VERIFY_RUN:-1}
@@ -47,6 +48,12 @@ query_pid() {
 }
 SERIAL_ARGS=()
 [ -n "$ADB_SERIAL" ] && SERIAL_ARGS=(--serial "$ADB_SERIAL")
+HOLD_FORWARD_ARGS=()
+# Skip the optional forward-hold flag for the default zero (0, 0.0, .00, ...);
+# gameplay_watch.py validates the value whenever it is passed.
+if [ -n "${HOLD_FORWARD_SECONDS//[0.]/}" ]; then
+    HOLD_FORWARD_ARGS=(--hold-forward-seconds "$HOLD_FORWARD_SECONDS")
+fi
 export PKG ADB_SERIAL NAV_MAX_SECONDS TITLE_TIMEOUT RETRY_AFTER A_HOLD_MS
 export TARGET
 export ALLOW_EXISTING_OUT=1
@@ -154,7 +161,7 @@ if [ "$CLASS_STATUS" -eq 0 ]; then
     CAP_STAGE2=$!
     ( adb "${ADB_ARGS[@]}" logcat -T "$STAGE2_SINCE" -v threadtime 2>/dev/null | grep --line-buffered -E 'MISSING_FUNC|FATAL|unregistered function|VK_ERROR_DEVICE_LOST|Unhandled guest|Fatal signal|SIGABRT|SIGSEGV|\[a29d08\]|\[d78\]|\[borderlands\]\[state\]|MegaIntro|frameskip' >> "$OUT/events.log" ) &
     CAP_STAGE2_EVENTS=$!
-    python3 -B "$ROOT/tools/gameplay_watch.py" --out "$OUT" --target "$TARGET" --skip-title --package "$PKG" --max-seconds "$NAV_MAX_SECONDS" --retry-after "$RETRY_AFTER" --a-hold-ms "$A_HOLD_MS" --gp-times "$GP_TIMES" "${SERIAL_ARGS[@]}"
+    python3 -B "$ROOT/tools/gameplay_watch.py" --out "$OUT" --target "$TARGET" --skip-title --package "$PKG" --max-seconds "$NAV_MAX_SECONDS" --retry-after "$RETRY_AFTER" --a-hold-ms "$A_HOLD_MS" --gp-times "$GP_TIMES" "${HOLD_FORWARD_ARGS[@]}" "${SERIAL_ARGS[@]}"
     NAV_STATUS=$?
 else
     NAV_STATUS=$CLASS_STATUS

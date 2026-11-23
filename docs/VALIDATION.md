@@ -3931,3 +3931,21 @@ Continues the entry above. Same device/build line, frameskip fast path.
     health bar, Claptrap walking away), `0` `VK_ERROR_DEVICE_LOST`, surfacing
     `0x82E0A000` (`UWillowActionSequencePawnexecWaitForPawnToTurn`, 2-fn
     closure `0x82E09FE0`, `0x82E0A000` previewed).
+
+### 2026-11-22: Turnip R5 HUD/touch QA + 45 s forward walk (`1711` -> `1712` entries)
+
+- **Manifest growth (`borderlands_goty_manifest.toml`):** `1711` -> `1712`
+  `[entrypoint.functions.*]` entries via `tools/register_closure.py` on
+  `qa-walk-r1/logs/borderlands_913.log`: seed `0x82B2CD20`
+  (`lr=0x8278E33C`), 1 candidate, 0 tail targets; codegen rebuilt.
+- **QA runs (device `30c1f958`, `Turnip_v26.3.0-R5`):**
+  - `/tmp/opencode/qa-gameplay-hud-r5` (`1711` entries, `borderlands_912.log`):
+    `VERDICT: PASS`, `engine_hud_ready=true`, `0` `MISSING_FUNC`,
+    `0` `VK_ERROR_DEVICE_LOST`; touch overlay enables `L3`/`R3` plus
+    Borderlands 2 Xbox 360 touch labels.
+  - `/tmp/opencode/qa-walk-r1` (`1711` entries, `borderlands_913.log`):
+    `VERDICT: PASS`, `HOLD_FORWARD_SECONDS=45`, `0` `FATAL`,
+    `0` `VK_ERROR_DEVICE_LOST`; the forward walk uncovered `0x82B2CD20`
+    (`lr=0x8278E33C`) -> registered and rebuilt (`1712` entries).
+- **Offline tool tests:** `tools/test_android_harness.py` `19/19`;
+  `tools/gameplay_watch.py --selftest` `13/13`.

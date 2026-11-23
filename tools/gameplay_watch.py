@@ -5,7 +5,9 @@ Only sends input on a recognized source screen. Unknown screens and white
 transitions are never clicked. A post_confirm milestone means the post-confirm
 transition was observed while the app stayed alive; it is not a gameplay claim.
 The optional gameplay-hud target additionally requires the engine's own
-``[borderlands][state] hud_ready`` marker from engine_state_probe.cpp.
+``[borderlands][state] hud_ready`` marker from engine_state_probe.cpp. With
+``--hold-forward-seconds`` it can then hold the MOVE touch stick forward for a
+bounded exercise window before the pass is recorded.
 """
 
 from __future__ import annotations
@@ -160,6 +162,18 @@ def hold_a(args):
         raise title_watch.AdbError(f"A input delivery failed: {exc}") from exc
 
 
+def move_touch(serial, action, x, y):
+    """Send one synthetic touch event to the on-screen MOVE stick."""
+    cmd = title_watch.adb_cmd(
+        serial, "shell", "input", "motionevent", action, str(x), str(y),
+    )
+    try:
+        subprocess.run(cmd, check=True, timeout=10.0)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        raise title_watch.AdbError(
+            f"MOVE {action} delivery failed: {exc}") from exc
+
+
 class Navigator:
     def __init__(self, args):
         self.args = args
@@ -169,6 +183,8 @@ class Navigator:
                            else self.out / "events.log")
         self.events_offset = 0
         self.hud_ready_seen = False
+        self.hold_forward_active = False
+        self.hold_forward_started_at = None
         self.started = time.monotonic()
         self.deadline = self.started + args.max_seconds
         self.pid = None
@@ -230,7 +246,9 @@ class Navigator:
         if not self.target_reached():
             return False
         if self.args.target in ("post-confirm", "gameplay-hud"):
-            return self.observations_done()
+            # Keep the navigator alive while the optional MOVE exercise runs so
+            # the run actually holds forward for the requested duration.
+            return self.observations_done() and not self.hold_forward_active
         return True
 
     def save_gameplay_hud_shot(self):
@@ -266,6 +284,56 @@ class Navigator:
             return False
         self.add_milestone("gameplay_hud")
         self.save_gameplay_hud_shot()
+        # Start the optional exercise only after the evidence screenshot exists,
+        # so gameplay_hud.png still shows the untouched post-load frame.
+        self.start_hold_forward()
+        return True
+
+    def start_hold_forward(self):
+        """Press the MOVE stick forward once the gameplay HUD is confirmed."""
+        if (self.hold_forward_active or self.hold_forward_started_at is not None
+                or self.args.target != "gameplay-hud"):
+            return False
+        if self.args.hold_forward_seconds <= 0 or self.args.dry_run:
+            return False
+        self.hold_forward_active = True
+        self.hold_forward_started_at = time.monotonic()
+        try:
+            move_touch(self.args.serial, "DOWN", self.args.move_x, self.args.move_y)
+            move_touch(self.args.serial, "MOVE", self.args.move_x,
+                       self.args.move_up_y)
+        except title_watch.AdbError as exc:
+            # A partial DOWN must never leave the stick pressed.
+            self.event("hold_forward_error", error=str(exc))
+            self.stop_hold_forward()
+            return False
+        self.event("hold_forward_start", x=self.args.move_x,
+                   rest_y=self.args.move_y, forward_y=self.args.move_up_y,
+                   seconds=self.args.hold_forward_seconds)
+        return True
+
+    def poll_hold_forward(self):
+        """Release the forward hold once its configured duration has elapsed."""
+        if not self.hold_forward_active or self.hold_forward_started_at is None:
+            return False
+        if (time.monotonic() - self.hold_forward_started_at
+                < self.args.hold_forward_seconds):
+            return False
+        return self.stop_hold_forward()
+
+    def stop_hold_forward(self):
+        """Release the MOVE stick; idempotent and safe on every exit path."""
+        if not self.hold_forward_active:
+            return False
+        self.hold_forward_active = False
+        try:
+            move_touch(self.args.serial, "UP", self.args.move_x,
+                       self.args.move_up_y)
+        except title_watch.AdbError as exc:
+            self.event("hold_forward_error", error=str(exc))
+            return False
+        self.event("hold_forward_stop", x=self.args.move_x,
+                   y=self.args.move_up_y)
         return True
 
     def finish(self, status, message):
@@ -359,6 +427,14 @@ class Navigator:
         return set(self.args.gp_times) == self.captured_times
 
     def run(self):
+        try:
+            return self._navigate()
+        finally:
+            # A pushed MOVE stick must never outlive the navigator, including
+            # title-watcher failures and unexpected harness exceptions.
+            self.stop_hold_forward()
+
+    def _navigate(self):
         self.pid = title_watch.wait_for_pid(self.args.serial, self.args.package)
         if not self.pid:
             self.finish("timeout", "app did not appear during the startup grace period")
@@ -458,6 +534,7 @@ class Navigator:
                         break
 
             self.capture_observations()
+            self.poll_hold_forward()
             # A marker that arrived during the final observation must still be
             # recorded before a post-confirm pass is written.
             self.poll_hud_ready()
@@ -468,7 +545,8 @@ class Navigator:
                 break
             if (self.args.target == "gameplay-hud"
                     and "gameplay_hud" in self.milestones
-                    and self.observations_done()):
+                    and self.observations_done()
+                    and not self.hold_forward_active):
                 self.finish("passed", "gameplay HUD observed; observations complete")
                 break
             time.sleep(self.args.interval)
@@ -483,6 +561,9 @@ class Navigator:
         return self.write_result()
 
     def write_result(self):
+        # Release the MOVE stick before the evidence is serialized so the stop
+        # event is recorded even when the observation loop ended early.
+        self.stop_hold_forward()
         pid = None
         pid_error = None
         try:
@@ -504,6 +585,7 @@ class Navigator:
                         "post_confirm_signature": "blue_windshear_intro",
                         "events_log": str(self.events_log),
                         "hud_ready_seen": self.hud_ready_seen,
+                        "hold_forward_seconds": self.args.hold_forward_seconds,
                         "pid_error": pid_error},
             "events": self.events,
         }
@@ -549,6 +631,16 @@ def build_parser():
     p.add_argument("--a-x", type=int, default=654)
     p.add_argument("--a-y", type=int, default=1239)
     p.add_argument("--a-hold-ms", type=int, default=110)
+    p.add_argument("--hold-forward-seconds", type=float, default=0.0,
+                   help="hold forward on the MOVE touch stick for N seconds "
+                        "after hud_ready is observed")
+    p.add_argument("--move-x", type=int, default=576,
+                   help="MOVE touch-stick X for --hold-forward-seconds")
+    p.add_argument("--move-y", type=int, default=922,
+                   help="MOVE touch-stick rest Y (TouchControlsView .18,.64 "
+                        "on 3200x1440)")
+    p.add_argument("--move-up-y", type=int, default=740,
+                   help="MOVE touch-stick forward Y for the hold")
     p.add_argument("--gp-times", type=parse_gp_times, default=[3.0, 8.0, 15.0],
                    help="space/comma-separated post-confirm observation times")
     p.add_argument("--skip-title", action="store_true",
@@ -584,7 +676,16 @@ def selftest():
             raise AssertionError(f"{changes}: expected {expected}, got {actual}")
     if parse_gp_times("3, 8 15") != [3.0, 8.0, 15.0]:
         raise AssertionError("GP time parsing")
-    print(f"selftest: {len(cases) + 1} checks passed")
+    parser = build_parser()
+    defaults = parser.parse_args([])
+    if defaults.hold_forward_seconds != 0.0:
+        raise AssertionError("hold-forward-seconds must default to 0.0")
+    if (defaults.move_x, defaults.move_y, defaults.move_up_y) != (576, 922, 740):
+        raise AssertionError("MOVE touch-stick defaults")
+    forced = parser.parse_args(["--hold-forward-seconds", "2.5"])
+    if forced.hold_forward_seconds != 2.5:
+        raise AssertionError("hold-forward-seconds parsing")
+    print(f"selftest: {len(cases) + 4} checks passed")
     return 0
 
 
@@ -604,6 +705,9 @@ def main(argv=None):
         raise SystemExit("all timing values must be finite and positive")
     if args.confirm_frames < 1 or args.max_presses_per_state < 1:
         raise SystemExit("confirm-frames and max-presses-per-state must be positive")
+    if (not math.isfinite(args.hold_forward_seconds)
+            or args.hold_forward_seconds < 0):
+        raise SystemExit("hold-forward-seconds must be finite and nonnegative")
     navigator = Navigator(args)
     try:
         return navigator.run()

@@ -66,12 +66,14 @@ import argparse
 import json
 import os
 from pathlib import Path
+import sys
 
 p = argparse.ArgumentParser()
 p.add_argument("--out", type=Path, required=True)
 p.add_argument("--target", required=True)
 args, _ = p.parse_known_args()
 args.out.mkdir(parents=True, exist_ok=True)
+(args.out / "fake_argv.json").write_text(json.dumps(sys.argv[1:]))
 mode = os.environ.get("FAKE_GAMEPLAY_MODE", "pass")
 if args.target == "post-confirm" and mode == "stage2-no-result":
     raise SystemExit(1)
@@ -230,6 +232,26 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertEqual(final["target"], "gameplay-hud")
         self.assertIn("hud_ready", result["details"]["target"])
 
+    def test_hold_forward_seconds_is_forwarded_when_nonzero(self):
+        completed, out = self.run_harness(
+            name="hold", extra_env={"TARGET": "gameplay-hud",
+                                    "HOLD_FORWARD_SECONDS": "2.5"})
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        argv = json.loads((out / "fake_argv.json").read_text())
+        index = argv.index("--hold-forward-seconds")
+        self.assertEqual(argv[index + 1], "2.5")
+
+    def test_hold_forward_flag_is_omitted_for_zero_or_unset(self):
+        cases = (("no-hold", None), ("zero-hold", "0"), ("float-zero", "0.0"))
+        for name, value in cases:
+            with self.subTest(name=name):
+                extra_env = None if value is None else {"HOLD_FORWARD_SECONDS": value}
+                completed, out = self.run_harness(name=name, extra_env=extra_env)
+                self.assertEqual(completed.returncode, 0,
+                                 completed.stdout + completed.stderr)
+                argv = json.loads((out / "fake_argv.json").read_text())
+                self.assertNotIn("--hold-forward-seconds", argv)
+
     def test_invalid_target_is_rejected_before_navigation(self):
         completed, out = self.run_harness(
             name="bad-target", extra_env={"TARGET": "hud"})
@@ -248,10 +270,16 @@ class GameplayHudDetectionTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.out = Path(self.temp.name)
 
-    def navigator(self, target):
+    def navigator(self, target, extra=()):
         args = self.gw.build_parser().parse_args([
-            "--out", str(self.out), "--target", target, "--gp-times", "3"])
+            "--out", str(self.out), "--target", target, "--gp-times", "3",
+            *extra])
         return self.gw.Navigator(args)
+
+    def patch_move_touch(self, calls):
+        original = self.gw.move_touch
+        self.addCleanup(setattr, self.gw, "move_touch", original)
+        self.gw.move_touch = lambda serial, action, x, y: calls.append((action, x, y))
 
     def latest_shot(self):
         path = self.out / "latest.png"
@@ -310,6 +338,65 @@ class GameplayHudDetectionTests(unittest.TestCase):
         nav.captured_times = set(nav.args.gp_times)
         self.assertTrue(nav.completion_ready())
         self.assertNotIn("gameplay_hud", nav.milestones)
+
+    def ready_hud_navigator(self, target="gameplay-hud", extra=()):
+        nav = self.navigator(target, extra)
+        (self.out / "events.log").write_text(self.HUD_LINE)
+        nav.last_shot = str(self.latest_shot())
+        return nav
+
+    def test_hold_forward_defaults_off_and_never_touches_the_stick(self):
+        nav = self.ready_hud_navigator()
+        calls = []
+        self.patch_move_touch(calls)
+        self.assertEqual(nav.args.hold_forward_seconds, 0.0)
+        self.assertTrue(nav.poll_hud_ready())
+        self.assertFalse(nav.hold_forward_active)
+        self.assertFalse(nav.poll_hold_forward())
+        self.assertFalse(nav.stop_hold_forward())
+        self.assertEqual(calls, [])
+
+    def test_hold_forward_starts_on_hud_ready_and_releases_after_duration(self):
+        nav = self.ready_hud_navigator(extra=("--hold-forward-seconds", "1.5"))
+        calls = []
+        self.patch_move_touch(calls)
+        nav.captured_times = set(nav.args.gp_times)
+        self.assertTrue(nav.poll_hud_ready())
+        self.assertEqual(calls, [("DOWN", 576, 922), ("MOVE", 576, 740)])
+        self.assertTrue(nav.hold_forward_active)
+        # The pass must wait for the exercise instead of ending at the HUD.
+        self.assertFalse(nav.completion_ready())
+        self.assertFalse(nav.poll_hold_forward())  # duration not yet elapsed
+        self.assertEqual(len(calls), 2)
+        nav.hold_forward_started_at -= 2.0
+        self.assertTrue(nav.poll_hold_forward())
+        self.assertFalse(nav.hold_forward_active)
+        self.assertTrue(nav.completion_ready())
+        self.assertEqual(calls[-1], ("UP", 576, 740))
+        self.assertEqual([row["event"] for row in nav.events[-2:]],
+                         ["hold_forward_start", "hold_forward_stop"])
+        # Release is idempotent so the exit-path finally cannot send a second UP.
+        self.assertFalse(nav.stop_hold_forward())
+        self.assertEqual(len(calls), 3)
+
+    def test_hold_forward_is_limited_to_the_gameplay_hud_target(self):
+        nav = self.ready_hud_navigator("post-confirm",
+                                       ("--hold-forward-seconds", "1"))
+        calls = []
+        self.patch_move_touch(calls)
+        nav.add_milestone("post_confirm")
+        self.assertTrue(nav.poll_hud_ready())
+        self.assertFalse(nav.hold_forward_active)
+        self.assertEqual(calls, [])
+
+    def test_hold_forward_dry_run_never_sends_input(self):
+        nav = self.ready_hud_navigator(
+            extra=("--hold-forward-seconds", "1", "--dry-run"))
+        calls = []
+        self.patch_move_touch(calls)
+        self.assertTrue(nav.poll_hud_ready())
+        self.assertFalse(nav.hold_forward_active)
+        self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":
