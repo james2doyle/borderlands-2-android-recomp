@@ -57,14 +57,26 @@ query_pid() {
 }
 
 # shellcheck disable=SC2329 # invoked indirectly by the EXIT trap
+kill_capture() {
+    # Captures run under setsid, so the PID is the process-group leader;
+    # kill the whole group (adb + grep) and fall back to the PID alone.
+    [ -n "${1:-}" ] || return 0
+    kill -- -"$1" 2>/dev/null || kill "$1" 2>/dev/null || true
+    wait "$1" 2>/dev/null || true
+}
+
+# shellcheck disable=SC2329 # invoked indirectly by the EXIT trap
 cleanup() {
     local rc=$?
-    if [ -n "$CAP" ]; then kill "$CAP" 2>/dev/null || true; wait "$CAP" 2>/dev/null || true; fi
-    if [ -n "$CAP_EVENTS" ]; then pkill -P "$CAP_EVENTS" 2>/dev/null || true; kill "$CAP_EVENTS" 2>/dev/null || true; wait "$CAP_EVENTS" 2>/dev/null || true; fi
+    kill_capture "$CAP"
+    kill_capture "$CAP_EVENTS"
+    CAP=""
+    CAP_EVENTS=""
     python3 -B "$ROOT/tools/run_log.py" collect --snapshot "$OUT/log_snapshot.json" --out "$OUT/logs" --adb "$ADB_BIN" "${SERIAL_ARGS[@]}" >/dev/null 2>&1 || true
     return "$rc"
 }
 trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
 
 if [ "$NO_RESTART" -eq 0 ]; then
     echo "== stop previous app before log snapshot =="
@@ -90,9 +102,17 @@ else
 fi
 
 if [ "${CAPTURE_LOGCAT:-1}" = "1" ]; then
-    timeout "$NAV_MAX_SECONDS" adb "${ADB_ARGS[@]}" logcat -v threadtime Borderlands:V '*:S' > "$OUT/button.log" 2>&1 &
+    # setsid gives each capture its own process group so cleanup can take the
+    # whole adb|grep pipeline down, not just its wrapper.
+    setsid bash -c '
+        bin=$1; secs=$2; shift 2
+        exec timeout "$secs" "$bin" "$@" logcat -v threadtime Borderlands:V "*:S"
+    ' _ "$ADB_BIN" "$NAV_MAX_SECONDS" "${ADB_ARGS[@]}" > "$OUT/button.log" 2>&1 &
     CAP=$!
-    ( adb "${ADB_ARGS[@]}" logcat -v threadtime 2>/dev/null | grep --line-buffered -E 'MISSING_FUNC|FATAL|unregistered function|VK_ERROR_DEVICE_LOST|Unhandled guest|Fatal signal|SIGABRT|SIGSEGV|\[a29d08\]|\[d78\]|\[borderlands\]\[state\]|MegaIntro|frameskip' > "$OUT/events.log" ) &
+    setsid bash -c '
+        bin=$1; shift
+        "$bin" "$@" logcat -v threadtime 2>/dev/null | grep --line-buffered -E "MISSING_FUNC|FATAL|unregistered function|VK_ERROR_DEVICE_LOST|Unhandled guest|Fatal signal|SIGABRT|SIGSEGV|\\[a29d08\\]|\\[d78\\]|\\[borderlands\\]\\[state\\]|MegaIntro|frameskip"
+    ' _ "$ADB_BIN" "${ADB_ARGS[@]}" > "$OUT/events.log" &
     CAP_EVENTS=$!
 fi
 

@@ -18,6 +18,16 @@ PKG="com.borderlands.recomp"
 CAP=""
 BOOT_PID=""
 
+# Captures run under setsid; kill the whole group so adb|grep cannot outlive
+# the script when it is interrupted.
+stop_capture() {
+  [ -n "$CAP" ] || return 0
+  kill -- -"$CAP" 2>/dev/null || kill "$CAP" 2>/dev/null || true
+  CAP=""
+}
+trap stop_capture EXIT
+trap 'exit 130' INT TERM HUP
+
 check_alive() {
   local step="$1"
   local cur
@@ -26,12 +36,12 @@ check_alive() {
     echo "CRASH/EXIT: $PKG is not running ($step; was pid ${BOOT_PID:-none})" >&2
     adb logcat -d -t 200 | grep -E "FATAL|SIGSEGV|SIGABRT|DEVICE_LOST|tombstone|WIN DEATH|has died|Fatal signal" | tail -12 > "$OUT/crash_log.txt"
     tail -6 "$OUT/crash_log.txt" >&2
-    [ -n "$CAP" ] && kill "$CAP" 2>/dev/null || true
+    stop_capture
     exit 2
   fi
   if [ -n "$BOOT_PID" ] && [ "$cur" != "$BOOT_PID" ]; then
     echo "RESTARTED: $PKG pid changed $BOOT_PID -> $cur ($step)" >&2
-    [ -n "$CAP" ] && kill "$CAP" 2>/dev/null || true
+    stop_capture
     exit 2
   fi
   BOOT_PID="$cur"
@@ -45,7 +55,7 @@ echo "boot $(date +%T)"
 sleep 2
 check_alive "after launch"
 # Background capture: troca lines rotate out fast, grep them live.
-adb logcat -s NFSMW-rex:V '*:S' 2>/dev/null | grep --line-buffered "troca" > "$OUT/troca-live.txt" &
+setsid bash -c 'adb logcat -s NFSMW-rex:V "*:S" 2>/dev/null | grep --line-buffered "troca"' > "$OUT/troca-live.txt" &
 CAP=$!
 sleep 4
 check_alive "before rm_boot"
@@ -69,7 +79,7 @@ sleep 8
 check_alive "before rm_menu_stable"
 adb exec-out screencap -p > "$OUT/rm_menu_stable.png"
 
-kill "$CAP" 2>/dev/null || true
+stop_capture
 echo "== troca fires this session: $(wc -l < "$OUT/troca-live.txt") =="
 head -8 "$OUT/troca-live.txt"
 echo "== shots: rm_boot rm_menu rm_menu_stable in $OUT (watcher: $OUT/watch) =="

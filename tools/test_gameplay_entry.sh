@@ -111,8 +111,9 @@ cleanup() {
     fi
     # Keep event capture alive through the verified shutdown, then synchronize
     # both writers before any file-log collection or result construction.
-    if [ -n "$CAP_STAGE2" ]; then kill "$CAP_STAGE2" 2>/dev/null || true; wait "$CAP_STAGE2" 2>/dev/null || true; fi
-    if [ -n "$CAP_STAGE2_EVENTS" ]; then pkill -P "$CAP_STAGE2_EVENTS" 2>/dev/null || true; kill "$CAP_STAGE2_EVENTS" 2>/dev/null || true; wait "$CAP_STAGE2_EVENTS" 2>/dev/null || true; fi
+    # Captures run under setsid, so kill the whole process group.
+    if [ -n "$CAP_STAGE2" ]; then kill -- -"$CAP_STAGE2" 2>/dev/null || kill "$CAP_STAGE2" 2>/dev/null || true; wait "$CAP_STAGE2" 2>/dev/null || true; fi
+    if [ -n "$CAP_STAGE2_EVENTS" ]; then kill -- -"$CAP_STAGE2_EVENTS" 2>/dev/null || kill "$CAP_STAGE2_EVENTS" 2>/dev/null || true; wait "$CAP_STAGE2_EVENTS" 2>/dev/null || true; fi
     if [ "$BACKUP_CAPTURED" -eq 1 ]; then
         if adb "${ADB_ARGS[@]}" push "$OUT/config.before.toml" "$TOML" >/dev/null 2>&1             && adb "${ADB_ARGS[@]}" pull "$TOML" "$OUT/config.restored.toml" >/dev/null 2>&1             && cmp -s "$OUT/config.before.toml" "$OUT/config.restored.toml"; then
             CONFIG_RESTORE_OK=1
@@ -127,6 +128,7 @@ cleanup() {
     CLEANUP_DONE=1
 }
 trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
 
 adb "${ADB_ARGS[@]}" get-state >/dev/null || exit 2
 stop_app || { echo "could not stop $PKG before capturing config" >&2; exit 2; }
@@ -171,9 +173,15 @@ STAGE2_SINCE=$(adb "${ADB_ARGS[@]}" shell "date '+%m-%d %H:%M:%S.000'") || CLASS
 if [ "$CLASS_STATUS" -eq 0 ]; then
     echo "== stage 2: verified CLASS SELECT -> CONFIRM -> blue intro =="
     rm -f "$OUT/gameplay_result.json" "$OUT/events.jsonl" "$OUT/final_result.json"
-    timeout "$NAV_MAX_SECONDS" adb "${ADB_ARGS[@]}" logcat -T "$STAGE2_SINCE" -v threadtime Borderlands:V '*:S' >> "$OUT/button.log" 2>&1 &
+    setsid bash -c '
+        bin=$1; secs=$2; since=$3; shift 3
+        exec timeout "$secs" "$bin" "$@" logcat -T "$since" -v threadtime Borderlands:V "*:S"
+    ' _ "$ADB_BIN" "$NAV_MAX_SECONDS" "$STAGE2_SINCE" "${ADB_ARGS[@]}" >> "$OUT/button.log" 2>&1 &
     CAP_STAGE2=$!
-    ( adb "${ADB_ARGS[@]}" logcat -T "$STAGE2_SINCE" -v threadtime 2>/dev/null | grep --line-buffered -E 'MISSING_FUNC|FATAL|unregistered function|VK_ERROR_DEVICE_LOST|Unhandled guest|Fatal signal|SIGABRT|SIGSEGV|\[a29d08\]|\[d78\]|\[borderlands\]\[state\]|MegaIntro|frameskip' >> "$OUT/events.log" ) &
+    setsid bash -c '
+        bin=$1; since=$2; shift 2
+        "$bin" "$@" logcat -T "$since" -v threadtime 2>/dev/null | grep --line-buffered -E "MISSING_FUNC|FATAL|unregistered function|VK_ERROR_DEVICE_LOST|Unhandled guest|Fatal signal|SIGABRT|SIGSEGV|\\[a29d08\\]|\\[d78\\]|\\[borderlands\\]\\[state\\]|MegaIntro|frameskip"
+    ' _ "$ADB_BIN" "$STAGE2_SINCE" "${ADB_ARGS[@]}" >> "$OUT/events.log" &
     CAP_STAGE2_EVENTS=$!
     python3 -B "$ROOT/tools/gameplay_watch.py" --out "$OUT" --target "$TARGET" --skip-title --package "$PKG" --max-seconds "$NAV_MAX_SECONDS" --retry-after "$RETRY_AFTER" --a-hold-ms "$A_HOLD_MS" --gp-times "$GP_TIMES" "${HOLD_FORWARD_ARGS[@]}" "${EXERCISE_ARGS[@]}" "${SERIAL_ARGS[@]}"
     NAV_STATUS=$?
@@ -190,7 +198,7 @@ if ! stop_app; then
 fi
 python3 -B "$ROOT/tools/run_log.py" collect --snapshot "$OUT/log_snapshot.json" --out "$OUT/logs" --adb "$ADB_BIN" "${SERIAL_ARGS[@]}" || LOG_COLLECTION_OK=0
 cleanup
-trap - EXIT
+trap - EXIT INT TERM HUP
 
 export RESULT_CONFIG_BEFORE_SHA="$CONFIG_BEFORE_SHA"
 export RESULT_CONFIG_RESTORED_SHA="$CONFIG_RESTORED_SHA"
