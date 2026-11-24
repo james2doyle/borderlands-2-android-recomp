@@ -4093,3 +4093,93 @@ Continues the entry above. Same device/build line, frameskip fast path.
   (`title_watch` ignores title-like frames for 8 s, `gameplay_watch` retries a
   reappearing title, run scripts do not force-stop a live app after a failed
   navigation).
+- **`touch-rec-session-7` class-vtable closure (`2138 -> 2184` entries):**
+  `touch-rec-session-7` (`/tmp/touch-rec-session-7`, `logs/borderlands_015.log`)
+  pressed X/USE at `15:08:35.408` (`t_ms=212772`); `0x8345AF20`
+  (`lr=0x833F5FB8`, vtable slot `0x50`) was missing and the next write went
+  into code (`0x833CABA0`, `lr=0x83462670`, `r3=0x833CABAC`). The dispatch
+  tables were located from the call-site displacements, not the registry scan
+  (at the time `register_closure.py` only scanned `0x82200000-0x822C5000`;
+  these live at `0x820B...` — the tool now scans the whole `.rdata` section):
+  - `0x820BF390` (42 slots, call slot 20) — 7 unregistered;
+  - `0x820BFAB8` (34 slots, call slots 12/13/21/26) — 24 unregistered;
+  - `0x820B76A0` (44 slots, call slot 23) — 12 unregistered.
+  `register_closure.py` added `2138 -> 2183` (43 slots + 2 tail targets);
+  codegen then rejected `b 0x83464EF8 from 0x83460608`, so `0x83464EF8` was
+  added (`2184`), `tomllib` valid; codegen `64` changed with `0` unresolved
+  calls. The rebased keyboard replay (44 actions, `136977 ms`, X at
+  `136911 ms`) ran to completion with no `MISSING_FUNC`/AV/`appErrorf`, and the
+  process was alive after the span. APK `e658200f…cd6aba`, installed
+  `15:17:58`.
+- **`touch-rec-session-8` class-vtable closure (`2184 -> 2222` entries):**
+  `touch-rec-session-8` (`/tmp/touch-rec-session-8`, `logs/borderlands_017.log`)
+  pressed X/USE at `15:30:41.355` (`t_ms=241620`, hud at `+70748 ms`);
+  `0x834819C0` (return address `0x833F5FB8` and `0x833F5CE8`, both vtable
+  offset `0x50`) and `0x83481420` (`0x833F6040`, vtable offset `0x0C`) were
+  missing, followed by `read of guest 0x10` (`lr=0x83481D98`). `sub_83481D90`
+  does `lwz 11,32(29)` then `lwz 11,16(24)` with `24 = 0 + [29+32]`, so the
+  unexecuted stub left `[obj+32]` null and the index read landed at `0x10`.
+  Both call-site offsets land in the same pointer run
+  `0x820C07E4..0x820C08D0` (59 slots, 37 unregistered), which
+  `register_closure.py` had never scanned because its `.rdata` window started
+  at `0x82200000`. The window now comes from the PE section table
+  (`0x82000600-0x822C5000`), so this class was closed in one pass: 37 slots +
+  1 tail target, `2184 -> 2222` entries, `tomllib` valid; codegen `43` changed
+  with `0` unresolved calls. After the closure no other `.rdata` run has an
+  unregistered slot pointing into `0x8348xxxx`, so the sibling tables for this
+  dispatch family are covered. APK `6e4cea53…a51b0d2b`, installed `15:36:31`.
+- **`touch-rec-session-9` hot-getter closure (`2222 -> 2396` entries):**
+  `touch-rec-session-9` (`/tmp/touch-rec-session-9`, `logs/borderlands_018.log`)
+  reached hud at `15:38:43.967` (`+71277 ms`), then from `15:41:16.463`
+  (`+152496 ms`) logged 17 unique `MISSING_FUNC` pairs with thousands of calls
+  (`0x833D07E0` 1629x from `0x83398FE4`; `0x82D26AF8` 2700x from both
+  `0x82DD879C` and `0x82DD8E64`; `0x83396020` 536x from four `0x82850xxx`
+  sites). All are small class getters (`0x82D26AF8` is
+  `lwz r3,504(r3); blr`), so the stub returned 0 and callers allocated a fresh
+  object per use. At `15:41:29.357` (12.9 s after the first miss) the guest
+  heap failed: `BaseHeap::Alloc failed to find contiguous range` ->
+  `FMallocXenonPooled.cpp` `appErrorf` -> write AV at `0x3`
+  (`lr=0x82B4E8C0`, `sub_82B4E680+0x754`).
+  The `0x833D07E0` dispatch is call-site-proven: `lwz 7,80(9)` at
+  `0x83398FC0` is vtable slot 20, and `0x833D07E0` sits at
+  `0x820B14B0+0x50`. `register_closure.py` closed 24 tables (`0x820A5D04`,
+  `0x820B14B0`, `0x820B17F8`, `0x820B4530`, `0x820B5CE0`, the eight
+  `0x820BA730`-`0x820BBDAC` tables, `0x821B9854`, `0x821B9948`, `0x821BA6E0`,
+  `0x821C4670`, `0x821C4840`, `0x8226FFD0`) and added 174 entries
+  (`2222 -> 2395`), then `0x82D23FC8` seed-only (`2396`) because its
+  `0x82270638..0x822719E4` run is the 1259-slot merge. `tomllib` valid;
+  codegen `141` changed with `0` unresolved calls. APK
+  `3b03956a…357a5c3b`, installed `15:50:20`.
+- **`touch-rec-session-10` material-path miss (`2396 -> 2399` entries):**
+  `touch-rec-session-10` (`/tmp/touch-rec-session-10`, `logs/borderlands_019.log`)
+  hud at `15:52:43.939` (`+70895 ms`), X/USE at `t_ms=209199`, then at
+  `15:55:02.643` one `MISSING_FUNC 0x829C16E8` (`lr=0x8290FE1C`) in the same
+  millisecond as `MISSING_FUNC-GARBAGE tgt=0x3F750614` (`lr=0x824BF37C`, a call
+  through `[arg3+32]` where `arg3` came from the virtual call at `0x8242D998`)
+  and `appErrorf` at `MaterialShared.cpp:6643` (`loadfail code=6643`), followed
+  by the inline trap `stw 13,3(0)` (AV write `0x3`). This is a different path
+  from session 9's getter leak: the shader-platform block at `0x824BF2F8`
+  selects `Xbox360`/`PS3`/`PC-*` strings through a `bdz` chain and falls into
+  the error block when the `[arg3+32]` call is invalid.
+  `register_closure.py` added `0x829C16E8`, `0x829C16D8`, `0x82997BB0` from
+  `0x821C28FC..0x821C2B1C` (136 slots, 3 unregistered), `2396 -> 2399`,
+  `tomllib` valid; codegen `16` changed with `0` unresolved calls. APK
+  `17689fb2…f64aeb`, installed `16:10:01` (includes the pad-replay removal).
+- **`touch-rec-session-11` Bulk Collect soft-lock (`2399 -> 2614` entries):**
+  `touch-rec-session-11` (`/tmp/touch-rec-session-11`, `logs/borderlands_020.log`)
+  reached Windshear Waste (`hud_ready` at `16:15:31.430`, `+284688 ms`) with the
+  "Retrieve Claptrap's eye" objective and the "Bulk Collect / hold X" tutorial
+  (`end_screen.png`). The app stayed alive and kept ticking (`streamtick` to
+  `16:17:42`) but never collected: `0x824C5148` was missing 815 times
+  (`lr=0x8245E044`). Disassembly shows a delegate thunk
+  (`mr 3,4; mr 4,5; mr 5,6; mr 6,7; li 8,0`) in
+  `0x8210C470..0x8210C5FC` (99 slots, 6 unregistered), called once per frame
+  while the prompt is displayed, so the stub returning 0 made the X hold a
+  no-op. 21 unique seeds total (incl. `0x82A81DB0`, `0x8295FF98`, `0x82D6BC78`,
+  `0x82C494D8`, `0x82A8C780`, `0x829A9260`); `register_closure.py` added 215
+  entries (`2399 -> 2614`) across the small tables and the merged
+  `0x82270638`/`0x822654C0`/`0x821F1728`/`0x822C13EC`/`0x8223F090`/`0x8221FB68`
+  runs; `tomllib` valid; codegen `156` changed with `0` unresolved calls.
+  tid6's `[streamtick]` state-byte-22 spin (completion plan runs 31/32) was
+  still present and is a symptom, not this soft-lock's gate. APK
+  `6ae5a2e9…99e531c`, installed `16:25:19`.
