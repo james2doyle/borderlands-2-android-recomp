@@ -10,7 +10,7 @@ IMPORTANT: Prefer retrieval-led reasoning over pre-training-led reasoning for Re
 
 ```text
 [Docs & Tools Index]|root: .
-|docs:{REXGLUE_PORT_PLAYBOOK.md (§0-10 historical, §11 current BL2), ANDROID_BORDERLANDS2_COMPLETION_PLAN.md, ANDROID_GAMEPLAY_ENTRY_PLAN.md, ANDROID_GAP_REPLAY_LOOP.md, ANDROID_MENU_RENDERING_PLAN.md, VALIDATION.md}
+|docs:{REXGLUE_PORT_PLAYBOOK.md (§0-10 historical, §11 current BL2), ANDROID_BORDERLANDS2_COMPLETION_PLAN.md, ANDROID_GAMEPLAY_ENTRY_PLAN.md, ANDROID_GAP_REPLAY_LOOP.md, ANDROID_MENU_RENDERING_PLAN.md, ANDROID_PERFORMANCE_PLAN.md, VALIDATION.md}
 |android:{README.md, codegen_goty.sh, build_apk.sh, push_game.sh, run_test.sh, split_registry.py, patches/}
 |src:{borderlands_cvars.h, borderlands_cvars.cpp, hook_registry.cpp, hook_utils.h, ue3_sdk_helpers.h, willow_sdk_layouts.h, engine_state_probe.cpp}
 |tests:{tier_a_tests.cpp}
