@@ -5,8 +5,8 @@ MISSING_FUNC addresses in borderlands_goty_manifest.toml (AGENTS.md rule).
 Given one or more guest VAs (--addr) or a device log (--log), finds:
   1. Unregistered *exec* pairs from active classes in 0x83960000-0x83980000
      (excluding AWillowPawn bulk natives).
-  2. Adjacent unregistered .rdata vtable slots (0x82200000-0x822C5000) for any
-     vtable containing a seed address.
+  2. Adjacent unregistered .rdata vtable slots (whole .rdata section,
+     0x82000600-0x822C5000) for any vtable containing a seed address.
   3. Direct `b` tail-branch targets in [0x82340000, 0x83560000) of candidate
      functions (1-level closure).
 
@@ -31,7 +31,7 @@ PE_IMAGE = ROOT / "artifacts" / "gaps" / "default_image.pe"
 
 CODE_LO = 0x82340000
 CODE_HI = 0x83560000
-RDATA_LO = 0x82200000
+RDATA_LO = 0x82000600  # .rdata VA from the PE section table (base 0x82000000)
 RDATA_HI = 0x822C5000
 STR_LO = 0x82000600
 STR_HI = 0x822C5000
