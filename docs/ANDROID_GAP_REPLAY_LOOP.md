@@ -4,6 +4,20 @@ Agent runbook for iteratively advancing *Borderlands 2* on Android arm64 (`com.b
 
 Assume a fresh `NEW GAME` each run.
 
+## Session Mode — Ask First
+
+Before launching the app, ask: **Is this a manual play session or a replay?**
+
+- **Manual play:** use Option B. The user controls the game until a crash or
+  stall; capture the touch timeline only as diagnostic evidence.
+- **Replay / automated baseline:** use Option A for the scripted `NEW GAME`
+  path, or run the existing replay script when reproducing a recorded segment.
+
+Never mix the two modes: do not let the automated harness send input while the
+user is playing. Always use a fresh output directory for either mode.
+
+---
+
 ## Prerequisites & Guardrails
 
 - **Movie skips (already active for faster iteration):**
@@ -22,7 +36,7 @@ Assume a fresh `NEW GAME` each run.
 
 ## Phase 1: Reach Gameplay HUD or Record a Session
 
-### Option A — Automated `NEW GAME` baseline (`TARGET=gameplay-hud`)
+### Option A — Automated Replay / `NEW GAME` Baseline (`TARGET=gameplay-hud`)
 
 To verify boot through `MAIN MENU -> CLASS SELECT -> CONFIRM -> Windshear Waste -> hud_ready` without manual input:
 
@@ -30,7 +44,7 @@ To verify boot through `MAIN MENU -> CLASS SELECT -> CONFIRM -> Windshear Waste 
 TARGET=gameplay-hud bash tools/test_gameplay_entry.sh /tmp/qa-hud-check
 ```
 
-`tools/test_gameplay_entry.sh` saves/restores `borderlands.toml`, snapshots and collects all touched log rotations, and writes `verdict.json`. `title_watch` ignores title-like frames for the first 8 s (`--min-title-seconds`) because startup cards match the legacy cyan fallback; `gameplay_watch` retries a reappearing title (up to 2) even with `--skip-title`.
+`tools/test_gameplay_entry.sh` saves/restores `borderlands.toml`, snapshots and collects all touched log rotations, and writes `run_result.json`. `title_watch` ignores title-like frames for the first 8 s (`--min-title-seconds`) because startup cards match the legacy cyan fallback; `gameplay_watch` retries a reappearing title (up to 2) even with `--skip-title`.
 
 ### Option B — Manual touch capture
 
@@ -85,7 +99,9 @@ python3 -B tools/register_closure.py --addr 0x... --addr 0x...
 
    The `.rdata` scan walks while words are code pointers (`tools/register_closure.py:88,93`), so consecutive UE3 vtables merge into one run. On 2026-11-23 one seed reported `0x82270638..0x822719E4` (1259 slots, 46 unregistered) and would have added 43 unrelated class slots; use `--no-vtable` when the reported run is that wide and note the seed-only closure in the comment.
 
-   The scan walks the whole `.rdata` section (`0x82000600-0x822C5000`, from the PE section table), so the tables at `0x820B...`/`0x820C...` are found too (2026-11-23: `0x820BF390`, `0x820BFAB8`, `0x820B76A0`, `0x820C07E4..0x820C08D0`). Cross-check the reported table against the runtime call site: `slot = offset / 4`, `base = hit_va - offset`. A call-site-derived base bounds the table; a wide merged run does not.
+   The scan walks the whole `.rdata` section (`0x82000600-0x822C5000`, from the PE section table), so the tables at `0x820B...`/`0x820C...` are found too (2026-11-23: `0x820BF390`, `0x820BFAB8`, `0x820B76A0`, `0x820C07E4..0x820C08D0`). Cross-check the reported table against the runtime call site: `slot = offset / 4`, `base = hit_va - offset`. A call-site-derived base bounds the table; a wide merged run does not. Derive a separate base for each runtime seed, since one merged run can contain several tables used by the same call site. Close only the bounded table for that seed.
+
+   Cross-check tail targets too. The first-16-instruction scan can report an internal unconditional branch label as a tail; if the target precedes the function's `blr`, do not register it as a separate entry.
 
 2. **Apply** and validate TOML:
 
