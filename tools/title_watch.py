@@ -4,9 +4,10 @@
 Why: menu reach through the attract reel is erratic. The one screen that must
 be acted on is the static BL2 logo title card; every other screen (intro/attract
 video, transitions) must be left alone, and the menu must NEVER receive a press
-(NEW GAME is highlighted). This watches screencaps and holds the on-screen START
-button at (194,1240) for 2.5 s only on the title signature. A quick Enter
-keyevent is not enough on this build; START must be sustained.
+(NEW GAME is highlighted). This watches screencaps and sends START as a
+sustained keyboard keyevent (mnk_mode keybind_start = Enter) only on the title
+signature. A quick Enter keyevent is not enough on this build; START must be
+held past the platform long-press timeout. No touch coordinates are used.
 
 Title signature (measured on 2026-11-20 clean-render captures):
   center warm/yellow fraction > 0.05  AND  outer warm fraction < 0.01
@@ -49,8 +50,10 @@ class AdbError(RuntimeError):
     pass
 
 SHOT_W, SHOT_H = 200, 90
-START_X, START_Y = 194, 1240
-START_HOLD_MS = 2500
+START_TIMEOUT_MS = 2500
+# Startup cards can match the legacy cyan title fallback (run9: luma 14 at
+# 0.6 s). Do not press before the real interactive card can be up.
+TITLE_MIN_UPTIME_S = 8.0
 PACKAGE = "com.borderlands.recomp"
 
 
@@ -61,12 +64,12 @@ def adb_cmd(serial, *args):
     return cmd + list(args)
 
 
-def hold_start(serial, x, y, ms):
-    # Send sustained START via keyboard (mnk_mode keybind_start = "X,Return").
+def hold_start(serial, timeout_ms):
+    # Sustained START via keyboard (mnk_mode keybind_start = "X,Return").
     try:
         subprocess.run(adb_cmd(serial, "shell", "input", "keyevent",
                                "--longpress", "KEYCODE_ENTER"),
-                       check=True, timeout=max(15.0, ms / 1000.0 + 10.0))
+                       check=True, timeout=max(15.0, timeout_ms / 1000.0 + 10.0))
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         raise AdbError(f"START input delivery failed: {exc}") from exc
 
@@ -189,9 +192,9 @@ def main():
     ap.add_argument("--out", default="/tmp/title_watch")
     ap.add_argument("--serial", default=None)
     ap.add_argument("--package", default=PACKAGE)
-    ap.add_argument("--start-x", type=int, default=START_X)
-    ap.add_argument("--start-y", type=int, default=START_Y)
-    ap.add_argument("--hold-ms", type=int, default=START_HOLD_MS)
+    ap.add_argument("--hold-ms", type=int, default=START_TIMEOUT_MS)
+    ap.add_argument("--min-title-seconds", type=float, default=TITLE_MIN_UPTIME_S,
+                    help="ignore title-like frames during the first N seconds")
     ap.add_argument("--interval", type=float, default=1.2)
     ap.add_argument("--max-seconds", type=float, default=240.0)
     ap.add_argument("--max-presses", type=int, default=4)
@@ -199,10 +202,11 @@ def main():
     ap.add_argument("--no-exit", action="store_true",
                     help="keep watching until max-seconds (still presses only on the title)")
     args = ap.parse_args()
-    timings = (args.interval, args.max_seconds, args.hold_ms)
+    timings = (args.interval, args.max_seconds, args.hold_ms, args.min_title_seconds)
     if (not all(math.isfinite(float(v)) for v in timings)
             or args.interval <= 0 or args.max_seconds <= 0
-            or args.hold_ms <= 0 or args.max_presses < 1):
+            or args.hold_ms <= 0 or args.max_presses < 1
+            or args.min_title_seconds < 0):
         ap.error("interval/max-seconds/hold-ms must be positive; max-presses >= 1")
 
     os.makedirs(args.out, exist_ok=True)
@@ -230,7 +234,8 @@ def main():
          mean_luma) = features(im)
         change = changed_fraction(last_luma, luma) if last_luma is not None else 0.0
         last_luma = luma
-        title = is_title(center, outer, cyan_center, cyan_outer)
+        title = (time.monotonic() - start >= args.min_title_seconds
+                 and is_title(center, outer, cyan_center, cyan_outer))
         tag = "TITLE" if title else ("stable" if change < 0.15 else "motion")
         print("%5.1fs n=%d center=%.3f outer=%.3f luma=%.0f change=%.2f %s"
               % (time.monotonic() - start, n, center, outer, mean_luma, change, tag),
@@ -243,10 +248,10 @@ def main():
                 return 1
             if not args.dry_run:
                 im.save(os.path.join(args.out, "title_%02d.png" % (presses + 1)))
-                hold_start(args.serial, args.start_x, args.start_y, args.hold_ms)
+                hold_start(args.serial, args.hold_ms)
                 presses += 1
-                print("  -> held START at (%d,%d) for %d ms (press #%d)"
-                      % (args.start_x, args.start_y, args.hold_ms, presses), flush=True)
+                print("  -> sustained START keyevent (KEYCODE_ENTER longpress, "
+                      "press #%d)" % presses, flush=True)
                 # User-prescribed 2026-11-19 flow: the first START dismisses
                 # the title segment and a second START ~3 s later enters the
                 # menu. Guard the second press with a re-check so it can never
@@ -276,7 +281,7 @@ def main():
                     if presses >= args.max_presses:
                         print(f"title input limit reached ({presses} START presses)", flush=True)
                         return 1
-                    hold_start(args.serial, args.start_x, args.start_y, args.hold_ms)
+                    hold_start(args.serial, args.hold_ms)
                     presses += 1
                     last_luma = l3
                     print("  -> still title; held START again at the 3 s mark (press #%d)"

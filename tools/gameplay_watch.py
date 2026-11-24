@@ -669,9 +669,11 @@ class Navigator:
                 continue
 
             if current.state == "title":
-                if self.args.skip_title or self.title_runs >= 2:
+                if self.title_runs >= 2:
                     self.finish("stuck", "title card remains after bounded title attempts")
                     break
+                if self.args.skip_title:
+                    self.event("title_reappeared", runs=self.title_runs)
                 title_status = self.run_title_watcher()
                 if title_status != 0:
                     return self.fail_title(title_status)
