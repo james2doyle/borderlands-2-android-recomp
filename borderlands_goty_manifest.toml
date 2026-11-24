@@ -3022,6 +3022,110 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-11-24 touch-rec-20261124-06 combat hang; six runtime-proven seeds plus call-site-bounded siblings
+# 0x824566A8 table (base 0x820EE42C, slots 81-83; also slot 82 at base 0x82244790)
+[entrypoint.functions.0x824566A0]
+name = "sub_824566A0"
+
+[entrypoint.functions.0x824566A8]
+name = "sub_824566A8"
+
+[entrypoint.functions.0x824566B0]
+name = "sub_824566B0"
+
+[entrypoint.functions.0x82479A10]
+name = "sub_82479A10"
+
+[entrypoint.functions.0x82479A18]
+name = "sub_82479A18"
+
+# 0x82479A10 table sibling (base 0x82246D28, slot 84)
+[entrypoint.functions.0x82C57850]
+name = "sub_82C57850"
+
+# 0x82C59FD0 table (base 0x82244790, slots 77-83)
+[entrypoint.functions.0x82C59EF8]
+name = "sub_82C59EF8"
+
+[entrypoint.functions.0x82C59E98]
+name = "sub_82C59E98"
+
+[entrypoint.functions.0x82C59FD0]
+name = "sub_82C59FD0"
+
+[entrypoint.functions.0x82C59FE8]
+name = "sub_82C59FE8"
+
+[entrypoint.functions.0x82C59FF8]
+name = "sub_82C59FF8"
+
+[entrypoint.functions.0x82DC4F60]
+name = "sub_82DC4F60"
+
+
+# 2026-11-24 touch-rec-20261124-05 firing crash; 0x82608728 is vtable slot 78 at 0x8215CA40, 0x82382B98 is direct-called bytecode dispatch
+[entrypoint.functions.0x82382B98]
+name = "sub_82382B98"
+
+[entrypoint.functions.0x82608728]
+name = "sub_82608728"
+
+
+# 2026-11-24 touch-rec-20261124-04 save-load MISSING_FUNC; call 0x824D81F4 uses slot 1 at 0x8221C5A0 (base 0x8221C59C)
+[entrypoint.functions.0x82BB6D48]
+name = "sub_82BB6D48"
+
+# call-site-bounded vtable sibling (base 0x8221C59C, slot 2)
+[entrypoint.functions.0x82BB6D60]
+name = "sub_82BB6D60"
+
+
+# 2026-11-24 touch-rec-20261124-04 save-load MISSING_FUNC; call 0x828DF108 uses slot 28 at 0x821C2B90 (base 0x821C2B20)
+[entrypoint.functions.0x824DC770]
+name = "sub_824DC770"
+
+[entrypoint.functions.0x829C0E98]
+name = "sub_829C0E98"
+
+# tail target
+[entrypoint.functions.0x829C0EF8]
+name = "sub_829C0EF8"
+
+[entrypoint.functions.0x829C1508]
+name = "sub_829C1508"
+
+[entrypoint.functions.0x829C1518]
+name = "sub_829C1518"
+
+
+# 2026-11-24 touch-rec-20261124-03 save-load hang; same call 0x824D81F4, vtable base 0x8221C5A8 slot 1
+[entrypoint.functions.0x82BB6D70]
+name = "sub_82BB6D70"
+
+
+# 2026-11-24 touch-rec-20261124-02 save-load hang; call 0x824D81F4 uses vtable slot 1 at 0x8221C5B8 (base 0x8221C5B4)
+[entrypoint.functions.0x82BB6D98]
+name = "sub_82BB6D98"
+
+# call-site-bounded vtable siblings (base 0x8221C5B4, slots 5/6)
+[entrypoint.functions.0x82BB8CA8]
+name = "sub_82BB8CA8"
+
+[entrypoint.functions.0x82BB8CB8]
+name = "sub_82BB8CB8"
+
+
+# 2026-11-24 touch-rec-20261124-01 MISSING_FUNC closure; runtime call 0x8297B564 uses vtable slot 1 at 0x821B3354
+[entrypoint.functions.0x82949F90]
+name = "sub_82949F90"
+
+[entrypoint.functions.0x82949FF0]
+name = "sub_82949FF0"
+
+[entrypoint.functions.0x829631F8]
+name = "sub_829631F8"
+
+
 # 2026-11-23 touch-rec-session-11: Bulk Collect soft-lock; hot delegate thunk 0x824C5148 (99-slot table 0x8210C470) plus 20 stream/collect seeds
 [entrypoint.functions.0x824C1B80]
 name = "sub_824C1B80"
