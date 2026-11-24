@@ -75,35 +75,8 @@ std::string ProbePath(ppc_ptr_t<X_OBJECT_ATTRIBUTES> object_attrs) {
 }
 
 std::optional<std::string> RewritePath(std::string_view path) {
-  path = borderlands::hooks::TrimGuestPath(path);
-  const size_t slash = path.find_last_of("\\/");
-  if (slash == std::string_view::npos) {
-    return std::nullopt;
-  }
-  const std::string_view file = path.substr(slash + 1);
-  const std::string_view dir = path.substr(0, slash + 1);
-
-  // Empty basename: ...\Movies\.bik -> ...\Movies\Attract.bik.
-  if (borderlands::hooks::EqualsCI(file, ".bik")) {
-    if (!REXCVAR_GET(bl_movie_basename_rewrite) ||
-        !borderlands::hooks::ContainsCI(dir, "movies")) {
-      return std::nullopt;
-    }
-    return std::string(dir) + "Attract.bik";
-  }
-
-  // MenuMap.umap -> CookedXbox360/Menumap.xxx.
-  if (borderlands::hooks::EqualsCI(file, "MenuMap.umap")) {
-    if (!REXCVAR_GET(bl_menumap_rewrite)) {
-      return std::nullopt;
-    }
-    if (borderlands::hooks::EndsWithCI(dir, "CookedXbox360\\") ||
-        borderlands::hooks::EndsWithCI(dir, "CookedXbox360/")) {
-      return std::string(dir) + "Menumap.xxx";
-    }
-    return std::string(dir) + "CookedXbox360" + dir.back() + "Menumap.xxx";
-  }
-  return std::nullopt;
+  return borderlands::strings::RewriteOpenPath(
+      path, {REXCVAR_GET(bl_movie_basename_rewrite), REXCVAR_GET(bl_menumap_rewrite)});
 }
 
 // Owns a guest system-heap copy of the object attributes, ANSI string and path.

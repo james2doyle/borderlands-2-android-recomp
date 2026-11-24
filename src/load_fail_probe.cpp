@@ -16,6 +16,7 @@
 #include <rex/types.h>
 
 #include "borderlands_cvars.h"
+#include "hook_predicates.h"
 #include "hook_utils.h"
 #include "ue3_sdk_helpers.h"
 
@@ -303,14 +304,13 @@ REX_HOOK_RAW(sub_8355D4B8) {
     const uint32_t v200 = ReadGuestU32(obj + 200);
     const uint32_t v8 = ReadGuestU32(obj + 8);
     const uint32_t v12 = ReadGuestU32(obj + 12);
-    if (v200 == 1754380u && v8 >= 100u && v12 != 0xFFFFFFFFu && v12 >= 2u && v12 + 2u < v8) {
-      const uint32_t target = v8 - 2u;
-      if (WriteGuestU32(obj + 12, target)) {
+    if (const auto target = borderlands::predicates::SyncSkipFrameTarget(v200, v8, v12)) {
+      if (WriteGuestU32(obj + 12, *target)) {
         static std::atomic<uint32_t> s_sync_skip{0};
         const uint32_t sk = s_sync_skip.fetch_add(1, std::memory_order_relaxed) + 1;
         if (sk <= 4) {
           REXKRNL_INFO("[borderlands][frameskip-sync] n={} obj={:08X} [12] {} -> {} [8]={}",
-                       sk, obj, v12, target, v8);
+                       sk, obj, v12, *target, v8);
         }
       }
     }
@@ -493,10 +493,9 @@ REX_HOOK_RAW(sub_824D8E20) {
   const uint32_t movie_obj = rex::kernel::xboxkrnl::BinkMovieObject();
   // Do not gate on stale g_bink_movie_obj (+8 == 0): BinkSetMovieObject only
   // records the first movie object and is never updated for later movies.
-  const bool forced_drain = REXCVAR_GET(bl_movie_stop_clear_active_around_drain) &&
-                            g_in_824d85f8_tid6 &&
-                            rex::kernel::xboxkrnl::BinkStopApcPending() && flag != 0 &&
-                            flag != 0xFFFFFFFFu;
+  const bool forced_drain = borderlands::predicates::ShouldClearMovieActive(
+      REXCVAR_GET(bl_movie_stop_clear_active_around_drain), g_in_824d85f8_tid6,
+      rex::kernel::xboxkrnl::BinkStopApcPending(), flag);
   if (!forced_drain) {
     if (g_in_824d85f8_tid6) {
       static std::atomic<uint32_t> s_skip{0};

@@ -40,6 +40,8 @@
 
 namespace borderlands::willow {
 
+using borderlands::FieldAddress;
+
 // UObject aliases used when walking outer/class links (the full view lives in
 // ue3_sdk_helpers.h; values match kUObjectOuter/Name/Class).
 namespace object {
@@ -221,18 +223,6 @@ inline constexpr uint32_t kLastYawCheck = 0x0124;  // guest-verified
 // ---------------------------------------------------------------------------
 inline constexpr uint32_t kInvalidU32 = 0xFFFFFFFFu;
 inline constexpr uint32_t kMaxTArrayCount = 0x0010'0000u;
-// Adds a field offset to a validated object base without wrapping.
-inline bool FieldAddress(uint32_t base, uint32_t offset, uint32_t& out) {
-  if (base < hooks::kMinGuestAddress) {
-    return false;
-  }
-  const uint64_t address = static_cast<uint64_t>(base) + static_cast<uint64_t>(offset);
-  if (address > 0xFFFF'FFFFull) {
-    return false;
-  }
-  out = static_cast<uint32_t>(address);
-  return true;
-}
 inline bool TryReadFieldU32(uint32_t base, uint32_t offset, uint32_t& out) {
   uint32_t address = 0;
   return FieldAddress(base, offset, address) && ue3::TryReadGuestU32(address, out);

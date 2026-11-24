@@ -7,11 +7,9 @@
 // movie; the legitimate timer-driven advance still runs.
 //
 // Fail-open: any ambiguity calls the original. Attract must never match.
-#include <array>
 #include <atomic>
 #include <cstdint>
 #include <string>
-#include <string_view>
 
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -29,40 +27,6 @@ namespace {
 
 using borderlands::hooks::ReadGuestCString;
 using borderlands::hooks::ReadGuestU32;
-
-// Exact startup-movie names, compared after stripping directory and .bik.
-// Do not go back to a substring match such as "_int": localized cutscenes
-// (for example Prologue_INT) would match and be skipped.
-constexpr std::array<std::string_view, 9> kStartupMovieNames = {
-    "megaintro", "megaintro_int", "nvidia", "nvidia_int", "startup",
-    "startup_int", "2k_logo",     "gearbox_logo", "_int",
-};
-
-std::string_view MovieBasename(std::string_view name) {
-  name = borderlands::hooks::TrimGuestPath(name);
-  const size_t slash = name.find_last_of("\\/");
-  if (slash != std::string_view::npos) {
-    name = name.substr(slash + 1);
-  }
-  if (borderlands::hooks::EndsWithCI(name, ".bik")) {
-    name.remove_suffix(4);
-  }
-  return name;
-}
-
-bool IsStartupMovieName(std::string_view name) {
-  const std::string_view basename = MovieBasename(name);
-  // Attract is a deliberate menu movie; skipping it stalls the title.
-  if (borderlands::hooks::EqualsCI(basename, "attract")) {
-    return false;
-  }
-  for (const std::string_view candidate : kStartupMovieNames) {
-    if (borderlands::hooks::EqualsCI(basename, candidate)) {
-      return true;
-    }
-  }
-  return false;
-}
 
 // True when this playlist tick is the unopened startup/intro movie.
 bool IsIntroSkipTarget(uint32_t movie_obj, std::string* out_name) {
@@ -92,7 +56,7 @@ bool IsIntroSkipTarget(uint32_t movie_obj, std::string* out_name) {
   if (out_name) {
     *out_name = name;
   }
-  return IsStartupMovieName(name);
+  return borderlands::strings::IsStartupMovieName(name);
 }
 
 }  // namespace

@@ -20,7 +20,6 @@
 // copy (the guest address is kept). XCONTENT_DATA is already copied by value
 // inside the SDK, so only the root name needed this. Remove this file once the
 // SDK captures std::string.
-#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -40,51 +39,10 @@
 #include "sdk_internal_decls.h"
 
 using rex::X_RESULT;
+using borderlands::strings::Hex;
+using borderlands::strings::IsValidUtf8;
 
 namespace {
-
-bool IsValidUtf8(std::string_view s) {
-  size_t i = 0;
-  const size_t n = s.size();
-  while (i < n) {
-    const unsigned char c = static_cast<unsigned char>(s[i]);
-    size_t len;
-    uint32_t cp;
-    if (c < 0x80) { i++; continue; }
-    if ((c & 0xE0) == 0xC0) { len = 2; cp = c & 0x1F; }
-    else if ((c & 0xF0) == 0xE0) { len = 3; cp = c & 0x0F; }
-    else if ((c & 0xF8) == 0xF0) { len = 4; cp = c & 0x07; }
-    else return false;
-    if (i + len > n) return false;
-    for (size_t k = 1; k < len; k++) {
-      const unsigned char cc = static_cast<unsigned char>(s[i + k]);
-      if ((cc & 0xC0) != 0x80) return false;
-      cp = (cp << 6) | (cc & 0x3F);
-    }
-    if ((len == 2 && cp < 0x80) || (len == 3 && cp < 0x800) || (len == 4 && cp < 0x10000) ||
-        cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
-      return false;
-    i += len;
-  }
-  return true;
-}
-
-// Bounded hexdump for invalid guest strings (never walk past the supplied data).
-std::string Hex(std::string_view bytes) {
-  constexpr size_t kMaxBytes = 64;
-  static const char* d = "0123456789ABCDEF";
-  std::string out;
-  const size_t n = std::min(bytes.size(), kMaxBytes);
-  out.reserve(n * 3 + 4);
-  auto b = reinterpret_cast<const unsigned char*>(bytes.data());
-  for (size_t i = 0; i < n; i++) {
-    out.push_back(d[b[i] >> 4]);
-    out.push_back(d[b[i] & 0xF]);
-    if (i + 1 < n) out.push_back(' ');
-  }
-  if (bytes.size() > n) out += " ...";
-  return out;
-}
 
 // Process-lifetime interned storage: std::set nodes never move, and allocating
 // the containers with new means static destruction cannot run while a deferred

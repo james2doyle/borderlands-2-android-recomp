@@ -7,12 +7,10 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
 #include <string>
-#include <string_view>
 
 #include <rex/logging.h>
 #include <rex/ppc/function.h>
@@ -20,11 +18,21 @@
 #include <rex/system/xmemory.h>
 #include <rex/types.h>
 
+#include "guest_address.h"
+#include "guest_strings.h"
+
 namespace borderlands::hooks {
 
-// Guest addresses below this are reserved for the null/guard page. No valid
-// kernel or guest structure lives there, so reject them before translating.
-inline constexpr uint32_t kMinGuestAddress = 0x10000;
+// Path/string rules live in guest_strings.h and the address guard in
+// guest_address.h. Both are standard-library-only, so tests/tier_a_tests.cpp
+// covers them without the SDK; re-export here to keep the hooks' existing
+// borderlands::hooks::* spellings.
+using borderlands::kMinGuestAddress;
+using borderlands::strings::BasenameEqualsCI;
+using borderlands::strings::ContainsCI;
+using borderlands::strings::EndsWithCI;
+using borderlands::strings::EqualsCI;
+using borderlands::strings::TrimGuestPath;
 
 // True when [address, address + size) is inside one committed, readable heap.
 // TranslateVirtual() does not validate; it happily returns membase_ + address
@@ -121,66 +129,6 @@ inline std::string ReadGuestCString(uint32_t address, size_t max_len) {
     out.push_back(*p);
   }
   return {};
-}
-
-// Zero-allocation, case-insensitive substring search (ASCII path matching).
-inline bool ContainsCI(std::string_view haystack, std::string_view needle) {
-  if (needle.empty()) {
-    return true;
-  }
-  if (needle.size() > haystack.size()) {
-    return false;
-  }
-  auto equal_ci = [](char h, char n) {
-    return std::tolower(static_cast<unsigned char>(h)) ==
-           std::tolower(static_cast<unsigned char>(n));
-  };
-  return std::search(haystack.begin(), haystack.end(), needle.begin(), needle.end(), equal_ci) !=
-         haystack.end();
-}
-
-inline bool EqualsCI(std::string_view a, std::string_view b) {
-  if (a.size() != b.size()) {
-    return false;
-  }
-  for (size_t i = 0; i < a.size(); ++i) {
-    if (std::tolower(static_cast<unsigned char>(a[i])) !=
-        std::tolower(static_cast<unsigned char>(b[i]))) {
-      return false;
-    }
-  }
-  return true;
-}
-
-inline bool EndsWithCI(std::string_view haystack, std::string_view suffix) {
-  if (suffix.size() > haystack.size()) {
-    return false;
-  }
-  return EqualsCI(haystack.substr(haystack.size() - suffix.size()), suffix);
-}
-
-// Guest ANSI paths may carry trailing spaces or embedded NUL bytes because the
-// caller's length field is not trimmed. The SDK strips whitespace before using
-// a path; mirror that here so suffix matching sees the real basename.
-inline std::string_view TrimGuestPath(std::string_view path) {
-  auto trim_char = [](char c) {
-    return c == '\0' || std::isspace(static_cast<unsigned char>(c));
-  };
-  while (!path.empty() && trim_char(path.front())) {
-    path.remove_prefix(1);
-  }
-  while (!path.empty() && trim_char(path.back())) {
-    path.remove_suffix(1);
-  }
-  return path;
-}
-
-// True when `path`'s basename equals `basename` (case-insensitive).
-inline bool BasenameEqualsCI(std::string_view path, std::string_view basename) {
-  path = TrimGuestPath(path);
-  const size_t slash = path.find_last_of("\\/");
-  const std::string_view file = slash == std::string_view::npos ? path : path.substr(slash + 1);
-  return EqualsCI(file, basename);
 }
 
 // Shared capped logging: first 20 calls, one note, then silence unless the
