@@ -15,8 +15,10 @@ before starting live capture.
 
 import argparse
 import collections
+import contextlib
 import datetime
 import hashlib
+import io
 import json
 import math
 import os
@@ -58,15 +60,41 @@ def _sha256_bytes(data):
 
 
 def load_cvar_types():
-    header = (ROOT / "src" / "borderlands_cvars.h").read_text(encoding="utf-8")
-    definitions = (ROOT / "src" / "borderlands_cvars.cpp").read_text(encoding="utf-8")
-    declared = {name: kind for kind, name in re.findall(
-        r"REXCVAR_DECLARE\(\s*([A-Za-z0-9_]+)\s*,\s*(bl_[A-Za-z0-9_]+)\s*\)",
-        header)}
-    defined = set(re.findall(r"REXCVAR_DEFINE_BOOL\(\s*(bl_[A-Za-z0-9_]+)",
-                             definitions))
-    return {name: kind for name, kind in declared.items()
-            if kind == "bool" and name in defined}
+    """Return declared/defined project and SDK CVAR types by name."""
+    type_names = {
+        "BOOL": "bool", "INT32": "int32", "INT64": "int64",
+        "UINT32": "uint32", "UINT64": "uint64",
+        "FLOAT": "float", "DOUBLE": "double", "STRING": "string",
+    }
+    define_re = re.compile(
+        r"REXCVAR_DEFINE_(BOOL|INT32|INT64|UINT32|UINT64|FLOAT|DOUBLE|STRING)"
+        r"\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)"
+    )
+    sources = [ROOT / "src" / "borderlands_cvars.cpp"]
+    sdk_source = ROOT / "tools" / "rexglue-sdk-android" / "src"
+    if sdk_source.is_dir():
+        sources.extend(sorted(sdk_source.rglob("*.cpp")))
+    types = {}
+    for path in sources:
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for kind, name in define_re.findall(text):
+            types[name] = type_names[kind]
+    return types
+
+
+def treatment_value_error(cvar_type, value):
+    if cvar_type == "bool":
+        return None if isinstance(value, bool) else "must be true or false for this CVAR"
+    if cvar_type in {"int32", "int64", "uint32", "uint64"}:
+        return None if isinstance(value, int) and not isinstance(value, bool) else "must be an integer"
+    if cvar_type in {"float", "double"}:
+        valid = isinstance(value, (int, float)) and not isinstance(value, bool)
+        return None if valid else "must be a number"
+    if cvar_type == "string":
+        return None if isinstance(value, str) else "must be a string"
+    return "unsupported CVAR type"
 
 
 def _sha256_file(path):
@@ -114,6 +142,7 @@ def build_plan(args, out_dir):
             "GP_TIMES": args.gp_times,
             "NAV_MAX_SECONDS": args.nav_max_seconds,
             "PKG": args.package,
+            "TARGET": args.target,
             "VERIFY_RUN": "0",
             "CAPTURE_LOGCAT": "1",
             "MENU_ONLY": "0",
@@ -136,6 +165,7 @@ def build_plan(args, out_dir):
         "treatment_value": args.treatment_value,
         "gp_times": args.gp_times,
         "navigation_duration_seconds": args.duration,
+        "target": args.target,
         "inherited_harness_settings": {
             key: os.environ[key] for key in
             ("TITLE_TIMEOUT", "RETRY_AFTER", "A_HOLD_MS") if key in os.environ
@@ -390,9 +420,9 @@ def _summary_text(plan, records, config_check, distribution, final_restore_ok):
     lines = [
         "A/B CVAR: {} (treatment={}; control=baseline/common config)".format(
             settings["cvar"], settings["treatment_value"]),
-        "GP_TIMES: {!r}; NAV_MAX_SECONDS={}; settings_sha256={}".format(
+        "GP_TIMES: {!r}; NAV_MAX_SECONDS={}; TARGET={}; settings_sha256={}".format(
             settings["gp_times"], settings["navigation_duration_seconds"],
-            plan["settings_sha256"]),
+            settings["target"], plan["settings_sha256"]),
         "Completed runs: {}/{}".format(len(records), len(plan["runs"])),
         "Config comparison: {}".format("PASS" if config_check["ok"] else "FAIL"),
         "Final original-config restore: {}".format("PASS" if final_restore_ok else "FAIL"),
@@ -789,6 +819,38 @@ def _self_tests():
             self.assertEqual(load_cvar_types().get("bl_a29d08_full"), "bool")
             self.assertNotIn("bl_not_a_real_cvar", load_cvar_types())
 
+        def test_cvar_registry_contains_typed_sdk_cvars(self):
+            types = load_cvar_types()
+            self.assertEqual(types.get("async_shader_compilation"), "bool")
+            self.assertEqual(types.get("vulkan_pipeline_creation_threads"), "int32")
+            self.assertEqual(types.get("vulkan_pipeline_pressure_log"), "bool")
+
+        def test_sdk_cvar_dry_run_is_accepted(self):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                status = main([
+                    "--cvar", "vulkan_pipeline_creation_threads",
+                    "--treatment-value", "1", "--pairs", "2", "--dry-run",
+                ])
+            self.assertEqual(status, 0)
+            plan = json.loads(output.getvalue())
+            self.assertEqual(plan["settings"]["cvar"], "vulkan_pipeline_creation_threads")
+            self.assertEqual(plan["settings"]["treatment_value"], "1")
+
+        def test_gameplay_hud_target_flows_into_every_run(self):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                status = main([
+                    "--cvar", "bl_thread_placement", "--treatment-value", "true",
+                    "--target", "gameplay-hud", "--gp-times", "30 60",
+                    "--duration", "120", "--pairs", "2", "--dry-run",
+                ])
+            self.assertEqual(status, 0)
+            plan = json.loads(output.getvalue())
+            self.assertEqual(plan["settings"]["target"], "gameplay-hud")
+            self.assertTrue(all(run["environment_changes"]["TARGET"] == "gameplay-hud"
+                                for run in plan["runs"]))
+
         def test_result_metadata_and_config_are_required_for_infrastructure(self):
             result = {
                 "status": "passed", "milestones": ["post_confirm"],
@@ -902,7 +964,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--cvar", help="single bl_* CVAR overridden for treatment")
+    parser.add_argument("--cvar", help="single declared project or SDK CVAR overridden for treatment")
     parser.add_argument("--treatment-value", default="true", help="TOML scalar (default: true)")
     parser.add_argument("--pairs", type=_positive_int, default=2,
                         help="paired replications; two pairs produce AB then BA")
@@ -911,6 +973,8 @@ def main(argv=None):
     parser.add_argument("--duration", type=float,
                         default=os.environ.get("NAV_MAX_SECONDS", "180"),
                         help="shared navigation budget, exported as NAV_MAX_SECONDS")
+    parser.add_argument("--target", choices=("post-confirm", "gameplay-hud"),
+                        default="post-confirm", help="harness milestone target")
     parser.add_argument("--timeout", type=float,
                         help="outer timeout per harness run (default: 2*duration + 120)")
     parser.add_argument("--verify-timeout", type=float, default=120,
@@ -934,19 +998,20 @@ def main(argv=None):
         return _self_tests()
     if not args.cvar:
         parser.error("--cvar is required unless --self-test is used")
-    if not re.fullmatch(r"bl_[A-Za-z0-9_]+", args.cvar):
-        parser.error("--cvar must match bl_[A-Za-z0-9_]+")
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", args.cvar):
+        parser.error("--cvar must be an identifier")
     cvar_types = load_cvar_types()
     if args.cvar not in cvar_types:
-        parser.error("--cvar is not a declared and defined project CVAR")
+        parser.error("--cvar is not a declared and defined project or SDK CVAR")
     if "\n" in args.treatment_value or "\r" in args.treatment_value:
         parser.error("--treatment-value must be a single-line TOML value")
     try:
         parsed_treatment = tomllib.loads("ab_value = " + args.treatment_value)["ab_value"]
     except (tomllib.TOMLDecodeError, ValueError) as exc:
         parser.error("--treatment-value is not one valid TOML value: {}".format(exc))
-    if cvar_types[args.cvar] == "bool" and not isinstance(parsed_treatment, bool):
-        parser.error("--treatment-value must be true or false for this CVAR")
+    value_error = treatment_value_error(cvar_types[args.cvar], parsed_treatment)
+    if value_error:
+        parser.error("--treatment-value " + value_error)
     if args.gp_times.strip() and not re.fullmatch(
             r"[0-9]+(?:\.[0-9]+)?(?:[\s,]+[0-9]+(?:\.[0-9]+)?)*",
             args.gp_times.strip()):

@@ -101,3 +101,21 @@ patch --forward --fuzz=0 -d "$sdk" -p1 \
 
 Rebuild the host `rexglue` code generator after applying it; the prebuilt
 `out/linux-amd64/rexglue` is 0.10.0 and will not emit the new forms.
+
+## Pipeline-pressure diagnostics (09, apply last)
+
+`09-vulkan-pipeline-pressure.patch` adds the init-only
+`vulkan_pipeline_pressure_log` CVAR (default false). When enabled, it logs the
+effective pipeline-thread count, stored-pipeline preload duration, and a bounded
+sample of asynchronous queue depth and compile latency. It does not change
+pipeline scheduling or image output.
+
+```sh
+sdk=${REXSDK_DIR:-tools/rexglue-sdk-android}
+patch --dry-run --forward --fuzz=0 -d "$sdk" -p1 \
+  < android/patches/09-vulkan-pipeline-pressure.patch
+patch --forward --fuzz=0 -d "$sdk" -p1 \
+  < android/patches/09-vulkan-pipeline-pressure.patch
+```
+
+Rebuild the Android runtime after applying it.

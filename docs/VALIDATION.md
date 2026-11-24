@@ -4183,3 +4183,63 @@ Continues the entry above. Same device/build line, frameskip fast path.
   tid6's `[streamtick]` state-byte-22 spin (completion plan runs 31/32) was
   still present and is a symptom, not this soft-lock's gate. APK
   `6ae5a2e9…99e531c`, installed `16:25:19`.
+
+### 2026-11-24: codegen hardening and pipeline-thread ABBA
+
+- **Forced codegen validation:** `android/codegen_goty.sh --force` completed
+  with the new `tools/codegen_postprocess.py` pass: 23 unresolved conditional
+  branches and 5 unresolved self-loops were repaired only when their labels
+  belonged to the same generated function. Final checks reported 0 unresolved
+  stubs and 0 direct `__imp__sub_*` hook bypasses across 300 partitions and 28
+  guest hooks. Only 5 generated files changed after timestamp preservation.
+- **Pipeline-pressure instrumentation:** `android/patches/09-vulkan-pipeline-pressure.patch`
+  adds the bounded `vulkan_pipeline_pressure_log` CVAR. It records effective
+  compilation threads, stored-pipeline preload duration, and sampled async
+  queue/compile metrics without changing scheduling.
+- **Device ABBA (`30c1f958`, Turnip Adreno 660, API 1.3.359, APK
+  `9632ceed3eb188404e27642725f89c4656a8326822f06a88d639e91d42586565`):**
+  control used the baseline auto policy (`-1` -> 6 threads); treatment used
+  `vulkan_pipeline_creation_threads=1`. Both arms had
+  `async_shader_compilation=false`, so this compares the 919-pipeline stored
+  preload rather than runtime async compilation.
+  - Control preload: 14.55 s and 14.88 s; treatment preload: 47.13 s and
+    47.15 s. One thread was about 3.2x slower.
+  - All 4/4 runs passed title -> MAIN MENU -> Class Select -> Confirm Character
+    -> blue Windshear intro. No `VK_ERROR_DEVICE_LOST`, fatal signal, or new
+    `MISSING_FUNC` occurred in this campaign.
+  - The original device TOML was restored byte-for-byte
+    (`b8dbce0b935a6a344009e7f29294cf9c613f51204665422a0e5bc11436e5ef99`).
+- **Decision:** retain the default auto pipeline-thread policy. The one-thread
+  treatment showed no reliability benefit in four runs and materially increased
+  boot time. Rare fence-loss behavior remains unproven by this sample size.
+
+### 2026-11-24: selective thread-placement gameplay-HUD ABBA
+
+- **Policy:** replaced the fixed middle-cluster pinning experiment with opt-in
+  `bl_thread_placement`. The monitor discovers the process's allowed CPUs and
+  slowest cluster from sysfs, then moves only named light helpers (`XMA Decoder`,
+  `Audio Worker`, `Audio bomba`, `Vulkan Storage`) to little cores. Critical game,
+  renderer, streaming, and pipeline threads remain schedulable; children that
+  inherit a little-core mask but are not on the list are restored to the process
+  set. Offline policy tests cover homogeneous/unknown CPUs, prefix matching,
+  little-core moves, no-op cases, and restoration.
+- **Two ABBA campaigns (`30c1f958`, Turnip R5, `TARGET=gameplay-hud`, observations
+  at +30/+60 s):** treatment set `bl_thread_placement=true`; control omitted it.
+  Across eight runs, treatment passed 4/4 and control passed 3/4. The single
+  control failure was a real post-MegaIntro `WATCHDOGSLEEP tid=6
+  caller_lr=824D8B0C` hang with placement off, not a harness/classifier failure.
+  A full repeat campaign then passed 4/4.
+- **Observed placement:** each treatment run logged `allowed=ff little=f` and
+  moved two short-lived `Audio bomba` threads. No XMA Decoder, Audio Worker, or
+  Vulkan Storage thread was seen during these runs. No `VK_ERROR_DEVICE_LOST`,
+  fatal signal, or new `MISSING_FUNC` occurred in either campaign.
+- **Timing:** stored-pipeline preload remained ~14.6–15.3 s in both arms; there
+  was no measurable boot-time benefit. The original device TOML was restored
+  byte-for-byte after both campaigns.
+- **Verifier correction:** missing milestone screenshots after a timeout/crash
+  are now outcome reasons rather than infrastructure failures. The failed
+  control re-verifies as `FAIL` with an empty `infrastructure_reasons` list, so
+  future ABBA summaries count it as a valid negative run.
+- **Decision:** keep `bl_thread_placement=false` by default. Four treatment runs
+  show no regression, but the sample is too small and the policy affected too
+  few threads to demonstrate a performance or reliability benefit.

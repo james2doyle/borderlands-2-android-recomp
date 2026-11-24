@@ -103,9 +103,9 @@ REXCVAR_DEFINE_BOOL(bl_content_root_intern, true, kCategory,
                     "Intern XamContentCreate* root names to fix the deferred string_view use-after-scope")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
-REXCVAR_DEFINE_BOOL(bl_thread_pin_middle, false, kCategory,
-                    "Pin game threads to the middle CPU cluster (Android sched_setaffinity)")
-    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(bl_thread_placement, false, kCategory,
+                    "Move named light helper threads to the little CPU cluster (Android)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 REXCVAR_DEFINE_BOOL(bl_ue3_names, false, kCategory,
                     "Resolve UE3 object/FFrame names through GNames in the load-fail probes")

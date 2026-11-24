@@ -46,19 +46,31 @@ reused evidence is rejected rather than treated as current.
   device. Use the manifest, not just the newest log, when diagnosing a run.
 - `verify_run.sh` - converts a completed gameplay run into an explicit verdict using
   `run_result.json`, required milestones, screenshots, config restoration, and a complete
-  run-log manifest. Legacy directories without a verdict are reported UNVERIFIED, never passed.
+  run-log manifest. Missing screenshots after a timeout/crash are outcome evidence, not
+  infrastructure failure; a passing run still requires every mandatory screenshot.
+  Legacy directories without a verdict are reported UNVERIFIED, never passed.
   Use `--baseline <log-or-run-dir>` to fail on newly introduced MISSING_FUNC addresses; without
   a baseline, existing/expected addresses remain diagnostics rather than automatic regressions.
 - `ab_test.py` - repeated one-CVAR control/treatment pairs with ABBA ordering, identical input
   and observation settings, isolated run directories, config/APK-drift checks, and milestone
-  distributions. CVAR names/types are checked against `src/borderlands_cvars.*`, and the
+  distributions. Project `bl_*` and typed SDK CVARs are accepted; names and value types are
+  checked against `src/borderlands_cvars.*` and the Android SDK sources. The
   installed device APK must match `build/android/borderlands.apk`. Example:
   `python3 -B tools/ab_test.py --cvar bl_a29d08_full --treatment-value false --pairs 2 --out
-  /tmp/ab_a29d08`. Pair count must be even; two pairs execute control, treatment,
+  /tmp/ab_a29d08`. Use `--target gameplay-hud --gp-times "30 60" --duration 120`
+  for runtime placement/audio comparisons. Pair count must be even; two pairs execute control, treatment,
   treatment, control. Only treatment applies the named override, and parsed configs must differ
   in exactly that key. `summary.json` separates experiment outcomes from infrastructure validity;
   outer harness timeouts, invalid records, and incomplete cleanup/log collection invalidate the
-  campaign. Navigator timeouts remain valid negative outcomes.
+  campaign. Navigator timeouts remain valid negative outcomes. For boot pipeline pressure,
+  apply `android/patches/09-vulkan-pipeline-pressure.patch`, rebuild, then compare the default
+  auto thread count with one compiler thread:
+  `python3 -B tools/ab_test.py --cvar vulkan_pipeline_creation_threads --treatment-value 1 --pairs 2 --cooldown 90 --out /tmp/ab_pipeline_threads`.
+  The harness enables `vulkan_pipeline_pressure_log=true` in both arms; inspect
+  `[pipeline-pressure]` lines alongside `VK_ERROR_DEVICE_LOST` and milestone timing.
+  After the campaign, `python3 -B tools/summarize_pipeline_pressure.py <outdir>`
+  groups thread counts, preload duration, queue depth, compile latency, and
+  device-loss evidence by role; `--json` emits the full per-run data.
 - `touch_log_to_adb.py` - converts `[borderlands][touch]` lines (recorded with
   `bl_touch_input_log = true` in `borderlands.toml`) into deterministic
   `adb shell input` replay scripts using `mnk_mode` keybindings. Run
@@ -69,6 +81,30 @@ reused evidence is rejected rather than treated as current.
 - `test_android_harness.py` - offline fake-ADB integration tests for the full shell lifecycle:
   successful verdicts, stale stage-two output, launch-config tampering, restore failure, and
   reused-output rejection. Run `TMPDIR=/tmp python3 -B tools/test_android_harness.py -v`.
+
+## Generated-code checks
+
+- `codegen_postprocess.py patch <generated-dir>` repairs unresolved branch and
+  self-loop stubs only when the destination label is inside the same generated
+  function. `--check` fails without writing if a repair or unresolved stub remains.
+- `codegen_postprocess.py audit-hooks --source src --check <generated-dir>` fails
+  when a direct `__imp__sub_*` call bypasses a project `REX_HOOK_RAW(sub_*)` hook.
+  `--write` routes those calls through the overridable symbol. The Android codegen
+  wrapper runs both checks after codegen and registry splitting.
+- `codegen_fingerprint.py --root . --manifest <manifest> --rexglue <binary> --out
+  <generated-dir> --check` skips codegen only when the XEX, manifest/includes,
+  generator, SDK codegen inputs, and post-processing scripts are unchanged.
+  `--write` records the successful fingerprint; `android/codegen_goty.sh --force`
+  bypasses the check.
+- `TMPDIR=/tmp/opencode python3 -B tools/test_codegen_postprocess.py -v` runs
+  synthetic red/green tests for same-function repair, idempotence, hook discovery,
+  bypass detection, and rewrite behavior without game data or the SDK.
+- `TMPDIR=/tmp/opencode python3 -B tools/test_codegen_fingerprint.py -v` runs
+  synthetic tests for stable hashes and invalidation after manifest, generator,
+  SDK, script, or required-output changes.
+- `TMPDIR=/tmp/opencode python3 -B tools/test_summarize_pipeline_pressure.py -v`
+  runs synthetic tests for pressure-metric parsing, duplicate-log suppression,
+  and role grouping.
 
 ## XEX identity
 

@@ -119,6 +119,27 @@ stock comparison, stop the app, back up and temporarily move both the ZIP and
 the private `files/drivers/turnip/libvulkan_freedreno.so`, and verify the loaded
 driver in the Vulkan log. Do not clear app data to switch drivers.
 
+## Performance experiments
+
+- `vulkan_pipeline_creation_threads` controls Vulkan pipeline compilation
+  concurrency (`-1` auto, `0` synchronous, positive values cap worker threads).
+- `vulkan_pipeline_pressure_log=true` enables bounded queue-depth and compile
+  latency logs after applying `patches/09-vulkan-pipeline-pressure.patch`.
+- `bl_thread_placement=true` moves only named light helper threads to the
+  sysfs-detected little CPU cluster. It does not pin the game, renderer,
+  streaming, or pipeline threads.
+
+Use the one-CVAR ABBA runner for device comparisons, for example:
+
+```sh
+python3 -B tools/ab_test.py \
+  --cvar vulkan_pipeline_creation_threads --treatment-value 1 \
+  --pairs 2 --cooldown 90 --out /tmp/ab_pipeline_threads
+```
+
+The harness enables pipeline-pressure logging in both arms and restores the
+original device TOML afterward.
+
 ## Current menu graphics
 
 With the clean-EDRAM test settings and the BC1 rebind workaround above, the

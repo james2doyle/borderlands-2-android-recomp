@@ -564,12 +564,15 @@ def verify(out_dir, root, baseline=None, required_milestones=DEFAULT_MILESTONES,
         "baseline has no readable logs", "generated function", "snapshot",
         "unknown CVAR", "required_milestones must be",
     )
+    run_status = _key(result.get("status", "")) if result else ""
     def structural(reason):
         if (reason.startswith("run_result status=") and "harness_error" not in reason):
             return False
         if reason.startswith("required milestone") or "crash/fatal" in reason:
             return False
         if reason == "harness timeout":
+            return False
+        if "mandatory screenshot" in reason and run_status not in PASS_STATUSES:
             return False
         return any(token in reason for token in structural_tokens)
     infrastructure_reasons = [reason for reason in reasons if structural(reason)]
@@ -732,6 +735,19 @@ def _self_tests():
                 (out / "events.log").write_text(
                     "VK_ERROR_DEVICE_LOST\n", encoding="utf-8")
                 self.assertEqual(self.check(out), 1)
+
+        def test_timeout_missing_screenshots_are_outcome_not_infrastructure(self):
+            with tempfile.TemporaryDirectory() as temporary:
+                out = self.fixture(temporary, status="timeout",
+                                   milestones=["title", "main_menu"])
+                for path in out.glob("*.png"):
+                    path.unlink()
+                self.assertEqual(self.check(out), 1)
+                verdict = json.loads((out / "verdict.json").read_text())
+                self.assertTrue(any("mandatory screenshot" in reason
+                                    for reason in verdict["reasons"]))
+                self.assertFalse(any("mandatory screenshot" in reason
+                                     for reason in verdict["infrastructure_reasons"]))
 
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(VerifierTests)
     result = unittest.TextTestRunner(verbosity=2).run(suite)

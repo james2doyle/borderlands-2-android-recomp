@@ -1,0 +1,66 @@
+--- a/src/graphics/vulkan/pipeline_cache.cpp
++++ b/src/graphics/vulkan/pipeline_cache.cpp
+@@ -14,0 +15 @@
++#include <chrono>
+@@ -61,0 +63,4 @@
++REXCVAR_DEFINE_BOOL(vulkan_pipeline_pressure_log, false, "GPU/Vulkan",
++                    "Log a bounded sample of Vulkan pipeline queue depth and compile latency")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++
+@@ -430,0 +436,8 @@
++    if (REXCVAR_GET(vulkan_pipeline_pressure_log)) {
++      REXGPU_INFO("[pipeline-pressure] configured_threads={} effective_threads={} logical_cpus={}",
++                  REXCVAR_GET(vulkan_pipeline_creation_threads), creation_thread_count,
++                  logical_processor_count);
++    }
++  } else if (REXCVAR_GET(vulkan_pipeline_pressure_log)) {
++    REXGPU_INFO("[pipeline-pressure] configured_threads=0 effective_threads=0 logical_cpus={}",
++                logical_processor_count);
+@@ -676,0 +690 @@
++    const auto startup_creation_start = std::chrono::steady_clock::now();
+@@ -744,0 +759,8 @@
++    if (REXCVAR_GET(vulkan_pipeline_pressure_log)) {
++      const double elapsed_ms = std::chrono::duration<double, std::milli>(
++                                    std::chrono::steady_clock::now() - startup_creation_start)
++                                    .count();
++      REXGPU_INFO("[pipeline-pressure] stored_pipelines={} created={} threads={} elapsed_ms={:.2f}",
++                  pipeline_creations.size(), created_pipeline_count.load(),
++                  creation_thread_count, elapsed_ms);
++    }
+@@ -1229,0 +1252,2 @@
++        size_t queued_depth = 0;
++        size_t busy_threads = 0;
+@@ -1232,0 +1257,11 @@
++          queued_depth = creation_queue_.size();
++          busy_threads = creation_threads_busy_;
++        }
++        if (REXCVAR_GET(vulkan_pipeline_pressure_log)) {
++          static std::atomic<uint32_t> logged_queues{0};
++          if (logged_queues.fetch_add(1, std::memory_order_relaxed) < 32) {
++            REXGPU_INFO(
++                "[pipeline-pressure] queued vs={:016X} ps={:016X} depth={} busy={}",
++                description.vertex_shader_hash, description.pixel_shader_hash, queued_depth,
++                busy_threads);
++          }
+@@ -3630,0 +3666 @@
++    size_t queued_depth_after_pop = 0;
+@@ -3646,0 +3683 @@
++      queued_depth_after_pop = creation_queue_.size();
+@@ -3648,0 +3686,2 @@
++    const bool pressure_log = REXCVAR_GET(vulkan_pipeline_pressure_log);
++    const auto compile_start = std::chrono::steady_clock::now();
+@@ -3649,0 +3689,14 @@
++    if (pressure_log) {
++      static std::atomic<uint32_t> logged_compiles{0};
++      if (logged_compiles.fetch_add(1, std::memory_order_relaxed) < 32) {
++        const double elapsed_ms = std::chrono::duration<double, std::milli>(
++                                      std::chrono::steady_clock::now() - compile_start)
++                                      .count();
++        const PipelineDescription& description = creation_arguments.pipeline->first;
++        REXGPU_INFO(
++            "[pipeline-pressure] compiled thread={} vs={:016X} ps={:016X} elapsed_ms={:.2f} "
++            "created={} depth_after_pop={}",
++            thread_index, description.vertex_shader_hash, description.pixel_shader_hash,
++            elapsed_ms, created, queued_depth_after_pop);
++      }
++    }

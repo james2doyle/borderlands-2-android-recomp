@@ -59,8 +59,9 @@ REXCVAR_DECLARE(bool, bl_workqueue_kick);
 REXCVAR_DECLARE(bool, bl_input_lock);
 // Intern XamContentCreate* root names into process-lifetime storage.
 REXCVAR_DECLARE(bool, bl_content_root_intern);
-// Pin game threads to the middle CPU cluster (Android only). Default off.
-REXCVAR_DECLARE(bool, bl_thread_pin_middle);
+// Move only named light helper threads to the little CPU cluster (Android).
+// Critical game, renderer, streaming, and pipeline threads stay schedulable.
+REXCVAR_DECLARE(bool, bl_thread_placement);
 // Resolve UE3 object/FFrame names through GNames in the load-fail probes.
 REXCVAR_DECLARE(bool, bl_ue3_names);
 // Log edge-triggered UE3 engine/HUD readiness from AWillowHUD::execGetHUDMovie.

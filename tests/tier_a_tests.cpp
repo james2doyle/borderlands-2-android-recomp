@@ -32,15 +32,6 @@ std::string ShowVal(std::string_view value) { return "'" + std::string(value) + 
 
 std::string ShowVal(const char* value) { return ShowVal(std::string_view(value)); }
 
-std::string ShowVal(const std::vector<int>& value) {
-  std::string out = "[";
-  for (size_t i = 0; i < value.size(); ++i) {
-    if (i != 0) out += ",";
-    out += std::to_string(value[i]);
-  }
-  return out + "]";
-}
-
 template <typename T, std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<T, bool>, int> = 0>
 std::string ShowVal(T value) {
   return std::to_string(value);
@@ -270,23 +261,33 @@ void TestFieldAddress() {
 // CPU pinning policy (thread_affinity.cpp)
 // ---------------------------------------------------------------------------
 
-void TestMiddleClusterCpus() {
-  using borderlands::MiddleClusterCpus;
-  std::vector<int> cpus;
+void TestThreadPlacementPolicy() {
+  using borderlands::AffinityAction;
+  using borderlands::CpuCapacity;
+  using borderlands::DecideThreadPlacement;
+  using borderlands::LittleCoreMask;
+  using borderlands::MatchesThreadPrefix;
 
-  CHECK(MiddleClusterCpus(8, cpus));
-  CHECK_EQ(cpus, (std::vector<int>{3, 4, 5, 6}));
-  CHECK(MiddleClusterCpus(7, cpus));
-  CHECK_EQ(cpus, (std::vector<int>{3, 4, 5, 6}));
-  CHECK(MiddleClusterCpus(6, cpus));
-  CHECK_EQ(cpus, (std::vector<int>{1, 2, 3, 4, 5}));
-  CHECK(MiddleClusterCpus(2, cpus));
-  CHECK_EQ(cpus, (std::vector<int>{1}));
+  const std::vector<CpuCapacity> cpus = {
+      {0, 100}, {1, 200}, {2, 300}, {3, 300},
+  };
+  CHECK_EQ(LittleCoreMask(cpus, 0xFull), uint64_t{0x1});
+  CHECK_EQ(LittleCoreMask(cpus, 0x1ull), uint64_t{0});
+  CHECK_EQ(LittleCoreMask({{0, 100}, {1, 100}}, 0x3ull), uint64_t{0});
+  CHECK_EQ(LittleCoreMask({{0, 0}, {1, 100}}, 0x3ull), uint64_t{0});
 
-  CHECK_EQ(MiddleClusterCpus(1, cpus), false);
-  CHECK_EQ(cpus, (std::vector<int>{}));
-  CHECK_EQ(MiddleClusterCpus(0, cpus), false);
-  CHECK_EQ(cpus, (std::vector<int>{}));
+  constexpr std::string_view kLight = "XMA Decoder, Audio Worker, , Vulkan Storage";
+  CHECK(MatchesThreadPrefix("XMA Decoder", kLight));
+  CHECK(MatchesThreadPrefix("Audio Worker (F8000014)", kLight));
+  CHECK(MatchesThreadPrefix("Vulkan Storage", kLight));
+  CHECK_EQ(MatchesThreadPrefix("Vulkan Pipelines", kLight), false);
+  CHECK_EQ(MatchesThreadPrefix("", kLight), false);
+
+  CHECK(DecideThreadPlacement("XMA Decoder", kLight, 0x1ull, 0xFull) == AffinityAction::kLittle);
+  CHECK(DecideThreadPlacement("XMA Decoder", kLight, 0x1ull, 0x1ull) == AffinityAction::kNone);
+  CHECK(DecideThreadPlacement("GPU Commands", kLight, 0x1ull, 0xFull) == AffinityAction::kNone);
+  CHECK(DecideThreadPlacement("GPU Commands", kLight, 0x1ull, 0x1ull) == AffinityAction::kRestore);
+  CHECK(DecideThreadPlacement("XMA Decoder", kLight, 0x0ull, 0xFull) == AffinityAction::kNone);
 }
 
 // ---------------------------------------------------------------------------
@@ -339,7 +340,7 @@ int main() {
   TestRewriteEmptyMovieBasename();
   TestRewriteMenuMap();
   TestFieldAddress();
-  TestMiddleClusterCpus();
+  TestThreadPlacementPolicy();
   TestShouldClearMovieActive();
   TestSyncSkipFrameTarget();
 

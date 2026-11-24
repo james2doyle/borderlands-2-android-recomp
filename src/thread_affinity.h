@@ -1,16 +1,14 @@
-// borderlands - optional game-thread CPU pinning (ff13-lr-recomp lesson).
+// borderlands - optional selective Android thread placement.
 //
-// Off by default. When bl_thread_pin_middle is true, pins the calling thread
-// (and, by inheritance, game threads spawned after OnPostInitLogging) to the
-// middle CPU cluster (cpus 3-6): skips the prime tier and the little cores.
-// Matches the measured ff13 win (title judder gone, battle slow frames cut).
-// Android-only effect; other platforms log and no-op.
+// Off by default. When bl_thread_placement is true, named light helper threads
+// are moved to the slowest CPU cluster reported by sysfs. Critical game,
+// renderer, streaming, and pipeline threads are left to the scheduler.
 #pragma once
 
 namespace borderlands {
 
-// Applies the affinity policy selected by bl_thread_pin_middle. Safe to call
-// more than once; logs once per process.
+// Starts the placement monitor once. Safe to call more than once; non-Android
+// platforms log and no-op.
 void ApplyThreadAffinity();
 
 }  // namespace borderlands

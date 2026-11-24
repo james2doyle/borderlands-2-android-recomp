@@ -141,10 +141,10 @@ if [ -n "$BL_TEST_CVAR" ] || [ -n "$BL_TEST_VALUE" ]; then
         echo "BL_TEST_CVAR and BL_TEST_VALUE must be supplied together" >&2
         exit 2
     fi
-    [[ "$BL_TEST_CVAR" =~ ^bl_[A-Za-z0-9_]+$ ]] || { echo "invalid BL_TEST_CVAR" >&2; exit 2; }
+    [[ "$BL_TEST_CVAR" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "invalid BL_TEST_CVAR" >&2; exit 2; }
 fi
 
-ASSIGN=(--assign bl_intro_frameskip=true --assign bl_a29d08_full=true --assign mnk_mode=true)
+ASSIGN=(--assign bl_intro_frameskip=true --assign bl_a29d08_full=true --assign mnk_mode=true --assign vulkan_pipeline_pressure_log=true --assign audio_volcado_s=0)
 [ -z "$BL_TEST_CVAR" ] || ASSIGN+=(--assign "$BL_TEST_CVAR=$BL_TEST_VALUE")
 python3 -B "$ROOT/tools/android_cvar.py" --input "$OUT/config.before.toml" --output "$OUT/config.effective.toml" "${ASSIGN[@]}" || exit 2
 adb "${ADB_ARGS[@]}" push "$OUT/config.effective.toml" "$TOML" >/dev/null || exit 2
