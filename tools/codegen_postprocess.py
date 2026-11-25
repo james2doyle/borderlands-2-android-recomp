@@ -33,6 +33,10 @@ DIRECT_ORIGINAL_CALL_RE = re.compile(
     r"(?<![A-Za-z0-9_])__imp__(?P<symbol>sub_[0-9A-Fa-f]{8})\(ctx,\s*base\);"
 )
 
+BRANCH_MARKER = 'REX_FATAL("Unresolved branch from '
+SELF_LOOP_MARKER = "// FATAL: unresolved function "
+DIRECT_ORIGINAL_CALL_MARKER = "__imp__sub_"
+
 
 @dataclass(frozen=True)
 class PatchSummary:
@@ -79,13 +83,13 @@ def _function_blocks(lines: list[str]) -> list[tuple[str, int, int]]:
     start: int | None = None
     name = ""
     for index, line in enumerate(lines):
-        stripped = line.rstrip("\r\n")
-        match = FUNCTION_START_RE.match(stripped)
-        if match:
-            if start is not None:
-                raise ValueError(f"nested generated function at line {index + 1}")
-            start, name = index, match.group(1).upper()
-        elif start is not None and stripped == "}":
+        if line.startswith("DEFINE_REX_FUNC(sub_"):
+            match = FUNCTION_START_RE.match(line)
+            if match:
+                if start is not None:
+                    raise ValueError(f"nested generated function at line {index + 1}")
+                start, name = index, match.group(1).upper()
+        elif start is not None and line in ("}", "}\n", "}\r\n"):
             blocks.append((name, start, index + 1))
             start = None
     if start is not None:
@@ -97,7 +101,12 @@ def _normalize_symbol(symbol: str) -> str:
     return "sub_" + symbol[4:].upper()
 
 
-def _patch_function(block: str) -> tuple[str, int, int]:
+def _patch_function(block: str) -> tuple[str, int, int, int]:
+    has_branch = BRANCH_MARKER in block
+    has_self_loop = SELF_LOOP_MARKER in block
+    if not has_branch and not has_self_loop:
+        return block, 0, 0, 0
+
     labels = {label.upper() for label in LABEL_RE.findall(block)}
     branches = 0
     self_loops = 0
@@ -118,15 +127,21 @@ def _patch_function(block: str) -> tuple[str, int, int]:
         self_loops += 1
         return f'{match.group("indent")}// b 0x{target}\n{match.group("indent")}goto loc_{target};\n'
 
-    patched = BRANCH_RE.sub(replace_branch, block)
-    patched = SELF_LOOP_RE.sub(replace_self_loop, patched)
-    return patched, branches, self_loops
+    patched = BRANCH_RE.sub(replace_branch, block) if has_branch else block
+    if has_self_loop:
+        patched = SELF_LOOP_RE.sub(replace_self_loop, patched)
+    unresolved = 0
+    if has_branch:
+        unresolved += len(BRANCH_RE.findall(patched))
+    if has_self_loop:
+        unresolved += len(SELF_LOOP_RE.findall(patched))
+    return patched, branches, self_loops, unresolved
 
 
 def patch_unresolved_branches(generated_dir: Path, *, dry_run: bool = False) -> PatchSummary:
     """Repair unresolved branches only when their label is in the same function."""
     files = _recomp_files(generated_dir)
-    files_changed = branches_patched = self_loops_patched = 0
+    files_changed = branches_patched = self_loops_patched = unresolved_remaining = 0
 
     for path in files:
         original = _read_text(path)
@@ -134,7 +149,8 @@ def patch_unresolved_branches(generated_dir: Path, *, dry_run: bool = False) -> 
         blocks = _function_blocks(lines)
         for _, start, end in reversed(blocks):
             block = "".join(lines[start:end])
-            patched, branches, self_loops = _patch_function(block)
+            patched, branches, self_loops, unresolved = _patch_function(block)
+            unresolved_remaining += unresolved
             if patched != block:
                 lines[start:end] = patched.splitlines(keepends=True)
                 branches_patched += branches
@@ -144,11 +160,6 @@ def patch_unresolved_branches(generated_dir: Path, *, dry_run: bool = False) -> 
             files_changed += 1
             if not dry_run:
                 _write_text_atomic(path, updated)
-
-    unresolved_remaining = 0
-    for path in files:
-        text = _read_text(path)
-        unresolved_remaining += len(BRANCH_RE.findall(text)) + len(SELF_LOOP_RE.findall(text))
 
     return PatchSummary(
         files_scanned=len(files),
@@ -174,6 +185,8 @@ def find_hook_bypasses(generated_dir: Path, hooks: set[str]) -> list[HookBypass]
     bypasses: list[HookBypass] = []
     for path in _recomp_files(generated_dir):
         text = _read_text(path)
+        if DIRECT_ORIGINAL_CALL_MARKER not in text:
+            continue
         for match in DIRECT_ORIGINAL_CALL_RE.finditer(text):
             symbol = _normalize_symbol(match.group("symbol"))
             if symbol not in hooks:
@@ -191,6 +204,8 @@ def rewrite_hook_bypasses(
 
     for path in files:
         original = _read_text(path)
+        if DIRECT_ORIGINAL_CALL_MARKER not in original:
+            continue
 
         def replace(match: re.Match[str]) -> str:
             nonlocal calls_rewritten

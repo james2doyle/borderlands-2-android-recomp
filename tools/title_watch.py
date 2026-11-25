@@ -3,8 +3,9 @@
 
 Why: menu reach through the attract reel is erratic. The one screen that must
 be acted on is the static BL2 logo title card; every other screen (intro/attract
-video, transitions) must be left alone, and the menu must NEVER receive a press
-(NEW GAME is highlighted). This watches screencaps and sends START as a
+video, transitions) must be left alone, and the menu must never receive a
+START press; gameplay_watch.py handles CONTINUE/NEW GAME selection afterward.
+This watches screencaps and sends START as a
 sustained keyboard keyevent (mnk_mode keybind_start = Enter) only on the title
 signature. A quick Enter keyevent is not enough on this build; START must be
 held past the platform long-press timeout. No touch coordinates are used.
@@ -301,7 +302,7 @@ def main():
                     return 2
                 im.save(os.path.join(args.out, "final_candidate.png"))
                 print("stable non-title screen after a press -> final_candidate.png", flush=True)
-                print("VERIFY BY EYE: menu must show MAIN MENU text (NEW GAME is highlighted).",
+                print("VERIFY BY EYE: menu must show MAIN MENU text; CONTINUE or NEW GAME may be highlighted.",
                       flush=True)
                 return 0
         else:
@@ -317,7 +318,7 @@ def main():
                     return 2
                 im.save(os.path.join(args.out, "final_candidate.png"))
                 print("band/menu signature after a press -> final_candidate.png", flush=True)
-                print("VERIFY BY EYE: menu must show MAIN MENU text (NEW GAME is highlighted).",
+                print("VERIFY BY EYE: menu must show MAIN MENU text; CONTINUE or NEW GAME may be highlighted.",
                       flush=True)
                 return 0
         else:

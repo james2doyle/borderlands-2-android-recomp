@@ -87,6 +87,12 @@ class ScreenFeatures:
     class_cyan: float
     confirm_yellow: float
     blue_red: float
+    preview_red_bias: float = 0.0
+    preview_luma_std: float = 0.0
+
+    @property
+    def continue_selected(self):
+        return self.preview_red_bias > -5.0 or self.preview_luma_std > 31.0
 
 
 @dataclass(frozen=True)
@@ -119,6 +125,10 @@ def observe(im):
      luma, mean_luma) = title_watch.features(im)
     small = im.resize((title_watch.SHOT_W, title_watch.SHOT_H))
     means = ImageStat.Stat(small).mean
+    w, h = im.size
+    preview = im.crop((int(0.35 * w), int(0.25 * h), int(0.75 * w), int(0.85 * h)))
+    preview_means = ImageStat.Stat(preview).mean
+    preview_luma_std = ImageStat.Stat(preview.convert("L")).stddev[0]
     features = ScreenFeatures(
         warm_center=center,
         warm_outer=outer,
@@ -130,6 +140,8 @@ def observe(im):
         class_cyan=fraction(im, (0.72, 0.055, 0.87, 0.15), light_cyan),
         confirm_yellow=fraction(im, (0.14, 0.29, 0.35, 0.38), yellow),
         blue_red=means[2] - means[0],
+        preview_red_bias=preview_means[0] - preview_means[2],
+        preview_luma_std=preview_luma_std,
     )
     return Observation(classify_features(features), features, luma)
 
@@ -138,13 +150,13 @@ def classify_features(f):
     if title_watch.is_title(f.warm_center, f.warm_outer,
                             f.cyan_center, f.cyan_outer):
         return "title"
-    # NEW GAME's yellow selection is unique to the main menu; check it before
-    # the noisier cyan ROI so a bright backdrop cannot promote it to CLASS SELECT.
-    if f.menu_yellow > 0.04 and f.class_cyan >= 0.05 and f.confirm_yellow < 0.20:
+    # The menu's yellow selection is unique to MAIN MENU; check it before the
+    # noisier cyan ROI so a bright backdrop cannot promote it to CLASS SELECT.
+    if f.menu_yellow > 0.015 and f.class_cyan >= 0.05 and f.confirm_yellow < 0.20:
         return "main_menu"
     # The CLASS SELECT title occupies this ROI on both class screens. A blue
     # intro can fill the same ROI, so reject frames with global blue dominance.
-    class_title = 0.18 <= f.class_cyan <= 0.55 and f.blue_red < 45.0
+    class_title = f.class_cyan >= 0.05 and f.blue_red < 45.0
     if class_title:
         return "confirm_character" if f.confirm_yellow > 0.07 else "class_select"
     if f.mean_luma > 170.0 and f.white_center > 0.45:
@@ -186,6 +198,15 @@ def hold_a(args):
                        timeout=max(15.0, args.a_hold_ms / 1000.0 + 10.0))
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         raise title_watch.AdbError(f"A input delivery failed: {exc}") from exc
+
+
+def press_dpad_down(args):
+    cmd = title_watch.adb_cmd(args.serial, "shell", "input", "keycombination",
+                              "-t", "120", "KEYCODE_SHIFT_LEFT", "KEYCODE_DPAD_DOWN")
+    try:
+        subprocess.run(cmd, check=True, timeout=15.0)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        raise title_watch.AdbError(f"DPAD DOWN input delivery failed: {exc}")
 
 
 def move_touch(serial, action, x, y):
@@ -242,6 +263,8 @@ class Navigator:
         self.milestones = []
         self.presses = []
         self.press_counts = {}
+        self.menu_downs = 0
+        self.new_game_armed = False
         self.last_press = 0.0
         self.confirm_pressed_at = None
         self.confirm_luma = None
@@ -557,6 +580,28 @@ class Navigator:
             self.finish("timeout", "title watcher did not produce a menu candidate")
         return self.write_result()
 
+    def move_off_continue(self):
+        if self.menu_downs >= 1 or self.new_game_armed:
+            self.finish("stuck", "NEW GAME selection was already armed; refusing another menu step")
+            return False
+        self.menu_downs += 1
+        self.last_press = time.monotonic()
+        if self.args.dry_run:
+            self.event("would_press", button="DPAD_DOWN", source_state="main_menu",
+                       attempt=self.menu_downs)
+            self.new_game_armed = True
+            return True
+        try:
+            press_dpad_down(self.args)
+        except title_watch.AdbError as exc:
+            self.event("input_error", error=str(exc))
+            self.finish("harness_error", str(exc))
+            return False
+        self.new_game_armed = True
+        self.event("press", button="DPAD_DOWN", source_state="main_menu",
+                   attempt=self.menu_downs)
+        return True
+
     def press_a(self, state):
         count = self.press_counts.get(state, 0)
         if count >= self.args.max_presses_per_state:
@@ -708,6 +753,14 @@ class Navigator:
                 path = self.out / STATE_FILE["post_confirm"]
                 im.save(path)
                 self.last_shot = str(path)
+
+            if (current.state == "main_menu" and current.features.continue_selected
+                    and not self.new_game_armed):
+                if not self.move_off_continue():
+                    break
+                stable_state = None
+                stable_count = 0
+                continue
 
             if current.state in ("main_menu", "class_select", "confirm_character"):
                 state_rank = STATE_RANK[current.state]

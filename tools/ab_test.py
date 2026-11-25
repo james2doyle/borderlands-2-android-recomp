@@ -34,6 +34,10 @@ import unittest
 from unittest import mock
 import uuid
 
+from ab_perf_verdicts import (
+    DEFAULT_IMAGE_POLICY, DEFAULT_PERFORMANCE_POLICY, evaluate_campaign,
+    read_run_performance,
+)
 from run_log_verify import (
     CRASH_STATUSES, TIMEOUT_STATUSES, canonical_milestone, parse_milestones,
 )
@@ -132,6 +136,38 @@ def abba_schedule(pairs):
     return schedule
 
 
+def performance_policy(args):
+    return {
+        **DEFAULT_PERFORMANCE_POLICY,
+        "guardrails_pct": {
+            "mean_frame_ms": args.frame_regression_pct,
+            "mean_command_cpu_ms": args.cpu_regression_pct,
+            "max_window_worst_ms": args.worst_regression_pct,
+        },
+        "noise_band_pct": args.noise_band_pct,
+        "warmup_samples": args.perf_warmup_samples,
+    }
+
+
+def image_policy(args):
+    required = {target: list(names) for target, names in
+                DEFAULT_IMAGE_POLICY["required_by_target"].items()}
+    diagnostics = {target: list(names) for target, names in
+                   DEFAULT_IMAGE_POLICY["diagnostic_by_target"].items()}
+    if args.target == "gameplay-hud":
+        observations = [float(value) for value in args.gp_times.split()]
+        if observations:
+            diagnostics[args.target] = ["gp_{:g}s.png".format(max(observations))]
+    return {
+        **DEFAULT_IMAGE_POLICY,
+        "required_by_target": required,
+        "diagnostic_by_target": diagnostics,
+        "max_mean_absolute_error": args.image_mae,
+        "max_rmse": args.image_rmse,
+        "max_dhash_distance": args.image_dhash,
+    }
+
+
 def build_plan(args, out_dir):
     schedule = abba_schedule(args.pairs)
     runs = []
@@ -178,6 +214,8 @@ def build_plan(args, out_dir):
         "capture_logcat": "1",
         "menu_only": "0",
         "required_screenshot_policy": "harness defaults; inherited overrides removed",
+        "performance_policy": performance_policy(args),
+        "image_policy": image_policy(args),
     }
     canonical = json.dumps(settings, sort_keys=True).encode("utf-8")
     return {
@@ -340,7 +378,10 @@ def compare_configs(records, original_sha256, cvar=None, treatment_value=None):
                 expected = tomllib.loads("ab_value = " + treatment_value)["ab_value"]
                 if configs["treatment"].get(cvar) != expected:
                     errors.append("treatment CVAR value does not match the requested value")
-        except (OSError, StopIteration, ValueError, TypeError) as exc:
+        except StopIteration:
+            # An incomplete campaign has no control/treatment pair to parse.
+            pass
+        except (OSError, ValueError, TypeError) as exc:
             errors.append("cannot compare parsed effective configs: " + str(exc))
     return {
         "ok": not errors,
@@ -415,7 +456,8 @@ def _classify(result, harness_exit, harness_timeout, verifier_exit, config_ok,
     return "passed"
 
 
-def _summary_text(plan, records, config_check, distribution, final_restore_ok):
+def _summary_text(plan, records, config_check, distribution, final_restore_ok,
+                  verdicts=None):
     settings = plan["settings"]
     lines = [
         "A/B CVAR: {} (treatment={}; control=baseline/common config)".format(
@@ -429,6 +471,22 @@ def _summary_text(plan, records, config_check, distribution, final_restore_ok):
     ]
     for error in config_check["errors"]:
         lines.append("  CONFIG: " + error)
+    if verdicts:
+        lines.append("Screen verdict: {} ({})".format(
+            verdicts["screen"]["status"], verdicts["screen"]["recommendation"]))
+        lines.append("Performance verdict: {}; image verdict: {}; correctness: {}".format(
+            verdicts["performance"]["status"], verdicts["images"]["status"],
+            verdicts["correctness"]["status"]))
+        for name, metric in verdicts["performance"]["metrics"].items():
+            median = metric.get("median_delta_pct")
+            lines.append("  {:<28} {} median_delta={} guardrail={}%".format(
+                name, metric["status"],
+                "n/a" if median is None else "{:+.2f}%".format(median),
+                metric["guardrail_pct"]))
+        for image in verdicts["images"]["comparisons"]:
+            if image["status"] != "pass":
+                lines.append("  IMAGE pair {} {}: {} - {}".format(
+                    image["pair"], image["name"], image["status"], image["reason"]))
     for role in ("control", "treatment"):
         data = distribution["roles"][role]
         lines.append("{}: runs={} classifications={}".format(
@@ -470,6 +528,38 @@ class DeviceConfig:
         result = self._run(["get-state"])
         if result.returncode != 0:
             raise ABError("adb device unavailable: " + result.stderr.strip())
+
+    def identity(self):
+        properties = {
+            "manufacturer": "ro.product.manufacturer",
+            "model": "ro.product.model",
+            "device": "ro.product.device",
+            "soc": "ro.soc.model",
+            "platform": "ro.board.platform",
+            "build_fingerprint": "ro.build.fingerprint",
+            "vendor_build_fingerprint": "ro.vendor.build.fingerprint",
+        }
+        identity = {"serial": self.serial}
+        for name, prop in properties.items():
+            result = self._run(["shell", "getprop", prop])
+            identity[name] = result.stdout.strip() if result.returncode == 0 else None
+        if not identity["serial"]:
+            result = self._run(["get-serialno"])
+            identity["serial"] = result.stdout.strip() if result.returncode == 0 else None
+        return identity
+
+    def driver_state(self):
+        external = "/sdcard/Android/data/{}/files/drivers".format(self.package)
+        external_listing = self._run(["shell", "ls", "-l", external])
+        private_listing = self._run(
+            ["shell", "run-as", self.package, "ls", "-l", "files/drivers/turnip"])
+        return {
+            "external_files": external_listing.stdout.strip()
+            if external_listing.returncode == 0 else None,
+            "private_files": private_listing.stdout.strip()
+            if private_listing.returncode == 0 else None,
+            "note": "Active driver identity must also be verified from runtime maps/logs.",
+        }
 
     def apk_sha256(self):
         result = self._run(["shell", "pm", "path", self.package])
@@ -688,6 +778,9 @@ def _execute_run(plan_item, args, device, original_path, original_bytes,
     infrastructure_error = harness_error or verifier_error
     classification = _classify(result, harness_exit, harness_timeout, verifier_exit,
                                config_ok, infrastructure_error)
+    performance = read_run_performance(
+        run_dir, warmup_samples=args.perf_warmup_samples,
+        min_samples=DEFAULT_PERFORMANCE_POLICY["min_samples"])
     record = {
         "schema_version": SCHEMA_VERSION,
         "pair": plan_item["pair"],
@@ -727,6 +820,7 @@ def _execute_run(plan_item, args, device, original_path, original_bytes,
         "infrastructure_error": infrastructure_error,
         "environment_changes": plan_item["environment_changes"],
         "details": result.get("details", {}),
+        "performance": performance,
     }
     _atomic_json(run_dir / "ab_result.json", record)
     print("classification={} config_ok={}".format(classification, config_ok))
@@ -851,6 +945,38 @@ def _self_tests():
             self.assertTrue(all(run["environment_changes"]["TARGET"] == "gameplay-hud"
                                 for run in plan["runs"]))
 
+        def test_performance_and_image_policies_flow_into_plan(self):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                status = main([
+                    "--cvar", "vulkan_pipeline_cache_bounds",
+                    "--treatment-value", "true", "--pairs", "2", "--dry-run",
+                    "--frame-regression-pct", "7", "--image-mae", "10",
+                ])
+            self.assertEqual(status, 0)
+            plan = json.loads(output.getvalue())
+            self.assertEqual(plan["settings"]["performance_policy"]["guardrails_pct"]
+                             ["mean_frame_ms"], 7.0)
+            self.assertEqual(plan["settings"]["image_policy"]
+                             ["max_mean_absolute_error"], 10.0)
+
+        def test_gameplay_image_policy_uses_final_observation(self):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                status = main([
+                    "--cvar", "vulkan_pipeline_cache_bounds",
+                    "--treatment-value", "true", "--pairs", "2", "--dry-run",
+                    "--target", "gameplay-hud", "--gp-times", "90 150",
+                ])
+            self.assertEqual(status, 0)
+            plan = json.loads(output.getvalue())
+            policy = plan["settings"]["image_policy"]
+            required = policy["required_by_target"]["gameplay-hud"]
+            diagnostic = policy["diagnostic_by_target"]["gameplay-hud"]
+            self.assertEqual(required, ["confirm_char.png"])
+            self.assertIn("gp_150s.png", diagnostic)
+            self.assertNotIn("gameplay_hud.png", required + diagnostic)
+
         def test_result_metadata_and_config_are_required_for_infrastructure(self):
             result = {
                 "status": "passed", "milestones": ["post_confirm"],
@@ -879,6 +1005,8 @@ def _self_tests():
 def run_campaign(args, out_dir, plan):
     device = DeviceConfig(args.adb, args.serial, args.package, out_dir)
     device.check()
+    plan["device"] = device.identity()
+    plan["driver_state"] = device.driver_state()
     device.stop_app()
     original_bytes = device.read()
     original_sha256 = _sha256_bytes(original_bytes)
@@ -930,6 +1058,9 @@ def run_campaign(args, out_dir, plan):
     complete = len(records) == len(plan["runs"])
     infrastructure_ok = _infrastructure_ok(
         complete, campaign_error, final_restore_ok, records, config_check)
+    verdicts = evaluate_campaign(
+        records, args.target, infrastructure_ok and config_check["ok"],
+        performance_policy(args), image_policy(args))
     summary = {
         "schema_version": SCHEMA_VERSION,
         "created_at": _utc_now(),
@@ -941,12 +1072,14 @@ def run_campaign(args, out_dir, plan):
         "final_config_sha256": after_sha,
         "config": config_check,
         "distribution": distribution,
+        "verdicts": verdicts,
         "records": records,
         "note": "Milestone failures are experiment outcomes; infrastructure_ok "
                 "reports whether the paired evidence is usable.",
     }
     _atomic_json(out_dir / "summary.json", summary)
-    text = _summary_text(plan, records, config_check, distribution, final_restore_ok)
+    text = _summary_text(plan, records, config_check, distribution, final_restore_ok,
+                         verdicts)
     (out_dir / "summary.txt").write_text(text, encoding="utf-8")
     print("\n" + text, end="")
     print("summary: " + str(out_dir / "summary.json"))
@@ -981,6 +1114,30 @@ def main(argv=None):
                         help=argparse.SUPPRESS)
     parser.add_argument("--cooldown", type=float, default=0,
                         help="seconds between runs")
+    parser.add_argument("--perf-warmup-samples", type=int,
+                        default=DEFAULT_PERFORMANCE_POLICY["warmup_samples"],
+                        help="post-HUD FPS windows skipped before measurement")
+    parser.add_argument("--frame-regression-pct", type=float,
+                        default=DEFAULT_PERFORMANCE_POLICY["guardrails_pct"]["mean_frame_ms"],
+                        help="allowed median paired mean-frame-time regression")
+    parser.add_argument("--cpu-regression-pct", type=float,
+                        default=DEFAULT_PERFORMANCE_POLICY["guardrails_pct"]["mean_command_cpu_ms"],
+                        help="allowed median paired command-CPU regression")
+    parser.add_argument("--worst-regression-pct", type=float,
+                        default=DEFAULT_PERFORMANCE_POLICY["guardrails_pct"]["max_window_worst_ms"],
+                        help="allowed median paired worst-window regression")
+    parser.add_argument("--noise-band-pct", type=float,
+                        default=DEFAULT_PERFORMANCE_POLICY["noise_band_pct"],
+                        help="negative paired median required to call an improvement")
+    parser.add_argument("--image-mae", type=float,
+                        default=DEFAULT_IMAGE_POLICY["max_mean_absolute_error"],
+                        help="maximum cross-arm mean absolute RGB error (0-255)")
+    parser.add_argument("--image-rmse", type=float,
+                        default=DEFAULT_IMAGE_POLICY["max_rmse"],
+                        help="maximum cross-arm RGB RMSE (0-255)")
+    parser.add_argument("--image-dhash", type=int,
+                        default=DEFAULT_IMAGE_POLICY["max_dhash_distance"],
+                        help="maximum cross-arm 64-bit perceptual-hash distance")
     parser.add_argument("--out", help="isolated campaign output directory")
     parser.add_argument("--serial", default=os.environ.get("ADB_SERIAL"),
                         help="adb serial, also exported as ADB_SERIAL")
@@ -1028,6 +1185,17 @@ def main(argv=None):
         parser.error("durations must be finite and positive; cooldown must be nonnegative")
     if args.timeout < 2 * args.duration + 30:
         parser.error("--timeout must cover both stages plus at least 30 seconds of slack")
+    if args.perf_warmup_samples < 0:
+        parser.error("--perf-warmup-samples must be nonnegative")
+    percentages = (args.frame_regression_pct, args.cpu_regression_pct,
+                   args.worst_regression_pct, args.noise_band_pct)
+    if not all(math.isfinite(value) and value >= 0 for value in percentages):
+        parser.error("performance percentages must be finite and nonnegative")
+    if not all(math.isfinite(value) and 0 <= value <= 255
+               for value in (args.image_mae, args.image_rmse)):
+        parser.error("image MAE/RMSE thresholds must be between 0 and 255")
+    if not 0 <= args.image_dhash <= 64:
+        parser.error("--image-dhash must be between 0 and 64")
     observations = [float(value) for value in re.split(r"[\s,]+", args.gp_times.strip()) if value]
     if observations and max(observations) >= args.duration:
         parser.error("--gp-times must be shorter than --duration")

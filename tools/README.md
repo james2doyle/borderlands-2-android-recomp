@@ -71,6 +71,17 @@ reused evidence is rejected rather than treated as current.
   After the campaign, `python3 -B tools/summarize_pipeline_pressure.py <outdir>`
   groups thread counts, preload duration, queue depth, compile latency, and
   device-loss evidence by role; `--json` emits the full per-run data.
+  `summary.json` also includes correctness, post-HUD performance, and cross-arm image verdicts.
+  Defaults reject median paired regressions above 5% for mean frame time/command CPU and 10% for
+  the worst FPS window; a neutral pass keeps the experimental default off. The current FPS log
+  exposes 5-second mean/worst windows, not per-frame p99, so this is not a p99 verdict. The
+  gameplay image gate compares `confirm_char.png`; the final scheduled `gp_<time>s.png` is
+  diagnostic-only because animation timing can differ. Both use RGB MAE/RMSE and a 64-bit
+  perceptual hash; animated intro/HUD frames are not pixel gates.
+- `test_ab_perf_verdicts.py` - offline tests for FPS parsing, paired deltas, guardrails, image
+  comparison, and campaign screen decisions. Run with `python3 -B tools/test_ab_perf_verdicts.py`.
+- `ab_perf_verdicts.py` - recomputes performance/image verdicts for an existing campaign and
+  writes `verdicts.json`: `python3 -B tools/ab_perf_verdicts.py <campaign-dir>`.
 - `touch_log_to_adb.py` - converts `[borderlands][touch]` lines (recorded with
   `bl_touch_input_log = true` in `borderlands.toml`) into deterministic
   `adb shell input` replay scripts using `mnk_mode` keybindings. Run
@@ -105,6 +116,10 @@ reused evidence is rejected rather than treated as current.
 - `TMPDIR=/tmp/opencode python3 -B tools/test_summarize_pipeline_pressure.py -v`
   runs synthetic tests for pressure-metric parsing, duplicate-log suppression,
   and role grouping.
+
+## Device-free renderer policy tests
+
+- `run_perf_policy_tests.sh` - builds and runs synthetic tests for bounded cache records, pipeline admission, and immutable publication. Requires the local SDK headers but no guest image or device. Use `--benchmark` for cache/admission/publication microbenchmarks, `PROFILE=1` for gprof instrumentation, and `CXX=clang++ SANITIZE=thread` for the concurrent publication stress test.
 
 ## XEX identity
 

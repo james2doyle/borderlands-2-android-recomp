@@ -7,10 +7,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
+import codegen_postprocess  # noqa: E402
 from codegen_postprocess import (  # noqa: E402
     PatchSummary,
     HookRewriteSummary,
@@ -127,6 +129,47 @@ class CodegenPostprocessTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), before)
         self.assertIn("branches_patched=1", result.stdout + result.stderr)
 
+    def test_clean_function_skips_regex_repair(self) -> None:
+        block = "DEFINE_REX_FUNC(sub_11111111) {\n\treturn;\n}\n"
+        with (
+            mock.patch.object(codegen_postprocess, "LABEL_RE") as labels,
+            mock.patch.object(codegen_postprocess, "BRANCH_RE") as branches,
+            mock.patch.object(codegen_postprocess, "SELF_LOOP_RE") as self_loops,
+        ):
+            patched, branch_count, self_loop_count, unresolved = codegen_postprocess._patch_function(block)
+
+        self.assertEqual((patched, branch_count, self_loop_count, unresolved), (block, 0, 0, 0))
+        labels.findall.assert_not_called()
+        branches.sub.assert_not_called()
+        self_loops.sub.assert_not_called()
+
+    def test_patch_reads_each_file_once(self) -> None:
+        self.write_generated("DEFINE_REX_FUNC(sub_11111111) {\n\treturn;\n}\n")
+        self.write_generated("DEFINE_REX_FUNC(sub_22222222) {\n\treturn;\n}\n", "borderlands_recomp.1.cpp")
+        real_read_text = codegen_postprocess._read_text
+
+        with mock.patch.object(codegen_postprocess, "_read_text", wraps=real_read_text) as read_text:
+            summary = patch_unresolved_branches(self.generated)
+
+        self.assertEqual(summary.files_scanned, 2)
+        self.assertEqual(read_text.call_count, 2)
+
+    def test_function_scanner_only_regexes_function_start_lines(self) -> None:
+        lines = [
+            "DEFINE_REX_FUNC(sub_11111111) {\n",
+            "\treturn;\n",
+            "}\n",
+            "DEFINE_REX_FUNC(sub_22222222) {\n",
+            "\treturn;\n",
+            "}\n",
+        ]
+        real_start_re = codegen_postprocess.FUNCTION_START_RE
+        with mock.patch.object(codegen_postprocess, "FUNCTION_START_RE", wraps=real_start_re) as start_re:
+            blocks = codegen_postprocess._function_blocks(lines)
+
+        self.assertEqual([block[0] for block in blocks], ["SUB_11111111", "SUB_22222222"])
+        self.assertEqual(start_re.match.call_count, 2)
+
 
 class HookCallAuditTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -218,6 +261,22 @@ class HookCallAuditTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(path.read_bytes(), before)
         self.assertIn("sub_1234ABCD", result.stdout + result.stderr)
+
+    def test_clean_file_skips_hook_regex(self) -> None:
+        (self.source / "hooks.cpp").write_text("REX_HOOK_RAW(sub_1234ABCD) {}\n", encoding="utf-8")
+        original = "\tsub_1234ABCD(ctx, base);\n"
+        self.generated.joinpath("borderlands_recomp.7.cpp").write_text(original, encoding="utf-8")
+        hooks = collect_hooked_functions(self.source)
+
+        with mock.patch.object(codegen_postprocess, "DIRECT_ORIGINAL_CALL_RE") as direct_calls:
+            direct_calls.sub.return_value = original
+            direct_calls.finditer.return_value = iter(())
+            summary = rewrite_hook_bypasses(self.generated, hooks)
+
+        self.assertEqual(summary.calls_rewritten, 0)
+        self.assertEqual(summary.bypasses_remaining, 0)
+        direct_calls.sub.assert_not_called()
+        direct_calls.finditer.assert_not_called()
 
 
 if __name__ == "__main__":

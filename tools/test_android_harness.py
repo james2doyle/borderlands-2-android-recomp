@@ -320,6 +320,60 @@ class GameplayHudDetectionTests(unittest.TestCase):
         path.write_bytes(b"shot")
         return path
 
+    def test_main_menu_is_not_misclassified_as_class_select(self):
+        features = self.gw.ScreenFeatures(
+            warm_center=0.0, warm_outer=0.0, cyan_center=0.0, cyan_outer=0.0,
+            white_center=0.0, mean_luma=66.0, menu_yellow=0.024,
+            class_cyan=0.4575, confirm_yellow=0.0, blue_red=21.0,
+            preview_red_bias=5.0, preview_luma_std=34.0)
+        self.assertEqual(self.gw.classify_features(features), "main_menu")
+        self.assertTrue(features.continue_selected)
+
+    def test_new_game_menu_has_no_continue_preview(self):
+        features = self.gw.ScreenFeatures(
+            warm_center=0.0, warm_outer=0.0, cyan_center=0.0, cyan_outer=0.0,
+            white_center=0.0, mean_luma=68.0, menu_yellow=0.0355,
+            class_cyan=0.487, confirm_yellow=0.0, blue_red=26.0,
+            preview_red_bias=-22.0, preview_luma_std=28.0)
+        self.assertEqual(self.gw.classify_features(features), "main_menu")
+        self.assertFalse(features.continue_selected)
+
+    def test_class_select_tolerates_animated_cyan_title(self):
+        for class_cyan in (0.0757, 0.3227, 0.774):
+            features = self.gw.ScreenFeatures(
+                warm_center=0.0, warm_outer=0.0, cyan_center=0.0, cyan_outer=0.0,
+                white_center=0.0, mean_luma=65.0, menu_yellow=0.0,
+                class_cyan=class_cyan, confirm_yellow=0.0, blue_red=25.0)
+            self.assertEqual(self.gw.classify_features(features), "class_select")
+
+    def test_blue_intro_is_not_class_select(self):
+        features = self.gw.ScreenFeatures(
+            warm_center=0.0, warm_outer=0.0, cyan_center=0.0, cyan_outer=0.0,
+            white_center=0.0, mean_luma=176.0, menu_yellow=0.0,
+            class_cyan=1.0, confirm_yellow=0.0, blue_red=59.5)
+        self.assertEqual(self.gw.classify_features(features), "unknown")
+
+    def test_dpad_down_uses_mnk_shift_chord(self):
+        args = self.gw.build_parser().parse_args(["--out", str(self.out)])
+        calls = []
+        original = self.gw.subprocess.run
+        self.addCleanup(setattr, self.gw.subprocess, "run", original)
+        self.gw.subprocess.run = lambda cmd, **kwargs: calls.append(cmd)
+        self.gw.press_dpad_down(args)
+        self.assertIn("keycombination", calls[0])
+        self.assertIn("KEYCODE_SHIFT_LEFT", calls[0])
+        self.assertIn("KEYCODE_DPAD_DOWN", calls[0])
+
+    def test_continue_selection_moves_down_before_new_game(self):
+        nav = self.navigator("class-select", extra=("--dry-run",))
+        self.assertTrue(nav.move_off_continue())
+        self.assertEqual(nav.menu_downs, 1)
+        self.assertTrue(nav.new_game_armed)
+        self.assertEqual(nav.events[-1]["button"], "DPAD_DOWN")
+        self.assertEqual(nav.events[-1]["source_state"], "main_menu")
+        self.assertFalse(nav.move_off_continue())
+        self.assertEqual(nav.menu_downs, 1)
+
     def test_event_log_scan_is_incremental_and_line_safe(self):
         log = self.out / "events.log"
         log.write_text("noise\n" + self.HUD_LINE + "tail\n")

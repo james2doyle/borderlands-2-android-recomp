@@ -84,6 +84,7 @@ As of 2026-11-24, FF13 patches `0035`, `0041`, `0048`, `0065`, `0069`, `0071`, `
 # Offline checks before touching the SDK.
 bash tools/run_src_tests.sh
 python3 -B tools/ab_test.py --self-test
+python3 -B tools/test_ab_perf_verdicts.py
 python3 -B tools/run_log.py --self-test
 python3 -B tools/verify_run.sh --self-test
 
@@ -122,7 +123,7 @@ Use fresh output directories for every device campaign. `android/run_test.sh` fo
 - [ ] Inventory graphics pipelines that have color attachments but no fragment-shader module. Record whether BL2 emits this state and whether Turnip clears/writes those targets deterministically.
 - [ ] Capture the effective Turnip/Mesa environment (`TU_DEBUG`, `MESA_SHADER_CACHE_*`) and add a pre-driver `driver.env`/`env.txt` capture path if the app cannot currently report it.
 - [ ] Capture a fixed menu pose and a fixed gameplay-HUD pose for later image comparison.
-- [ ] Write failing tests for performance metric parsing, paired control/treatment deltas, guardrail evaluation, and cross-arm image comparison; implement the verdict layer before using A/B results for promotion decisions.
+- [x] Write failing tests for performance metric parsing, paired control/treatment deltas, guardrail evaluation, and cross-arm image comparison; implement the verdict layer before using A/B results for promotion decisions. `tools/ab_perf_verdicts.py` now gates `gameplay-hud` campaigns on post-HUD frame/CPU metrics and a paired CONFIRM image, with the final gameplay frame diagnostic-only.
 - [ ] Add bounded, default-off instrumentation for the missing metrics, then A/B instrumentation off versus on to prove it does not materially change frame time or images.
 - [ ] Confirm `tools/ab_test.py`, `tools/run_log.py`, and `tools/verify_run.sh` self-tests pass.
 - [ ] Create a rollback copy of the current SDK and APK under `/tmp/opencode/`.
@@ -629,7 +630,7 @@ BioShock measured 22 → 46 FPS after aligning a 540p Adreno 710 target, but tha
 | Driver environment | GPU time, thermals, frame cadence | No color shift, device loss, or cache contamination |
 | Target alignment | GPU time on hot non-aligned targets | No pitch/resolve/viewport mismatch |
 
-Use `tools/ab_test.py` for one-CVAR experiments after its performance and cross-arm image verdict layer is available. Screen with `--pairs 2` (`C,T,T,C`) and confirm adopted changes with `--pairs 4` (eight runs). Predeclare the primary metric, guardrails, and noise band; milestone success alone is not a pass. Add named multi-key profiles and per-role APK identities only after the verdict layer. For multi-patch phases, compare the complete stack to the restored baseline and keep intermediate APKs for bisection.
+Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T,C`) and confirm adopted changes with `--pairs 4` (eight runs). The plan records the primary post-HUD mean-frame-time metric, 5% frame/command-CPU and 10% worst-window regression guardrails, a 5% improvement noise band, and a paired CONFIRM image threshold before each run; the final gameplay frame is diagnostic-only. The existing FPS log provides 5-second mean/worst windows, not per-frame p99; the Phase 0 p99 instrumentation item remains open. Milestone success alone is not a pass; a neutral screen keeps the experimental default off. Use `tools/ab_perf_verdicts.py <campaign-dir>` to recompute verdicts for older campaign evidence. Add named multi-key profiles and per-role APK identities only after this verdict layer. For multi-patch phases, compare the complete stack to the restored baseline and keep intermediate APKs for bisection.
 
 ## 16. Cache and rollback rules
 

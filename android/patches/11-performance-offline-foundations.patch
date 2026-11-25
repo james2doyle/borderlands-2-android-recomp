@@ -1,0 +1,1131 @@
+--- a/include/rex/graphics/vulkan/cache_file.h
++++ b/include/rex/graphics/vulkan/cache_file.h
+@@ -0,0 +1,183 @@
++#pragma once
++
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <optional>
++#include <string>
++#include <type_traits>
++#include <unordered_set>
++#include <vector>
++
++namespace rex::graphics::vulkan {
++
++struct CacheFileLimits {
++  size_t max_file_bytes = 64 * 1024 * 1024;
++  size_t max_record_bytes = 4 * 1024 * 1024;
++  size_t max_record_count = 1024 * 1024;
++};
++
++enum class CacheFileError {
++  kNone,
++  kFileTooLarge,
++  kRecordTooLarge,
++  kRecordCountExceeded,
++  kTruncatedRecord,
++  kIoError,
++};
++
++class BoundedRecordReader final {
++ public:
++  BoundedRecordReader(const uint8_t* data, size_t size, const CacheFileLimits& limits)
++      : data_(data),
++        size_(size),
++        max_record_count_(limits.max_record_count),
++        max_record_bytes_(limits.max_record_bytes) {}
++
++  bool ReadBytes(void* destination, size_t byte_count) {
++    if (byte_count > max_record_bytes_) {
++      error_ = CacheFileError::kRecordTooLarge;
++      return false;
++    }
++    if (record_count_ >= max_record_count_) {
++      error_ = CacheFileError::kRecordCountExceeded;
++      return false;
++    }
++    if (byte_count > size_ - offset_) {
++      error_ = CacheFileError::kTruncatedRecord;
++      return false;
++    }
++    if (byte_count) {
++      std::memcpy(destination, data_ + offset_, byte_count);
++    }
++    offset_ += byte_count;
++    ++record_count_;
++    return true;
++  }
++
++  template <typename T>
++  bool Read(T& value) {
++    static_assert(std::is_trivially_copyable_v<T>, "cache records must be trivially copyable");
++    return ReadBytes(&value, sizeof(value));
++  }
++
++  size_t valid_bytes() const { return offset_; }
++  size_t record_count() const { return record_count_; }
++  CacheFileError error() const { return error_; }
++
++ private:
++  const uint8_t* data_;
++  size_t size_;
++  size_t offset_ = 0;
++  size_t record_count_ = 0;
++  size_t max_record_count_;
++  size_t max_record_bytes_;
++  CacheFileError error_ = CacheFileError::kNone;
++};
++
++inline std::optional<std::vector<uint8_t>> ReadBoundedFile(const std::filesystem::path& path,
++                                                           const CacheFileLimits& limits,
++                                                           CacheFileError& error) {
++  error = CacheFileError::kNone;
++  std::error_code ec;
++  const uintmax_t file_size = std::filesystem::file_size(path, ec);
++  if (ec) {
++    error = CacheFileError::kIoError;
++    return std::nullopt;
++  }
++  if (file_size > limits.max_file_bytes) {
++    error = CacheFileError::kFileTooLarge;
++    return std::nullopt;
++  }
++  if (file_size > SIZE_MAX) {
++    error = CacheFileError::kFileTooLarge;
++    return std::nullopt;
++  }
++
++  std::vector<uint8_t> bytes(static_cast<size_t>(file_size));
++  std::ifstream stream(path, std::ios::binary);
++  if (!stream) {
++    error = CacheFileError::kIoError;
++    return std::nullopt;
++  }
++  if (!bytes.empty()) {
++    stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
++    if (stream.gcount() != static_cast<std::streamsize>(bytes.size())) {
++      error = CacheFileError::kTruncatedRecord;
++      return std::nullopt;
++    }
++  }
++  return bytes;
++}
++
++inline std::filesystem::path QuarantineFile(const std::filesystem::path& path) {
++  for (size_t i = 0; i < 100; ++i) {
++    std::filesystem::path candidate = path;
++    candidate += ".bad";
++    if (i) {
++      candidate += "." + std::to_string(i);
++    }
++    std::error_code ec;
++    if (std::filesystem::exists(candidate, ec)) {
++      continue;
++    }
++    ec.clear();
++    std::filesystem::rename(path, candidate, ec);
++    if (!ec) {
++      return candidate;
++    }
++  }
++  return {};
++}
++
++inline bool WriteFileAtomic(const std::filesystem::path& path, const uint8_t* data, size_t size,
++                            const CacheFileLimits& limits) {
++  if (size > limits.max_file_bytes) {
++    return false;
++  }
++  std::filesystem::path temporary = path;
++  temporary += ".tmp";
++  std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
++  if (!stream) {
++    return false;
++  }
++  if (size) {
++    stream.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
++  }
++  stream.flush();
++  if (!stream) {
++    stream.close();
++    std::error_code ec;
++    std::filesystem::remove(temporary, ec);
++    return false;
++  }
++  stream.close();
++  std::error_code ec;
++  std::filesystem::rename(temporary, path, ec);
++  if (ec) {
++    std::filesystem::remove(temporary, ec);
++    return false;
++  }
++  return true;
++}
++
++template <typename Record, typename KeyFn>
++std::vector<Record> CompactLastRecords(const std::vector<Record>& records, KeyFn key_fn) {
++  using Key = std::invoke_result_t<KeyFn&, const Record&>;
++  std::unordered_set<Key> seen;
++  seen.reserve(records.size());
++  std::vector<Record> compacted;
++  compacted.reserve(records.size());
++  for (auto it = records.rbegin(); it != records.rend(); ++it) {
++    if (seen.insert(key_fn(*it)).second) {
++      compacted.push_back(*it);
++    }
++  }
++  std::reverse(compacted.begin(), compacted.end());
++  return compacted;
++}
++
++}  // namespace rex::graphics::vulkan
+--- a/include/rex/graphics/vulkan/pipeline_admission.h
++++ b/include/rex/graphics/vulkan/pipeline_admission.h
+@@ -0,0 +1,247 @@
++#pragma once
++
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <type_traits>
++#include <unordered_map>
++#include <utility>
++#include <vector>
++
++namespace rex::graphics::vulkan {
++
++enum class PipelineAdmissionResult {
++  kQueued,
++  kPromoted,
++  kAlreadyPresent,
++  kRejectedFull,
++};
++
++struct PipelineAdmissionStats {
++  size_t queued = 0;
++  size_t active = 0;
++  size_t completed = 0;
++  uint64_t enqueued = 0;
++  uint64_t promoted = 0;
++  uint64_t dropped_speculative = 0;
++  uint64_t rejected = 0;
++  uint64_t published = 0;
++  uint64_t failed = 0;
++
++  size_t outstanding() const { return queued + active + completed; }
++};
++
++template <typename Record, typename KeyFn>
++class BoundedPipelineAdmission final {
++ public:
++  using Key = std::invoke_result_t<KeyFn&, const Record&>;
++
++  explicit BoundedPipelineAdmission(size_t max_outstanding, KeyFn key_fn = KeyFn())
++      : max_outstanding_(max_outstanding), key_fn_(std::move(key_fn)) {}
++
++  static Key KeyOf(const Record& record) { return KeyFn()(record); }
++
++  PipelineAdmissionResult Enqueue(Record record, uint8_t priority, bool demanded) {
++    const Key key = key_fn_(record);
++    auto existing = entries_by_key_.find(key);
++    if (existing != entries_by_key_.end()) {
++      Entry& entry = entries_[existing->second];
++      if (demanded && !entry.demanded) {
++        entry.demanded = true;
++        entry.priority = std::max(entry.priority, priority);
++        ++stats_.promoted;
++        return PipelineAdmissionResult::kPromoted;
++      }
++      return PipelineAdmissionResult::kAlreadyPresent;
++    }
++
++    if (stats_.outstanding() >= max_outstanding_) {
++      if (!demanded || !DropOneSpeculative()) {
++        ++stats_.rejected;
++        return PipelineAdmissionResult::kRejectedFull;
++      }
++    }
++
++    size_t index;
++    if (!free_indices_.empty()) {
++      index = free_indices_.back();
++      free_indices_.pop_back();
++      entries_[index] = Entry{std::move(record), key, priority, next_sequence_++, demanded,
++                              EntryState::kQueued};
++    } else {
++      index = entries_.size();
++      entries_.push_back(Entry{std::move(record), key, priority, next_sequence_++, demanded,
++                               EntryState::kQueued});
++    }
++    entries_by_key_.emplace(key, index);
++    ++stats_.queued;
++    ++stats_.enqueued;
++    return PipelineAdmissionResult::kQueued;
++  }
++
++  bool Begin(Record& out) {
++    size_t best = SIZE_MAX;
++    for (size_t i = 0; i < entries_.size(); ++i) {
++      const Entry& candidate = entries_[i];
++      if (candidate.state != EntryState::kQueued) {
++        continue;
++      }
++      if (best == SIZE_MAX || IsHigherPriority(candidate, entries_[best])) {
++        best = i;
++      }
++    }
++    if (best == SIZE_MAX) {
++      return false;
++    }
++    Entry& entry = entries_[best];
++    entry.state = EntryState::kActive;
++    --stats_.queued;
++    ++stats_.active;
++    out = std::move(entry.record);
++    return true;
++  }
++
++  bool Complete(Record record) { return SetCompleted(key_fn_(record), std::move(record)); }
++
++  bool Publish(const Record& record, Record& out) {
++    const Key key = key_fn_(record);
++    auto found = entries_by_key_.find(key);
++    if (found == entries_by_key_.end()) {
++      return false;
++    }
++    const size_t index = found->second;
++    Entry& entry = entries_[index];
++    if (entry.state != EntryState::kCompleted) {
++      return false;
++    }
++    out = std::move(entry.record);
++    Remove(index);
++    --stats_.completed;
++    ++stats_.published;
++    return true;
++  }
++
++  bool PublishNextCompleted(Record& out) {
++    size_t best = SIZE_MAX;
++    for (size_t i = 0; i < entries_.size(); ++i) {
++      const Entry& candidate = entries_[i];
++      if (candidate.state != EntryState::kCompleted) {
++        continue;
++      }
++      if (best == SIZE_MAX || candidate.sequence < entries_[best].sequence) {
++        best = i;
++      }
++    }
++    if (best == SIZE_MAX) {
++      return false;
++    }
++    out = std::move(entries_[best].record);
++    Remove(best);
++    --stats_.completed;
++    ++stats_.published;
++    return true;
++  }
++
++  bool Fail(const Record& record) {
++    const Key key = key_fn_(record);
++    auto found = entries_by_key_.find(key);
++    if (found == entries_by_key_.end()) {
++      return false;
++    }
++    const size_t index = found->second;
++    const EntryState state = entries_[index].state;
++    Remove(index);
++    if (state == EntryState::kQueued) {
++      --stats_.queued;
++    } else if (state == EntryState::kActive) {
++      --stats_.active;
++    } else {
++      --stats_.completed;
++    }
++    ++stats_.failed;
++    return true;
++  }
++
++  const PipelineAdmissionStats& stats() const { return stats_; }
++  size_t capacity() const { return max_outstanding_; }
++
++ private:
++  enum class EntryState : uint8_t { kEmpty, kQueued, kActive, kCompleted };
++
++  struct Entry {
++    Record record{};
++    Key key{};
++    uint8_t priority = 0;
++    uint64_t sequence = 0;
++    bool demanded = false;
++    EntryState state = EntryState::kEmpty;
++  };
++
++  bool IsHigherPriority(const Entry& candidate, const Entry& current) const {
++    if (candidate.demanded != current.demanded) {
++      return candidate.demanded;
++    }
++    if (candidate.priority != current.priority) {
++      return candidate.priority > current.priority;
++    }
++    return candidate.sequence < current.sequence;
++  }
++
++  bool DropOneSpeculative() {
++    size_t worst = SIZE_MAX;
++    for (size_t i = 0; i < entries_.size(); ++i) {
++      const Entry& candidate = entries_[i];
++      if (candidate.state != EntryState::kQueued || candidate.demanded) {
++        continue;
++      }
++      if (worst == SIZE_MAX) {
++        worst = i;
++        continue;
++      }
++      const Entry& current = entries_[worst];
++      if (candidate.priority < current.priority ||
++          (candidate.priority == current.priority && candidate.sequence > current.sequence)) {
++        worst = i;
++      }
++    }
++    if (worst == SIZE_MAX) {
++      return false;
++    }
++    Remove(worst);
++    --stats_.queued;
++    ++stats_.dropped_speculative;
++    return true;
++  }
++
++  bool SetCompleted(const Key& key, Record&& record) {
++    auto found = entries_by_key_.find(key);
++    if (found == entries_by_key_.end()) {
++      return false;
++    }
++    Entry& entry = entries_[found->second];
++    if (entry.state != EntryState::kActive) {
++      return false;
++    }
++    entry.record = std::move(record);
++    entry.state = EntryState::kCompleted;
++    --stats_.active;
++    ++stats_.completed;
++    return true;
++  }
++
++  void Remove(size_t index) {
++    entries_by_key_.erase(entries_[index].key);
++    entries_[index].state = EntryState::kEmpty;
++    free_indices_.push_back(index);
++  }
++
++  size_t max_outstanding_;
++  KeyFn key_fn_;
++  uint64_t next_sequence_ = 0;
++  std::vector<Entry> entries_;
++  std::vector<size_t> free_indices_;
++  std::unordered_map<Key, size_t> entries_by_key_;
++  PipelineAdmissionStats stats_;
++};
++
++}  // namespace rex::graphics::vulkan
+--- a/include/rex/graphics/pipeline/shader/published_value.h
++++ b/include/rex/graphics/pipeline/shader/published_value.h
+@@ -0,0 +1,49 @@
++#pragma once
++
++#include <cstdint>
++#include <memory>
++#include <mutex>
++#include <optional>
++#include <utility>
++
++namespace rex::graphics {
++
++template <typename T>
++class PublishedValue final {
++ public:
++  enum class Status : uint8_t { kPending, kReady, kFailed };
++
++  struct Snapshot {
++    Status status = Status::kPending;
++    std::optional<T> value;
++  };
++
++  PublishedValue() : snapshot_(std::make_shared<const Snapshot>()) {}
++
++  std::shared_ptr<const Snapshot> Load() const {
++    std::lock_guard<std::mutex> lock(mutex_);
++    return snapshot_;
++  }
++
++  void Publish(T value) {
++    auto next = std::make_shared<const Snapshot>(Snapshot{Status::kReady, std::move(value)});
++    std::lock_guard<std::mutex> lock(mutex_);
++    if (snapshot_->status == Status::kPending) {
++      snapshot_ = std::move(next);
++    }
++  }
++
++  void Fail() {
++    auto next = std::make_shared<const Snapshot>(Snapshot{Status::kFailed, std::nullopt});
++    std::lock_guard<std::mutex> lock(mutex_);
++    if (snapshot_->status == Status::kPending) {
++      snapshot_ = std::move(next);
++    }
++  }
++
++ private:
++  mutable std::mutex mutex_;
++  std::shared_ptr<const Snapshot> snapshot_;
++};
++
++}  // namespace rex::graphics
+--- a/include/rex/graphics/vulkan/pipeline_cache.h
++++ b/include/rex/graphics/vulkan/pipeline_cache.h
+@@ -34,6 +34,7 @@
+ #include <rex/graphics/primitive_processor.h>
+ #include <rex/graphics/register_file.h>
+ #include <rex/graphics/registers.h>
++#include <rex/graphics/vulkan/pipeline_admission.h>
+ #include <rex/graphics/vulkan/render_target_cache.h>
+ #include <rex/graphics/vulkan/shader.h>
+ #include <rex/graphics/xenos.h>
+@@ -281,6 +282,14 @@
+     }
+   };
+ 
++  struct PipelineCreationArgumentsKey {
++    const PipelineDescription* operator()(const PipelineCreationArguments& arguments) const {
++      return arguments.pipeline ? &arguments.pipeline->first : nullptr;
++    }
++  };
++  using PipelineAdmission =
++      BoundedPipelineAdmission<PipelineCreationArguments, PipelineCreationArgumentsKey>;
++
+   union TessellationControlShaderKey {
+     uint32_t key;
+     struct {
+@@ -369,6 +378,7 @@
+                              VkShaderModule fragment_shader_override = VK_NULL_HANDLE);
+   void CreationThread(size_t thread_index);
+   void CreateQueuedPipelinesOnProcessorThread();
++  void PublishCompletedPipelines();
+   void ProcessDeferredPipelineDestructions(bool force_all);
+ 
+   VulkanCommandProcessor& command_processor_;
+@@ -463,6 +473,7 @@
+   std::priority_queue<PipelineCreationArguments, std::vector<PipelineCreationArguments>,
+                       PipelineCreationArgumentsPriorityComparator>
+       creation_queue_;
++  std::unique_ptr<PipelineAdmission> bounded_admission_;
+   size_t creation_threads_busy_ = 0;
+   bool startup_loading_ = false;
+   std::unique_ptr<rex::thread::Event> creation_completion_event_;
+--- a/include/rex/graphics/vulkan/shader.h
++++ b/include/rex/graphics/vulkan/shader.h
+@@ -10,7 +10,9 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <atomic>
+ #include <cstdint>
++#include <mutex>
+ 
+ #include <rex/graphics/pipeline/shader/spirv.h>
+ #include <rex/graphics/xenos.h>
+@@ -26,11 +28,21 @@
+         : SpirvTranslation(shader, modification) {}
+     ~VulkanTranslation() override;
+ 
++    bool is_translated() const {
++      return SpirvTranslation::is_translated() && backend_ready_.load(std::memory_order_acquire);
++    }
++    bool is_valid() const {
++      return SpirvTranslation::is_valid() && backend_ready_.load(std::memory_order_acquire);
++    }
++
+     VkShaderModule GetOrCreateShaderModule();
+     VkShaderModule shader_module() const { return shader_module_; }
++    void MarkBackendReady() { backend_ready_.store(true, std::memory_order_release); }
+ 
+    private:
++    mutable std::mutex shader_module_mutex_;
+     VkShaderModule shader_module_ = VK_NULL_HANDLE;
++    std::atomic<bool> backend_ready_{false};
+   };
+ 
+   explicit VulkanShader(const ui::vulkan::VulkanDevice* vulkan_device,
+--- a/include/rex/graphics/pipeline/shader/shader.h
++++ b/include/rex/graphics/pipeline/shader/shader.h
+@@ -20,6 +20,7 @@
+ #include <vector>
+ 
+ #include <rex/graphics/format/ucode.h>
++#include <rex/graphics/pipeline/shader/published_value.h>
+ #include <rex/graphics/registers.h>
+ #include <rex/graphics/xenos.h>
+ #include <rex/math.h>
+@@ -768,16 +769,35 @@
+     uint64_t modification() const { return modification_; }
+ 
+     // True if the shader was translated and prepared without error.
+-    bool is_valid() const { return is_valid_; }
++    bool is_valid() const {
++      auto snapshot = published_.Load();
++      return snapshot->status == PublishedValue<Data>::Status::kReady && snapshot->value &&
++             snapshot->value->valid && !invalid_.load(std::memory_order_acquire);
++    }
+ 
+     // True if the shader has already been translated.
+-    bool is_translated() const { return is_translated_; }
++    bool is_translated() const {
++      auto snapshot = published_.Load();
++      return snapshot->status == PublishedValue<Data>::Status::kReady;
++    }
+ 
+     // Errors that occurred during translation.
+-    const std::vector<Error>& errors() const { return errors_; }
++    const std::vector<Error>& errors() const {
++      static const std::vector<Error> empty;
++      auto snapshot = published_.Load();
++      return snapshot->status == PublishedValue<Data>::Status::kReady && snapshot->value
++                 ? snapshot->value->errors
++                 : empty;
++    }
+ 
+     // Translated shader binary (or text).
+-    const std::vector<uint8_t>& translated_binary() const { return translated_binary_; }
++    const std::vector<uint8_t>& translated_binary() const {
++      static const std::vector<uint8_t> empty;
++      auto snapshot = published_.Load();
++      return snapshot->status == PublishedValue<Data>::Status::kReady && snapshot->value
++                 ? snapshot->value->binary
++                 : empty;
++    }
+ 
+     // Gets the translated shader binary as a string.
+     // This is only valid if it is actually text.
+@@ -804,19 +824,25 @@
+         : shader_(shader), modification_(modification) {}
+ 
+     // If there was some failure during preparation on the implementation side.
+-    void MakeInvalid() { is_valid_ = false; }
++    void MakeInvalid() { invalid_.store(true, std::memory_order_release); }
+ 
+    private:
+     friend class Shader;
+     friend class ShaderTranslator;
+ 
++    struct Data {
++      bool valid = false;
++      std::vector<Error> errors;
++      std::vector<uint8_t> binary;
++    };
++
++    void PublishTranslation(Data data) { published_.Publish(std::move(data)); }
++
+     Shader& shader_;
+     uint64_t modification_;
+ 
+-    bool is_valid_ = false;
+-    bool is_translated_ = false;
+-    std::vector<Error> errors_;
+-    std::vector<uint8_t> translated_binary_;
++    PublishedValue<Data> published_;
++    std::atomic<bool> invalid_{false};
+     std::string host_disassembly_;
+   };
+ 
+--- a/src/graphics/vulkan/pipeline_cache.cpp
++++ b/src/graphics/vulkan/pipeline_cache.cpp
+@@ -40,6 +40,7 @@
+ #include <rex/graphics/register_file.h>
+ #include <rex/graphics/registers.h>
+ #include <rex/graphics/util/draw.h>
++#include <rex/graphics/vulkan/cache_file.h>
+ #include <rex/graphics/vulkan/command_processor.h>
+ #include <rex/graphics/vulkan/pipeline_cache.h>
+ #include <rex/graphics/vulkan/shader.h>
+@@ -64,6 +65,19 @@
+                     "Log a bounded sample of Vulkan pipeline queue depth and compile latency")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+ 
++REXCVAR_DEFINE_BOOL(vulkan_pipeline_cache_bounds, false, "GPU/Vulkan",
++                     "Enforce hard pipeline/shader cache file and record limits with quarantine")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++
++REXCVAR_DEFINE_BOOL(vulkan_pipeline_admission_bounded, false, "GPU/Vulkan",
++                     "Use bounded demanded-first pipeline admission without processor-thread drains")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++
++REXCVAR_DEFINE_INT32(vulkan_pipeline_admission_capacity, 2048, "GPU/Vulkan",
++                     "Maximum queued plus active plus completed pipeline jobs")
++    .range(1, 65536)
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++
+ REXCVAR_DEFINE_BOOL(vulkan_tessellation_wireframe, false, "GPU/Vulkan",
+                     "Render tessellation as wireframe")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+@@ -418,6 +432,11 @@
+   assert_not_null(creation_completion_event_);
+   creation_completion_set_event_ = false;
+   creation_threads_shutdown_from_ = SIZE_MAX;
++  if (REXCVAR_GET(vulkan_pipeline_admission_bounded) &&
++      REXCVAR_GET(vulkan_pipeline_creation_threads) != 0) {
++    bounded_admission_ = std::make_unique<PipelineAdmission>(
++        size_t(REXCVAR_GET(vulkan_pipeline_admission_capacity)));
++  }
+   if (REXCVAR_GET(vulkan_pipeline_creation_threads) != 0) {
+     size_t creation_thread_count;
+     if (REXCVAR_GET(vulkan_pipeline_creation_threads) < 0) {
+@@ -491,6 +510,33 @@
+   // ~270 pipelines at 100-150 ms each, 0 fps for half a minute after the title screen). Writes still append.
+   rex::filesystem::Seek(pipeline_storage_file_, 0, SEEK_SET);
+   pipeline_storage_file_flush_needed_ = false;
++  CacheFileLimits pipeline_cache_limits;
++  pipeline_cache_limits.max_record_bytes = sizeof(PipelineStoredDescription);
++  auto reset_pipeline_storage = [&]() {
++    fclose(pipeline_storage_file_);
++    pipeline_storage_file_ = nullptr;
++    auto quarantined = QuarantineFile(pipeline_storage_file_path);
++    if (!quarantined.empty()) {
++      REXGPU_WARN("VulkanPipelineCache: Quarantined invalid pipeline storage: {}",
++                  rex::path_to_utf8(quarantined));
++    }
++    pipeline_storage_file_ = rex::filesystem::OpenFile(pipeline_storage_file_path, "w+b");
++    if (pipeline_storage_file_) {
++      rex::filesystem::Seek(pipeline_storage_file_, 0, SEEK_END);
++    }
++  };
++  if (REXCVAR_GET(vulkan_pipeline_cache_bounds)) {
++    std::error_code ec;
++    const uintmax_t pipeline_storage_size = std::filesystem::file_size(pipeline_storage_file_path, ec);
++    if (ec || pipeline_storage_size > pipeline_cache_limits.max_file_bytes) {
++      REXGPU_WARN("VulkanPipelineCache: Pipeline storage exceeds hard file limit or is unreadable");
++      reset_pipeline_storage();
++    }
++  }
++  if (!pipeline_storage_file_) {
++    REXGPU_ERROR("VulkanPipelineCache: Failed to reopen bounded pipeline storage");
++    return;
++  }
+   // 'XEPS'.
+   const uint32_t pipeline_storage_magic = 0x53504558;
+   const uint32_t pipeline_storage_magic_api = edram_fragment_shader_interlock ? 1u : 0u;
+@@ -513,9 +559,17 @@
+                    ? (uint64_t(pipeline_storage_told_end) - sizeof(pipeline_storage_file_header)) /
+                          sizeof(PipelineStoredDescription)
+                    : 0);
+-    if (pipeline_storage_told_count &&
+-        rex::filesystem::Seek(pipeline_storage_file_, int64_t(sizeof(pipeline_storage_file_header)),
+-                              SEEK_SET)) {
++    if (REXCVAR_GET(vulkan_pipeline_cache_bounds) &&
++        pipeline_storage_told_count > pipeline_cache_limits.max_record_count) {
++      REXGPU_WARN("VulkanPipelineCache: Pipeline storage exceeds hard record-count limit");
++      reset_pipeline_storage();
++      if (!pipeline_storage_file_) {
++        REXGPU_ERROR("VulkanPipelineCache: Failed to reopen bounded pipeline storage");
++        return;
++      }
++    } else if (pipeline_storage_told_count &&
++               rex::filesystem::Seek(pipeline_storage_file_, int64_t(sizeof(pipeline_storage_file_header)),
++                                     SEEK_SET)) {
+       pipeline_stored_descriptions.resize(pipeline_storage_told_count);
+       pipeline_stored_descriptions.resize(
+           fread(pipeline_stored_descriptions.data(), sizeof(PipelineStoredDescription),
+@@ -579,6 +633,36 @@
+   rex::filesystem::Seek(shader_storage_file_, 0, SEEK_SET);
+   ++shader_storage_index_;
+   shader_storage_file_flush_needed_ = false;
++  CacheFileLimits shader_cache_limits;
++  bool shader_storage_was_reset = false;
++  auto reset_shader_storage = [&]() {
++    shader_storage_was_reset = true;
++    fclose(shader_storage_file_);
++    shader_storage_file_ = nullptr;
++    auto quarantined = QuarantineFile(shader_storage_file_path);
++    if (!quarantined.empty()) {
++      REXGPU_WARN("VulkanPipelineCache: Quarantined invalid shader storage: {}",
++                  rex::path_to_utf8(quarantined));
++    }
++    shader_storage_file_ = rex::filesystem::OpenFile(shader_storage_file_path, "w+b");
++    if (shader_storage_file_) {
++      rex::filesystem::Seek(shader_storage_file_, 0, SEEK_END);
++    }
++  };
++  if (REXCVAR_GET(vulkan_pipeline_cache_bounds)) {
++    std::error_code ec;
++    const uintmax_t shader_storage_size = std::filesystem::file_size(shader_storage_file_path, ec);
++    if (ec || shader_storage_size > shader_cache_limits.max_file_bytes) {
++      REXGPU_WARN("VulkanPipelineCache: Shader storage exceeds hard file limit or is unreadable");
++      reset_shader_storage();
++    }
++  }
++  if (!shader_storage_file_) {
++    fclose(pipeline_storage_file_);
++    pipeline_storage_file_ = nullptr;
++    REXGPU_ERROR("VulkanPipelineCache: Failed to reopen bounded shader storage");
++    return;
++  }
+   struct {
+     uint32_t magic;
+     uint32_t version_swapped;
+@@ -590,16 +674,43 @@
+       shader_storage_file_header.magic == shader_storage_magic &&
+       rex::byte_swap(shader_storage_file_header.version_swapped) == ShaderStoredHeader::kVersion) {
+     uint64_t shader_storage_valid_bytes = sizeof(shader_storage_file_header);
++    uint64_t shader_storage_size_bytes = 0;
++    if (REXCVAR_GET(vulkan_pipeline_cache_bounds)) {
++      std::error_code ec;
++      shader_storage_size_bytes = std::filesystem::file_size(shader_storage_file_path, ec);
++      if (ec) {
++        shader_storage_size_bytes = 0;
++      }
++    }
++    size_t shader_storage_record_count = 0;
+     // Load shaders written by previous runs until the end of the file or until
+     // a corrupted one is detected.
+     ShaderStoredHeader shader_header;
+     std::vector<uint32_t> ucode_dwords;
+     ucode_dwords.reserve(0xFFFF);
+     while (true) {
++      if (REXCVAR_GET(vulkan_pipeline_cache_bounds) &&
++          shader_storage_record_count >= shader_cache_limits.max_record_count) {
++        REXGPU_WARN("VulkanPipelineCache: Shader storage exceeds hard record-count limit");
++        reset_shader_storage();
++        break;
++      }
+       if (!fread(&shader_header, sizeof(shader_header), 1, shader_storage_file_)) {
+         break;
+       }
+       size_t ucode_byte_count = shader_header.ucode_dword_count * sizeof(uint32_t);
++      if (REXCVAR_GET(vulkan_pipeline_cache_bounds) &&
++          ucode_byte_count > shader_cache_limits.max_record_bytes) {
++        REXGPU_WARN("VulkanPipelineCache: Shader record exceeds hard record-size limit");
++        reset_shader_storage();
++        break;
++      }
++      if (REXCVAR_GET(vulkan_pipeline_cache_bounds) &&
++          ucode_byte_count > shader_storage_size_bytes - shader_storage_valid_bytes -
++                                sizeof(shader_header)) {
++        break;
++      }
++      ++shader_storage_record_count;
+       ucode_dwords.resize(shader_header.ucode_dword_count);
+       if (shader_header.ucode_dword_count &&
+           !fread(ucode_dwords.data(), ucode_byte_count, 1, shader_storage_file_)) {
+@@ -620,7 +731,20 @@
+       // Loaded from the current storage - don't write again.
+       shader->set_ucode_storage_index(shader_storage_index_);
+     }
++    if (!shader_storage_file_) {
++      fclose(pipeline_storage_file_);
++      pipeline_storage_file_ = nullptr;
++      REXGPU_ERROR("VulkanPipelineCache: Failed to reopen bounded shader storage");
++      return;
++    }
++    if (shader_storage_was_reset) {
++      shader_storage_valid_bytes = 0;
++    }
+     rex::filesystem::TruncateStdioFile(shader_storage_file_, shader_storage_valid_bytes);
++    if (shader_storage_was_reset) {
++      fwrite(&shader_storage_file_header, sizeof(shader_storage_file_header), 1,
++             shader_storage_file_);
++    }
+   } else {
+     rex::filesystem::TruncateStdioFile(shader_storage_file_, 0);
+     shader_storage_file_header.magic = shader_storage_magic;
+@@ -843,30 +967,35 @@
+   }
+ 
+   if (!creation_threads_.empty()) {
+-    bool startup_loading = false;
+-    {
+-      std::lock_guard<std::mutex> lock(creation_request_lock_);
+-      startup_loading = startup_loading_;
+-    }
+-    if (startup_loading) {
++    if (bounded_admission_) {
++      PublishCompletedPipelines();
+       creation_request_cond_.notify_one();
+     } else {
+-      // Help worker threads on the processor thread to reduce warm-up latency.
+-      CreateQueuedPipelinesOnProcessorThread();
+-      bool await_creation_completion_event;
++      bool startup_loading = false;
+       {
+         std::lock_guard<std::mutex> lock(creation_request_lock_);
+-        // The queue is empty because of CreateQueuedPipelinesOnProcessorThread,
+-        // only check in-flight creation by worker threads.
+-        await_creation_completion_event = creation_threads_busy_ != 0;
+-        if (await_creation_completion_event) {
+-          creation_completion_event_->Reset();
+-          creation_completion_set_event_ = true;
+-        }
++        startup_loading = startup_loading_;
+       }
+-      if (await_creation_completion_event) {
++      if (startup_loading) {
+         creation_request_cond_.notify_one();
+-        rex::thread::Wait(creation_completion_event_.get(), false);
++      } else {
++        // Help worker threads on the processor thread to reduce warm-up latency.
++        CreateQueuedPipelinesOnProcessorThread();
++        bool await_creation_completion_event;
++        {
++          std::lock_guard<std::mutex> lock(creation_request_lock_);
++          // The queue is empty because of CreateQueuedPipelinesOnProcessorThread,
++          // only check in-flight creation by worker threads.
++          await_creation_completion_event = creation_threads_busy_ != 0;
++          if (await_creation_completion_event) {
++            creation_completion_event_->Reset();
++            creation_completion_set_event_ = true;
++          }
++        }
++        if (await_creation_completion_event) {
++          creation_request_cond_.notify_one();
++          rex::thread::Wait(creation_completion_event_.get(), false);
++        }
+       }
+     }
+   }
+@@ -892,6 +1021,7 @@
+     while (!creation_queue_.empty()) {
+       creation_queue_.pop();
+     }
++    bounded_admission_.reset();
+     creation_threads_busy_ = 0;
+     startup_loading_ = false;
+     creation_completion_set_event_ = false;
+@@ -1251,10 +1381,17 @@
+       if (EnsurePipelineCreated(creation_arguments_placeholder, placeholder_pixel_shader_)) {
+         size_t queued_depth = 0;
+         size_t busy_threads = 0;
++        bool admitted = true;
+         {
+           std::lock_guard<std::mutex> lock(creation_request_lock_);
+-          creation_queue_.push(creation_arguments_real);
+-          queued_depth = creation_queue_.size();
++          if (bounded_admission_) {
++            admitted = bounded_admission_->Enqueue(creation_arguments_real, async_priority, true) !=
++                       PipelineAdmissionResult::kRejectedFull;
++            queued_depth = bounded_admission_->stats().outstanding();
++          } else {
++            creation_queue_.push(creation_arguments_real);
++            queued_depth = creation_queue_.size();
++          }
+           busy_threads = creation_threads_busy_;
+         }
+         if (REXCVAR_GET(vulkan_pipeline_pressure_log)) {
+@@ -1266,8 +1403,10 @@
+                 busy_threads);
+           }
+         }
+-        creation_request_cond_.notify_one();
+-        queued_async_creation = true;
++        if (admitted) {
++          creation_request_cond_.notify_one();
++          queued_async_creation = true;
++        }
+       } else {
+         pipeline.second.is_placeholder.store(false, std::memory_order_release);
+       }
+@@ -1308,6 +1447,9 @@
+   if (creation_threads_.empty()) {
+     return startup_loading_;
+   }
++  if (bounded_admission_) {
++    return startup_loading_ || bounded_admission_->stats().outstanding() != 0;
++  }
+   return startup_loading_ || !creation_queue_.empty() || creation_threads_busy_ != 0;
+ }
+ 
+@@ -1348,6 +1490,7 @@
+   // common code.
+ 
+   // Set up the texture binding layout.
++  std::lock_guard<std::mutex> layout_lock(layouts_mutex_);
+   if (shader.EnterBindingLayoutUserUIDSetup()) {
+     // Obtain the unique IDs of the binding layout if there are any texture
+     // bindings, for invalidation in the command processor.
+@@ -1396,6 +1539,7 @@
+     shader.SetSamplerBindingLayoutUserUID(shader.GetSamplerBindingsAfterTranslation().size());
+   }
+ 
++  translation.MarkBackendReady();
+   return true;
+ }
+ 
+@@ -3666,21 +3810,28 @@
+     size_t queued_depth_after_pop = 0;
+     {
+       std::unique_lock<std::mutex> lock(creation_request_lock_);
+-      if (thread_index >= creation_threads_shutdown_from_ || creation_queue_.empty()) {
++      if (thread_index >= creation_threads_shutdown_from_) {
++        return;
++      }
++      bool has_work = false;
++      if (bounded_admission_) {
++        has_work = bounded_admission_->Begin(creation_arguments);
++        queued_depth_after_pop = bounded_admission_->stats().queued;
++      } else if (!creation_queue_.empty()) {
++        creation_arguments = creation_queue_.top();
++        creation_queue_.pop();
++        queued_depth_after_pop = creation_queue_.size();
++        has_work = true;
++      }
++      if (!has_work) {
+         if (creation_completion_set_event_ && creation_threads_busy_ == 0) {
+           creation_completion_set_event_ = false;
+           creation_completion_event_->Set();
+         }
+-        if (thread_index >= creation_threads_shutdown_from_) {
+-          return;
+-        }
+         creation_request_cond_.wait(lock);
+         continue;
+       }
+-      creation_arguments = creation_queue_.top();
+-      creation_queue_.pop();
+       ++creation_threads_busy_;
+-      queued_depth_after_pop = creation_queue_.size();
+     }
+ 
+     const bool pressure_log = REXCVAR_GET(vulkan_pipeline_pressure_log);
+@@ -3716,11 +3867,28 @@
+ 
+     {
+       std::lock_guard<std::mutex> lock(creation_request_lock_);
++      if (bounded_admission_) {
++        if (created) {
++          bounded_admission_->Complete(creation_arguments);
++        } else {
++          bounded_admission_->Fail(creation_arguments);
++        }
++      }
+       --creation_threads_busy_;
+     }
+   }
+ }
+ 
++void VulkanPipelineCache::PublishCompletedPipelines() {
++  if (!bounded_admission_) {
++    return;
++  }
++  std::lock_guard<std::mutex> lock(creation_request_lock_);
++  PipelineCreationArguments completed;
++  while (bounded_admission_->PublishNextCompleted(completed)) {
++  }
++}
++
+ void VulkanPipelineCache::CreateQueuedPipelinesOnProcessorThread() {
+   assert_false(creation_threads_.empty());
+   while (true) {
+--- a/src/graphics/vulkan/shader.cpp
++++ b/src/graphics/vulkan/shader.cpp
+@@ -32,7 +32,8 @@
+ }
+ 
+ VkShaderModule VulkanShader::VulkanTranslation::GetOrCreateShaderModule() {
+-  if (!is_valid()) {
++  std::lock_guard<std::mutex> lock(shader_module_mutex_);
++  if (!SpirvTranslation::is_valid()) {
+     return VK_NULL_HANDLE;
+   }
+   if (shader_module_ != VK_NULL_HANDLE) {
+--- a/src/graphics/pipeline/shader/shader.cpp
++++ b/src/graphics/pipeline/shader/shader.cpp
+@@ -45,10 +45,10 @@
+ }
+ 
+ std::string Shader::Translation::GetTranslatedBinaryString() const {
++  const auto& binary = translated_binary();
+   std::string result;
+-  result.resize(translated_binary_.size());
+-  std::memcpy(const_cast<char*>(result.data()), translated_binary_.data(),
+-              translated_binary_.size());
++  result.resize(binary.size());
++  std::memcpy(const_cast<char*>(result.data()), binary.data(), binary.size());
+   return result;
+ }
+ 
+@@ -71,10 +71,10 @@
+   std::filesystem::path binary_path =
+       target_path / fmt::format("shader_{:016X}_{:016X}.{}.bin.{}", shader().ucode_data_hash(),
+                                 modification(), path_prefix, type_extension);
++  const auto& binary = translated_binary();
+   FILE* binary_file = filesystem::OpenFile(binary_path, "wb");
+   if (binary_file) {
+-    fwrite(translated_binary_.data(), sizeof(*translated_binary_.data()), translated_binary_.size(),
+-           binary_file);
++    fwrite(binary.data(), sizeof(*binary.data()), binary.size(), binary_file);
+     fclose(binary_file);
+   }
+ 
+--- a/src/graphics/pipeline/shader/translator.cpp
++++ b/src/graphics/pipeline/shader/translator.cpp
+@@ -652,23 +652,22 @@
+     }
+   }
+ 
+-  translation.errors_ = std::move(errors_);
+-  translation.translated_binary_ = CompleteTranslation();
+-  translation.is_translated_ = true;
+-
+-  bool is_valid = true;
+-  for (const auto& error : translation.errors_) {
++  Shader::Translation::Data data;
++  data.errors = std::move(errors_);
++  data.binary = CompleteTranslation();
++  data.valid = true;
++  for (const auto& error : data.errors) {
+     if (error.is_fatal) {
+-      is_valid = false;
++      data.valid = false;
+       break;
+     }
+   }
+-  translation.is_valid_ = is_valid;
+-
+-  PostTranslation();
+ 
+-  // In case is_valid_ is modified by PostTranslation, reload.
+-  return translation.is_valid_;
++  if (data.valid) {
++    PostTranslation();
++  }
++  translation.PublishTranslation(std::move(data));
++  return translation.is_valid();
+ }
+ 
+ void ShaderTranslator::EmitTranslationError(const char* message, bool is_fatal) {
+--- a/src/graphics/pipeline/shader/spirv_translator.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator.cpp
+@@ -1260,9 +1260,6 @@
+ 
+ void SpirvShaderTranslator::PostTranslation() {
+   Shader::Translation& translation = current_translation();
+-  if (!translation.is_valid()) {
+-    return;
+-  }
+   SpirvShader* spirv_shader = dynamic_cast<SpirvShader*>(&translation.shader());
+   if (spirv_shader &&
+       !spirv_shader->bindings_setup_entered_.test_and_set(std::memory_order_relaxed)) {
+--- a/src/graphics/pipeline/shader/dxbc_translator.cpp
++++ b/src/graphics/pipeline/shader/dxbc_translator.cpp
+@@ -1229,9 +1229,6 @@
+ 
+ void DxbcShaderTranslator::PostTranslation() {
+   Shader::Translation& translation = current_translation();
+-  if (!translation.is_valid()) {
+-    return;
+-  }
+   DxbcShader* dxbc_shader = dynamic_cast<DxbcShader*>(&translation.shader());
+   if (dxbc_shader &&
+       !dxbc_shader->bindings_setup_entered_.test_and_set(std::memory_order_relaxed)) {

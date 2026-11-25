@@ -137,3 +137,26 @@ patch --forward --fuzz=0 -d "$sdk" -p1 \
 ```
 
 Rebuild `librexruntime.so` and the APK after applying it.
+
+## Performance foundations (11, apply last)
+
+`11-performance-offline-foundations.patch` adds bounded cache-file helpers, a demanded-first pipeline-admission policy, and immutable shader-translation publication. It also wires hard cache limits/quarantine and bounded admission into the Vulkan pipeline cache. The cache-bound and admission paths are init-only and default off; shader publication is a behavior-preserving synchronization refactor.
+
+```sh
+sdk=${REXSDK_DIR:-tools/rexglue-sdk-android}
+patch --dry-run --forward --fuzz=0 -d "$sdk" -p1 \
+  < android/patches/11-performance-offline-foundations.patch
+patch --forward --fuzz=0 -d "$sdk" -p1 \
+  < android/patches/11-performance-offline-foundations.patch
+```
+
+Offline checks:
+
+```sh
+bash tools/run_perf_policy_tests.sh --benchmark
+CXX=clang++ SANITIZE=thread bash tools/run_perf_policy_tests.sh
+cmake --build tools/rexglue-sdk-android/out/build/linux-amd64 \
+  --target rexgpu-xenos --config Release -j2
+```
+
+Rebuild `librexgpu-xenos.so` and the APK after applying it.
