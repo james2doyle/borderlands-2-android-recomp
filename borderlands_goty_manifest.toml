@@ -3022,6 +3022,59 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-11-24 Odin3 automated combat null-read closure
+[entrypoint.functions.0x833ED2E0]
+name = "sub_833ED2E0"
+
+[entrypoint.functions.0x833ED2F0]
+name = "sub_833ED2F0"
+
+[entrypoint.functions.0x833ED2F8]
+name = "sub_833ED2F8"
+
+[entrypoint.functions.0x833ED410]
+name = "sub_833ED410"
+
+[entrypoint.functions.0x833ED428]
+name = "sub_833ED428"
+
+[entrypoint.functions.0x833EDB50]
+name = "sub_833EDB50"
+
+[entrypoint.functions.0x833EDC60]
+name = "sub_833EDC60"
+
+[entrypoint.functions.0x833EDD88]
+name = "sub_833EDD88"
+
+[entrypoint.functions.0x833EDF70]
+name = "sub_833EDF70"
+
+[entrypoint.functions.0x833EDF88]
+name = "sub_833EDF88"
+
+[entrypoint.functions.0x833EDFA0]
+name = "sub_833EDFA0"
+
+[entrypoint.functions.0x833EDFB8]
+name = "sub_833EDFB8"
+
+[entrypoint.functions.0x833EDFD0]
+name = "sub_833EDFD0"
+
+[entrypoint.functions.0x833EE280]
+name = "sub_833EE280"
+
+[entrypoint.functions.0x833EE508]
+name = "sub_833EE508"
+
+[entrypoint.functions.0x833EE520]
+name = "sub_833EE520"
+
+[entrypoint.functions.0x833EE808]
+name = "sub_833EE808"
+
+
 # 2026-11-24 Odin3 combat cascade closure (7 runtime seeds)
 [entrypoint.functions.0x8277A808]
 name = "sub_8277A808"
