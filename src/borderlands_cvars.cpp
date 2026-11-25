@@ -10,7 +10,7 @@ REXCVAR_DEFINE_BOOL(bl_intro_skip, true, kCategory,
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 REXCVAR_DEFINE_BOOL(bl_intro_frameskip, false, kCategory,
-                    "Arm the diagnostic MegaIntro EOS frame-jump (SDK watchdog)")
+                    "Skip MegaIntro via EOS frame-jump; requires bl_a29d08_full")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 REXCVAR_DEFINE_BOOL(bl_movie_stop_apc_deliver, false, kCategory,
@@ -48,7 +48,7 @@ REXCVAR_DEFINE_BOOL(bl_async_apc_deliver, false, kCategory,
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 REXCVAR_DEFINE_BOOL(bl_a29d08_full, false, kCategory,
-                    "Run the full execGetGearboxAIFactory body instead of the partial override")
+                    "Run the full execGetGearboxAIFactory body (required by intro frameskip)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 REXCVAR_DEFINE_BOOL(bl_movie_basename_rewrite, true, kCategory,

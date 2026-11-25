@@ -119,3 +119,21 @@ patch --forward --fuzz=0 -d "$sdk" -p1 \
 ```
 
 Rebuild the Android runtime after applying it.
+
+## Watchdog lifetime hardening (10, apply after 07)
+
+`10-remove-unsafe-bink-joinkick.patch` removes the temporary watchdog path that
+released a Bink worker semaphore using cached wait-park metadata. The wait
+snapshot can outlive the worker or its closed semaphore; on Odin3 this produced
+a native `SIGSEGV` 206 ms after `WATCHDOGJOINKICK`. The guest movie path now
+runs without that cross-thread release.
+
+```sh
+sdk=${REXSDK_DIR:-tools/rexglue-sdk-android}
+patch --dry-run --forward --fuzz=0 -d "$sdk" -p1 \
+  < android/patches/10-remove-unsafe-bink-joinkick.patch
+patch --forward --fuzz=0 -d "$sdk" -p1 \
+  < android/patches/10-remove-unsafe-bink-joinkick.patch
+```
+
+Rebuild `librexruntime.so` and the APK after applying it.

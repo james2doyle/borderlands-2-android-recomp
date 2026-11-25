@@ -22,7 +22,7 @@ user is playing. Always use a fresh output directory for either mode.
 
 - **Movie skips (already active for faster iteration):**
   - `bl_intro_skip = true` (default, `src/movies_intro_skip.cpp`): skips startup logo cards (`megaintro`, `nvidia`, `startup`, `2k_logo`, `gearbox_logo`, `_int`) while keeping `Attract.bik` intact.
-  - `bl_intro_frameskip = true` (set in device `borderlands.toml` and `tools/test_gameplay_entry.sh`; `src/load_fail_probe.cpp`): fast-forwards the ~6-minute `NEW GAME` intro video (`MegaIntro.bik`) to EOS in ~10–15 s.
+  - `bl_intro_frameskip = true` plus `bl_a29d08_full = true` (both set by `tools/test_gameplay_entry.sh`; `src/load_fail_probe.cpp`): fast-forwards the ~6-minute `NEW GAME` intro video (`MegaIntro.bik`) to EOS in ~10–15 s. The full accessor is required to advance the post-movie UnrealScript frame; frameskip alone reaches the opcode-22 wait.
 - **Device config (`/sdcard/Android/data/com.borderlands.recomp/files/home/borderlands.toml`):**
   - `mnk_mode = true` (required so `adb shell input keyevent` / `keycombination` maps to guest XInput).
   - `bl_touch_input_log = true` for manual recording sessions (set back to `false` when not recording).

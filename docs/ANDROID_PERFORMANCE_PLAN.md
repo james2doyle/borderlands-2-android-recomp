@@ -3,7 +3,7 @@
 - **Status:** Proposed; no performance code changes have been applied by this plan.
 - **Date:** 2026-11-24
 - **Target:** Android arm64 Borderlands 2 on the local ReXGlue 0.10.0 Android fork.
-- **Primary device:** `30c1f958` (`M2102K1AC` / `mars`, Adreno 660, Mesa Turnip `git-b00479181d`).
+- **Reference device:** `30c1f958` (`M2102K1AC` / `mars`, Adreno 660, Mesa Turnip `git-b00479181d`). Campaigns use whichever device is currently connected, but its serial, model, GPU, and driver identity must be recorded and must not change within a campaign.
 
 ## 1. Goal
 
@@ -69,6 +69,15 @@ As of 2026-11-24, FF13 patches `0035`, `0041`, `0048`, `0065`, `0069`, `0071`, `
 - Treat menu, EDRAM, Bink, and Turnip behavior as correctness gates, not performance-only concerns.
 - Do not commit or push as part of this plan unless the maintainer explicitly requests it.
 
+### Execution policy
+
+- Use the currently connected device for each campaign and record its identity explicitly. Do not mix devices within a campaign or transfer performance conclusions between devices without a new baseline.
+- Write failing offline tests first in the repository's existing `tests/` and `tools/` suites whenever the behavior can be isolated without the guest image or a device.
+- Keep each SDK experiment in a numbered patch after `09-vulkan-pipeline-pressure.patch`, with a baseline-preserving default and enough context for independent rollback.
+- New performance CVARs default to the existing behavior during experimentation. Control runs omit the override; treatment runs enable the new path. Change the default only after the campaign passes.
+- Extend the A/B harness with performance and cross-arm image verdicts before adding broader multi-key or per-role APK campaign features. Milestone success alone is not a performance pass.
+- Screen changes with two ABBA pairs (`C,T,T,C`), then confirm adopted changes with four pairs (eight runs). Any correctness failure rejects the change immediately.
+
 ### Standard commands
 
 ```sh
@@ -86,8 +95,9 @@ ANDROID_HOME=/opt/android-sdk \
 ANDROID_NDK_HOME=/opt/android-sdk/ndk/29.0.14206865 \
   JOBS=16 android/build_apk.sh install
 
-# Verify packaged GPU library identity before interpreting a run.
+# Verify packaged GPU/runtime library identity before interpreting a run.
 unzip -p build/android/borderlands.apk lib/arm64-v8a/librexgpu-xenos.so | sha256sum
+unzip -p build/android/borderlands.apk lib/arm64-v8a/librexruntime.so | sha256sum
 ```
 
 Use fresh output directories for every device campaign. `android/run_test.sh` force-stops the app and clears logcat; never invoke it mid-session.
@@ -96,7 +106,7 @@ Use fresh output directories for every device campaign. `android/run_test.sh` fo
 
 ### Tasks
 
-- [ ] Record the current APK SHA-256, packaged GPU/runtime library hashes, SDK HEAD/dirty state, NDK version, Turnip driver identity, and effective `borderlands.toml`.
+- [ ] Record the connected device serial/model/GPU/driver, current APK SHA-256, packaged GPU/runtime library hashes, pinned SDK source commit, applied patch stack, modified-SDK content hashes, NDK version, and effective `borderlands.toml`. The ignored SDK has no independent Git HEAD, so provenance must not rely on `git status` inside that tree.
 - [ ] Run two cold boots with the current APK and record:
   - stored-pipeline preload duration;
   - pipeline creation thread count;
@@ -112,20 +122,22 @@ Use fresh output directories for every device campaign. `android/run_test.sh` fo
 - [ ] Inventory graphics pipelines that have color attachments but no fragment-shader module. Record whether BL2 emits this state and whether Turnip clears/writes those targets deterministically.
 - [ ] Capture the effective Turnip/Mesa environment (`TU_DEBUG`, `MESA_SHADER_CACHE_*`) and add a pre-driver `driver.env`/`env.txt` capture path if the app cannot currently report it.
 - [ ] Capture a fixed menu pose and a fixed gameplay-HUD pose for later image comparison.
+- [ ] Write failing tests for performance metric parsing, paired control/treatment deltas, guardrail evaluation, and cross-arm image comparison; implement the verdict layer before using A/B results for promotion decisions.
+- [ ] Add bounded, default-off instrumentation for the missing metrics, then A/B instrumentation off versus on to prove it does not materially change frame time or images.
 - [ ] Confirm `tools/ab_test.py`, `tools/run_log.py`, and `tools/verify_run.sh` self-tests pass.
 - [ ] Create a rollback copy of the current SDK and APK under `/tmp/opencode/`.
 
 ### Exit criteria
 
-A repeatable baseline exists, with hashes and config identity recorded. The no-fragment-stage inventory and descriptor/upload counters are available before CPU-recording or shader-safety work. No optimization phase starts before this baseline is captured.
+A repeatable baseline exists, with device, hash, patch-stack, and config identity recorded. Performance and cross-arm image verdicts are available, and the no-fragment-stage inventory and descriptor/upload counters are captured before CPU-recording or shader-safety work. If BL2 emits no-fragment color pipelines, validate the Turnip empty-fragment fix before Phase 2 async compilation. No optimization phase starts before this baseline is captured.
 
 ## 6. Phase 1 — Low-risk scheduling, UI, and audio wins
 
 ### 1.1 Disable zero-timeout fence polling — FF13 0085
 
-- [ ] Port `vulkan_fence_poll` with default `false`.
+- [ ] Port `vulkan_fence_poll` with default `true` during experimentation so control runs retain the current polling path; use `false` only for the treatment arm.
 - [ ] Keep completion detection in blocking frame-in-flight and explicit waits.
-- [ ] A/B against the baseline with the same save, camera, driver, and draw count.
+- [ ] A/B against the baseline with the same save, camera, driver, and draw count; change the default to `false` only after acceptance.
 
 Target: `tools/rexglue-sdk-android/src/graphics/vulkan/command_processor.cpp:6187`.
 
@@ -134,7 +146,7 @@ Upstream reference: FF13 measured 42.1 → 33.3 ms/frame in a heavy Turnip scene
 ### 1.2 Untimed GPU command-thread wait — FF13 0065
 
 - [ ] Signal `write_ptr_index_event_` from `CallInThread` on all platforms.
-- [ ] Add `gpu_command_wait_untimed=true` and `gpu_command_wait_spin_count=0`.
+- [ ] Add `gpu_command_wait_untimed` and `gpu_command_wait_spin_count` with defaults that preserve the current timed/spinning path; enable untimed waiting and zero spin only in the treatment arm.
 - [ ] Verify write-pointer updates, shutdown, and queued callbacks all wake the worker.
 
 Targets:
@@ -164,19 +176,22 @@ Target: `tools/rexglue-sdk-android/src/ui/vulkan/vulkan_presenter.cpp:267`.
 
 ### 1.5 Audio fill-stall watchdog — BioShock idea
 
+- [ ] Write a deterministic fake-clock state-machine test for stall threshold, bounded credit refunds, single reopen scheduling, stale-callback rejection, and shutdown behavior before implementation.
 - [ ] Track the last real SDL fill callback using the existing timing state at `tools/rexglue-sdk-android/src/audio/sdl/sdl_audio_driver.cpp:436`.
 - [ ] If fills stop for roughly 100 ms, pace/refund credits so guest audio waits cannot deadlock.
 - [ ] If the stall persists, schedule a non-blocking reopen on a detached thread.
 - [ ] Never synchronously close a wedged audio stream from the mixer thread.
-- [ ] Add bounded diagnostics: last-fill age, stall count, reopen count, and credit refunds.
+- [ ] Keep the watchdog default-off until validated, and add bounded diagnostics: last-fill age, stall count, reopen count, and credit refunds.
 
 Do not copy BioShock's AAudio LOW_LATENCY switch. BL2 deliberately disables it and uses a larger SDL buffer because of measured Android callback gaps at `sdl_audio_driver.cpp:186`.
 
 ### 1.6 Display-driven guest vblank — Liberty idea
 
 - [ ] Add an init-only `vsync_display_source` CVAR, default `false`.
-- [ ] On Android, drive guest vblanks from `AChoreographer` when available; call both `MarkVblank()` and the local `NotifyVblank()` path.
+- [ ] On Android, drive guest vblanks from `AChoreographer` when available; use `AChoreographer_postFrameCallback64` on API 29+ and call both `MarkVblank()` and the local `NotifyVblank()` path.
+- [ ] Obtain the choreographer on an `ALooper` thread, either through a dedicated looper or by forwarding from the Android UI looper; do not call `AChoreographer_getInstance()` directly from the existing native vsync thread.
 - [ ] Preserve the existing adaptive-vsync wait and timer fallback for devices without a usable looper/choreographer.
+- [ ] Test API/looper unavailability, one-shot callback behavior, and shutdown before device work.
 - [ ] A/B at a fixed menu pose and gameplay-HUD pose; measure vblank cadence, presented cadence, p99 frame time, and input latency.
 
 Target: `tools/rexglue-sdk-android/src/graphics/graphics_system.cpp:157`.
@@ -185,10 +200,10 @@ Liberty uses Choreographer to avoid phase drift between a free-running guest tim
 
 ### 1.7 Android game category and driver environment
 
-- [ ] Add `android:appCategory="game"` to the application manifest.
-- [ ] Read an app-private `driver.env`/`env.txt` before loading Vulkan and log the effective non-secret driver variables.
-- [ ] Record `TU_DEBUG` and Mesa shader-cache settings in every device run.
-- [ ] Only after the baseline, A/B `TU_DEBUG=sysmem` against the current Turnip environment with the same driver, APK, scene, and matched cache state.
+- [ ] Add `android:appCategory="game"` to the application manifest and validate it with a separate per-role APK A/B because it cannot be toggled by a runtime CVAR.
+- [ ] Write parser tests for comments, quoting, malformed lines, duplicate keys, and the non-secret variable allow-list, then read an app-private `driver.env`/`env.txt` before loading Vulkan and log only approved effective variables.
+- [ ] Record `TU_DEBUG` and Mesa shader-cache settings in every device run and include them in cache identity.
+- [ ] Only after the baseline, A/B `TU_DEBUG=sysmem` against the current Turnip environment with the same driver, APK, scene, device, and matched cache state.
 
 Targets: `android/app/src/main/AndroidManifest.xml:10`, `android/app/src/main/java/com/borderlands/recomp/BorderlandsActivity.java:74`.
 
@@ -220,18 +235,20 @@ GTA V found an Adreno/Plume path where `vkWaitForFences(UINT64_MAX)` returned `V
 - UI CPU decreases or remains neutral.
 - Choreographer pacing causes no title, menu, Bink, or guest-timer desynchronization.
 - Fence-wait changes never reclaim an incomplete submission.
-- Any frame-time improvement survives at least two ABBA pairs.
+- Any frame-time improvement survives the four-run `C,T,T,C` screen and an eight-run confirmation campaign, with performance and image verdicts passing in both.
 
 ## 7. Phase 2 — Persistent caches and non-blocking compilation
 
-This is the highest-value phase. Implement the caches before enabling broad async compilation so cold-cache behavior remains measurable.
+This is the highest-value phase. Implement the caches before enabling broad async compilation so cold-cache behavior remains measurable. If Phase 0 found no-fragment color pipelines, validate the Turnip empty-fragment fix before enabling the async paths in 2.4–2.6.
 
 ### 2.1 Persistent translated-SPIR-V cache — HellsGate pattern
 
+- [ ] Write failing format tests for valid round trips, fingerprint mismatch, corrupt tail, truncated payload, oversized record/count/file, duplicate records, and atomic temporary-file rename.
 - [ ] Add a `.vkspv` cache keyed by ucode hash plus shader modification.
 - [ ] Store SPIR-V, validity, texture/sampler bindings, and used-texture mask; restore them before translation.
-- [ ] Fingerprint translator/modification version, device features, MSAA support, EDRAM path, render scale, and every translator-affecting CVAR.
-- [ ] Bound record sizes and counts, validate payload lengths, and truncate only the corrupt tail.
+- [ ] Fingerprint translator/modification version, device features, MSAA support, EDRAM path, render scale, driver environment, and every translator-affecting CVAR.
+- [ ] Enforce hard file, record, and count caps; validate payload lengths; preserve only the last valid prefix; quarantine suspect files while retaining a known-good rollback.
+- [ ] Apply the same caps and corruption policy to the existing `.xsh` and `.vk.xpso` readers, whose current file-derived counts are not bounded.
 - [ ] Serialize writes through the existing `Vulkan Storage writer` thread; do not add synchronous cache I/O to the GPU thread.
 - [ ] Add cache hit/miss, load-time, and saved-byte counters.
 
@@ -263,7 +280,7 @@ Target: `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:449`.
 
 ### 2.4 Never compile on the GPU thread — FF13 0071 plus Liberty admission control
 
-- [ ] Add `vulkan_pipeline_compile_never_blocks=true`.
+- [ ] Add `vulkan_pipeline_compile_never_blocks` with default `false` during experimentation; enable it only in the treatment arm.
 - [ ] Bound queued plus unconsumed completed jobs; promote first-use work ahead of speculative preload.
 - [ ] If full, reject or drop only unstarted speculative work; never evict an active or published result.
 - [ ] Queue missing pipelines to creation workers without compiling a placeholder.
@@ -282,9 +299,11 @@ Liberty's `NativePipelineCompiler` is the reference for bounded admission, deman
 
 ### 2.5 Async shader translation — FF13 0079
 
-- [ ] Keep ucode analysis on the GPU command thread.
+- [ ] Keep ucode analysis and translation-object creation on the GPU command thread.
 - [ ] Translate SPIR-V and compute pipeline layouts on creation threads.
-- [ ] Make translated/valid flags atomic and publish `translated` last.
+- [ ] Build translation results privately and publish one immutable snapshot atomically only after SPIR-V, errors/validity, texture/sampler bindings, binding-layout IDs, and shader-module preparation are complete; readers must never observe partially initialized state.
+- [ ] Serialize or owner-thread `VkShaderModule` creation and publication rather than mutating the module handle from a worker.
+- [ ] Add failing publication-order tests proving readers cannot observe valid data with empty SPIR-V/bindings and that failure reaches a terminal state.
 - [ ] Skip a draw if its shader was untranslated when textures were requested but its pipeline published in between.
 - [ ] Ensure failed translation cannot leave a pipeline pending forever.
 
@@ -299,8 +318,8 @@ Target: `tools/rexglue-sdk-android/src/graphics/vulkan/command_processor.cpp:462
 
 ### 2.7 Cache durability, compaction, and safe-start recovery
 
-- [ ] Deduplicate/compact `.xsh`, `.vkspv`, and `.vk.xpso` during startup or maintenance, preserving the last valid record.
-- [ ] Write a startup-complete marker only after a verified guest milestone; quarantine the driver cache on the next launch if the previous process died before it.
+- [ ] Deduplicate/compact `.xsh`, `.vkspv`, and `.vk.xpso` during startup or maintenance, preserving the last valid record and enforcing the hard caps from 2.1.
+- [ ] Write a startup-complete marker only after a verified guest milestone; quarantine only the suspect cache on the next launch if the previous process died before it.
 - [ ] Keep the prior known-good cache as `.old` until the new cache has survived a successful run.
 - [ ] Do not reduce pipeline-thread count automatically unless a local A/B shows a reliability benefit; BL2's one-thread ABBA was about 3.2x slower and did not prove one.
 
@@ -311,7 +330,7 @@ HellsGate uses a startup marker and cache quarantine for failed starts, and its 
 - Zero synchronous pipeline creations after warm-up.
 - Zero shader translations on the GPU command thread after warm-up.
 - Warm stored-pipeline preload drops materially from 14.5–15.3 s.
-- A fully warm launch performs no guest-shader translation, and every pipeline creation for the captured menu/HUD set is a driver-cache hit.
+- A fully warm launch performs no guest-shader translation and materially reduces warm pipeline-creation time/count for the captured menu/HUD set. Standard Vulkan does not expose per-pipeline cache-hit results, so require explicit Turnip hit counters only if the driver provides trustworthy instrumentation; otherwise use warm latency, creation count, and cache-data evidence.
 - Cache-off boot has no multi-hundred-millisecond GPU-thread compile stalls.
 - Menu, Bink, gameplay-HUD, and save/load correctness gates pass.
 - Cache fingerprint mismatch, corrupt tail, oversized file, and driver rejection safely discard incompatible data.
@@ -598,7 +617,7 @@ BioShock measured 22 → 46 FPS after aligning a 540p Adreno 710 target, but tha
 | Audio watchdog/buffering | Callback gaps, underruns, delay, load completion | No audio stretching, starvation, or dropout |
 | Fence-wait hardening | Long-wait count, timeout/device-loss recovery | No incomplete submission reclaimed |
 | Persistent SPIR-V cache | Translation count/time, cache bytes | Fingerprint rejection, identical shader output |
-| Driver pipeline cache | Warm preload, cache hit/merge time | Identity mismatch rejection, no stale pipelines |
+| Driver pipeline cache | Warm preload, warm creation time/count, merge time, optional driver hit counters | Identity mismatch rejection, no stale pipelines |
 | Non-blocking compilation | Queue depth, synchronous creations, held frames | No missing draws or permanent pending state |
 | Submit before wait | GPU busy time, submissions/frame | No ordering or EDRAM regression |
 | Descriptor/constant memo | Descriptor writes, upload bytes, record CPU | No stale descriptor or use-after-free |
@@ -610,13 +629,15 @@ BioShock measured 22 → 46 FPS after aligning a 540p Adreno 710 target, but tha
 | Driver environment | GPU time, thermals, frame cadence | No color shift, device loss, or cache contamination |
 | Target alignment | GPU time on hot non-aligned targets | No pitch/resolve/viewport mismatch |
 
-Use `tools/ab_test.py` for one-CVAR experiments. For multi-patch phases, compare the complete stack to the restored baseline and keep intermediate APKs for bisection.
+Use `tools/ab_test.py` for one-CVAR experiments after its performance and cross-arm image verdict layer is available. Screen with `--pairs 2` (`C,T,T,C`) and confirm adopted changes with `--pairs 4` (eight runs). Predeclare the primary metric, guardrails, and noise band; milestone success alone is not a pass. Add named multi-key profiles and per-role APK identities only after the verdict layer. For multi-patch phases, compare the complete stack to the restored baseline and keep intermediate APKs for bisection.
 
 ## 16. Cache and rollback rules
 
-- Back up the SDK before every phase.
+- Back up the SDK before every phase and record the pinned source commit, numbered patch stack, and modified-file hashes; the ignored SDK has no independent Git HEAD.
+- Keep each SDK experiment as a numbered patch after `09`, with offline tests in the repository's existing `tests/` and `tools/` suites.
 - Keep the previous known-good APK and packaged library hashes.
 - Treat `.xsh`, `.vkspv`, and `.vk.xpso`/driver cache as separate versioned artifacts; a translator or pipeline-layout change must invalidate every dependent layer.
+- Enforce hard file/record/count caps on every cache reader, preserve the last valid prefix, and quarantine only suspect files while retaining a known-good rollback.
 - For translator or pipeline-description changes, use fresh caches or bump the relevant version.
 - Never compare a fresh-cache treatment against a stale-cache control.
 - Quarantine suspect cache files after a failed startup, but retain the last known-good set for rollback.
@@ -626,12 +647,14 @@ Use `tools/ab_test.py` for one-CVAR experiments. For multi-patch phases, compare
 
 ## 17. Completion checklist
 
-- [ ] Phase 0 baseline, no-fragment-stage inventory, and descriptor/upload counters captured.
+- [ ] Phase 0 baseline, device/patch provenance, performance/image verdict layer, no-fragment-stage inventory, and descriptor/upload counters captured.
+- [ ] Any observed no-fragment color pipeline is fixed and validated before async compilation.
 - [ ] Phase 1 scheduling/UI/audio/pacing changes validated or rejected with evidence.
 - [ ] Persistent translated-SPIR-V cache implemented and validated.
 - [ ] Persistent driver pipeline cache implemented and validated.
 - [ ] Bounded pipeline admission and non-blocking compilation validated.
 - [ ] Pipeline creation and shader translation no longer block the GPU command thread.
+- [ ] Async translation publishes a complete immutable snapshot with no partial-state readers.
 - [ ] Async compilation re-enabled and validated.
 - [ ] Submit-before-wait validated on Turnip.
 - [ ] Turnip empty-fragment and loop-watchdog decisions recorded.

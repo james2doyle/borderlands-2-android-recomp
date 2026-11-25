@@ -3022,6 +3022,428 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-11-24 Odin3 combat cascade closure (7 runtime seeds)
+[entrypoint.functions.0x8277A808]
+name = "sub_8277A808"
+
+[entrypoint.functions.0x829E2F10]
+name = "sub_829E2F10"
+
+[entrypoint.functions.0x829EF4C8]
+name = "sub_829EF4C8"
+
+[entrypoint.functions.0x829EF4D0]
+name = "sub_829EF4D0"
+
+[entrypoint.functions.0x829EF5D0]
+name = "sub_829EF5D0"
+
+[entrypoint.functions.0x82A56BC8]
+name = "sub_82A56BC8"
+
+[entrypoint.functions.0x82BA1220]
+name = "sub_82BA1220"
+
+[entrypoint.functions.0x82BA1230]
+name = "sub_82BA1230"
+
+[entrypoint.functions.0x82BD4610]
+name = "sub_82BD4610"
+
+[entrypoint.functions.0x82BD4840]
+name = "sub_82BD4840"
+
+[entrypoint.functions.0x82DC2840]
+name = "sub_82DC2840"
+
+[entrypoint.functions.0x82DC2860]
+name = "sub_82DC2860"
+
+
+# 2026-11-24 Odin3 post-joinkick combat script hang closure
+[entrypoint.functions.0x82BA6D60]
+name = "sub_82BA6D60"
+
+[entrypoint.functions.0x82BA6D68]
+name = "sub_82BA6D68"
+
+[entrypoint.functions.0x82DC2670]
+name = "sub_82DC2670"
+
+[entrypoint.functions.0x82DC5578]
+name = "sub_82DC5578"
+
+[entrypoint.functions.0x82E34E30]
+name = "sub_82E34E30"
+
+[entrypoint.functions.0x82E34E80]
+name = "sub_82E34E80"
+
+[entrypoint.functions.0x82E34EA8]
+name = "sub_82E34EA8"
+
+[entrypoint.functions.0x82E34F98]
+name = "sub_82E34F98"
+
+
+# 2026-11-24 Odin3 Bulk Collect combat hang closure
+[entrypoint.functions.0x8241EB18]
+name = "sub_8241EB18"
+
+[entrypoint.functions.0x824884C0]
+name = "sub_824884C0"
+
+[entrypoint.functions.0x824884C8]
+name = "sub_824884C8"
+
+[entrypoint.functions.0x824886C0]
+name = "sub_824886C0"
+
+[entrypoint.functions.0x824DCD98]
+name = "sub_824DCD98"
+
+[entrypoint.functions.0x824DE118]
+name = "sub_824DE118"
+
+[entrypoint.functions.0x824DE1D8]
+name = "sub_824DE1D8"
+
+[entrypoint.functions.0x824DE730]
+name = "sub_824DE730"
+
+[entrypoint.functions.0x824E8150]
+name = "sub_824E8150"
+
+# tail target
+[entrypoint.functions.0x824E8180]
+name = "sub_824E8180"
+
+# tail target
+[entrypoint.functions.0x824E8194]
+name = "sub_824E8194"
+
+[entrypoint.functions.0x8259BE68]
+name = "sub_8259BE68"
+
+# tail target
+[entrypoint.functions.0x8259BEDC]
+name = "sub_8259BEDC"
+
+[entrypoint.functions.0x82820208]
+name = "sub_82820208"
+
+[entrypoint.functions.0x828209A8]
+name = "sub_828209A8"
+
+[entrypoint.functions.0x829C0E88]
+name = "sub_829C0E88"
+
+[entrypoint.functions.0x829C0EA0]
+name = "sub_829C0EA0"
+
+[entrypoint.functions.0x829C0EC0]
+name = "sub_829C0EC0"
+
+[entrypoint.functions.0x829C0ED8]
+name = "sub_829C0ED8"
+
+[entrypoint.functions.0x82A78288]
+name = "sub_82A78288"
+
+[entrypoint.functions.0x82DC3028]
+name = "sub_82DC3028"
+
+
+# 2026-11-24 Odin3 combat script accessor hang
+[entrypoint.functions.0x82DC1E40]
+name = "sub_82DC1E40"
+
+
+# 2026-11-24 Odin3 manual gameplay RenderResource.cpp:65 crash closure
+[entrypoint.functions.0x82375B78]
+name = "sub_82375B78"
+
+[entrypoint.functions.0x82467E48]
+name = "sub_82467E48"
+
+[entrypoint.functions.0x82470808]
+name = "sub_82470808"
+
+[entrypoint.functions.0x82470830]
+name = "sub_82470830"
+
+[entrypoint.functions.0x8247C9E0]
+name = "sub_8247C9E0"
+
+[entrypoint.functions.0x824878A8]
+name = "sub_824878A8"
+
+[entrypoint.functions.0x824878C0]
+name = "sub_824878C0"
+
+[entrypoint.functions.0x824878D0]
+name = "sub_824878D0"
+
+[entrypoint.functions.0x824878D8]
+name = "sub_824878D8"
+
+[entrypoint.functions.0x824878F8]
+name = "sub_824878F8"
+
+[entrypoint.functions.0x82D92660]
+name = "sub_82D92660"
+
+[entrypoint.functions.0x82D92900]
+name = "sub_82D92900"
+
+[entrypoint.functions.0x82D92D28]
+name = "sub_82D92D28"
+
+[entrypoint.functions.0x82D932C8]
+name = "sub_82D932C8"
+
+[entrypoint.functions.0x82D94050]
+name = "sub_82D94050"
+
+[entrypoint.functions.0x82D951A0]
+name = "sub_82D951A0"
+
+[entrypoint.functions.0x82D95830]
+name = "sub_82D95830"
+
+[entrypoint.functions.0x82D958E0]
+name = "sub_82D958E0"
+
+[entrypoint.functions.0x82D95B10]
+name = "sub_82D95B10"
+
+[entrypoint.functions.0x82D95DD0]
+name = "sub_82D95DD0"
+
+[entrypoint.functions.0x82D95E20]
+name = "sub_82D95E20"
+
+[entrypoint.functions.0x82D96B68]
+name = "sub_82D96B68"
+
+[entrypoint.functions.0x82D96BE8]
+name = "sub_82D96BE8"
+
+[entrypoint.functions.0x82D97608]
+name = "sub_82D97608"
+
+[entrypoint.functions.0x82D97880]
+name = "sub_82D97880"
+
+[entrypoint.functions.0x82D97A48]
+name = "sub_82D97A48"
+
+[entrypoint.functions.0x82D97EE0]
+name = "sub_82D97EE0"
+
+[entrypoint.functions.0x82D98360]
+name = "sub_82D98360"
+
+[entrypoint.functions.0x82D985E8]
+name = "sub_82D985E8"
+
+[entrypoint.functions.0x82D98C50]
+name = "sub_82D98C50"
+
+[entrypoint.functions.0x82D99198]
+name = "sub_82D99198"
+
+[entrypoint.functions.0x82D993E0]
+name = "sub_82D993E0"
+
+[entrypoint.functions.0x82D99B30]
+name = "sub_82D99B30"
+
+[entrypoint.functions.0x82D9A088]
+name = "sub_82D9A088"
+
+[entrypoint.functions.0x82D9A918]
+name = "sub_82D9A918"
+
+[entrypoint.functions.0x82D9AF68]
+name = "sub_82D9AF68"
+
+[entrypoint.functions.0x82D9B7B8]
+name = "sub_82D9B7B8"
+
+[entrypoint.functions.0x82D9C618]
+name = "sub_82D9C618"
+
+[entrypoint.functions.0x82D9D378]
+name = "sub_82D9D378"
+
+[entrypoint.functions.0x82D9D970]
+name = "sub_82D9D970"
+
+[entrypoint.functions.0x82D9DBF0]
+name = "sub_82D9DBF0"
+
+[entrypoint.functions.0x82D9E140]
+name = "sub_82D9E140"
+
+[entrypoint.functions.0x82D9EB20]
+name = "sub_82D9EB20"
+
+[entrypoint.functions.0x82D9F390]
+name = "sub_82D9F390"
+
+[entrypoint.functions.0x82DA0C08]
+name = "sub_82DA0C08"
+
+[entrypoint.functions.0x82DA1B90]
+name = "sub_82DA1B90"
+
+[entrypoint.functions.0x82DA1F28]
+name = "sub_82DA1F28"
+
+[entrypoint.functions.0x82DA2180]
+name = "sub_82DA2180"
+
+[entrypoint.functions.0x82DA2A88]
+name = "sub_82DA2A88"
+
+[entrypoint.functions.0x82DA2E58]
+name = "sub_82DA2E58"
+
+[entrypoint.functions.0x82DA2F08]
+name = "sub_82DA2F08"
+
+[entrypoint.functions.0x82DA3298]
+name = "sub_82DA3298"
+
+[entrypoint.functions.0x82DA3370]
+name = "sub_82DA3370"
+
+[entrypoint.functions.0x82DA4AF8]
+name = "sub_82DA4AF8"
+
+[entrypoint.functions.0x82DA5470]
+name = "sub_82DA5470"
+
+[entrypoint.functions.0x82EBE190]
+name = "sub_82EBE190"
+
+[entrypoint.functions.0x82EE9FD8]
+name = "sub_82EE9FD8"
+
+[entrypoint.functions.0x82EE9FE0]
+name = "sub_82EE9FE0"
+
+[entrypoint.functions.0x82EE9FE8]
+name = "sub_82EE9FE8"
+
+[entrypoint.functions.0x82EE9FF0]
+name = "sub_82EE9FF0"
+
+[entrypoint.functions.0x82EEA070]
+name = "sub_82EEA070"
+
+[entrypoint.functions.0x82EEA230]
+name = "sub_82EEA230"
+
+[entrypoint.functions.0x82EEA928]
+name = "sub_82EEA928"
+
+[entrypoint.functions.0x82EEAE18]
+name = "sub_82EEAE18"
+
+[entrypoint.functions.0x82EEB0B0]
+name = "sub_82EEB0B0"
+
+[entrypoint.functions.0x8339B8A0]
+name = "sub_8339B8A0"
+
+[entrypoint.functions.0x8339B9D8]
+name = "sub_8339B9D8"
+
+[entrypoint.functions.0x8339B9F0]
+name = "sub_8339B9F0"
+
+[entrypoint.functions.0x8339BA10]
+name = "sub_8339BA10"
+
+[entrypoint.functions.0x8339BA18]
+name = "sub_8339BA18"
+
+[entrypoint.functions.0x8339BA30]
+name = "sub_8339BA30"
+
+[entrypoint.functions.0x8339BA38]
+name = "sub_8339BA38"
+
+[entrypoint.functions.0x8339BA50]
+name = "sub_8339BA50"
+
+[entrypoint.functions.0x8339BBF0]
+name = "sub_8339BBF0"
+
+[entrypoint.functions.0x8339BE68]
+name = "sub_8339BE68"
+
+[entrypoint.functions.0x8339F3B0]
+name = "sub_8339F3B0"
+
+# tail target
+[entrypoint.functions.0x833ADF70]
+name = "sub_833ADF70"
+
+[entrypoint.functions.0x833EA320]
+name = "sub_833EA320"
+
+[entrypoint.functions.0x833EA328]
+name = "sub_833EA328"
+
+[entrypoint.functions.0x833EA440]
+name = "sub_833EA440"
+
+[entrypoint.functions.0x833EA458]
+name = "sub_833EA458"
+
+[entrypoint.functions.0x833EAB80]
+name = "sub_833EAB80"
+
+[entrypoint.functions.0x833EAC90]
+name = "sub_833EAC90"
+
+[entrypoint.functions.0x833EADB8]
+name = "sub_833EADB8"
+
+[entrypoint.functions.0x833EAFA0]
+name = "sub_833EAFA0"
+
+[entrypoint.functions.0x833EAFB8]
+name = "sub_833EAFB8"
+
+[entrypoint.functions.0x833EAFD0]
+name = "sub_833EAFD0"
+
+[entrypoint.functions.0x833EAFE8]
+name = "sub_833EAFE8"
+
+[entrypoint.functions.0x833EB000]
+name = "sub_833EB000"
+
+[entrypoint.functions.0x833EB2B0]
+name = "sub_833EB2B0"
+
+[entrypoint.functions.0x833EB7B8]
+name = "sub_833EB7B8"
+
+[entrypoint.functions.0x833EB7D0]
+name = "sub_833EB7D0"
+
+[entrypoint.functions.0x833EB7E8]
+name = "sub_833EB7E8"
+
+[entrypoint.functions.0x833EBBC0]
+name = "sub_833EBBC0"
+
+
 # 2026-11-24 touch-rec-20261124-06 combat hang; six runtime-proven seeds plus call-site-bounded siblings
 # 0x824566A8 table (base 0x820EE42C, slots 81-83; also slot 82 at base 0x82244790)
 [entrypoint.functions.0x824566A0]

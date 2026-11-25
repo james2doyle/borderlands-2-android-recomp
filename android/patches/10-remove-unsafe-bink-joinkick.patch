@@ -1,0 +1,106 @@
+--- a/src/system/function_dispatcher.cpp
++++ b/src/system/function_dispatcher.cpp
+@@ -57,7 +57,6 @@
+ };
+ WaitParkSnap WaitParkLoad(uint32_t tid);
+ uint32_t BinkMovieObject();
+-void BinkWakeWorker(uint32_t tid);
+ void BinkForceEosIfMegaIntro();
+ void BinkQueueStopApc();
+ }  // namespace rex::kernel::xboxkrnl
+@@ -263,39 +262,6 @@
+           }
+         }
+       }
+-    }
+-    // TEMP (BL2 post-movie join, REVERT before release): when a guest thread
+-    // is parked joining another guest thread (type 12) and the joined thread
+-    // is parked on a semaphore (type 8), release that semaphore. The existing
+-    // pump captures F8000184; the joined consumer actually waits on a
+-    // different handle, so the join never completes.
+-    {
+-      static std::atomic<uint32_t> s_jk{0};
+-      if (s_jk.load() < 40) {
+-        for (auto& t : threads) {
+-          if (!t || !t->is_guest_thread()) {
+-            continue;
+-          }
+-          auto jp = rex::kernel::xboxkrnl::WaitParkLoad(t->thread_id());
+-          if (jp.api != 1 || jp.has_timeout || jp.type != 12 ||
+-              jp.guest_obj == 0) {
+-            continue;
+-          }
+-          for (auto& u : threads) {
+-            if (!u || !u->is_guest_thread() || u->guest_object() != jp.guest_obj) {
+-              continue;
+-            }
+-            auto up = rex::kernel::xboxkrnl::WaitParkLoad(u->thread_id());
+-            if (up.api != 1 || up.has_timeout || up.type != 8) {
+-              continue;
+-            }
+-            const uint32_t n = s_jk.fetch_add(1, std::memory_order_relaxed) + 1;
+-            REXCPU_ERROR("WATCHDOGJOINKICK n={} joiner={} target={} handle={:08X} obj={:08X}",
+-                         n, t->thread_id(), u->thread_id(), up.handle, up.guest_obj);
+-            rex::kernel::xboxkrnl::BinkWakeWorker(u->thread_id());
+-          }
+-        }
+-      }
+     }
+     // TEMP (BL2 post-movie mutant release, REVERT before release): the game
+     // thread is parked non-alertably on a mutant that predates the stop APC,
+--- a/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
+@@ -1120,53 +1120,6 @@
+   }
+ }
+ 
+-void BinkWakeWorker(uint32_t tid) {
+-  // TEMP REVIVAL (BL2 movie EOS, REVERT before release): one work credit on
+-  // the semaphore the named Bink worker is parked on. Mirrors the feeder's
+-  // sub_83187428 release so the worker can observe the cleared stop flag.
+-  WaitParkSnap p = WaitParkLoad(tid);
+-  if (!p.handle) {
+-    REXKRNL_INFO("[PROBE][binkwake] tid={} no park handle", tid);
+-    return;
+-  }
+-  auto sem = REX_KERNEL_OBJECTS()->LookupObject<XSemaphore>(p.handle);
+-  if (!sem && p.guest_obj != 0) {
+-    // The handle can be closed while the worker is still parked on the guest
+-    // object; resolve from the stable guest pointer instead.
+-    auto* mem = REX_KERNEL_MEMORY();
+-    X_KSEMAPHORE* host = mem ? mem->TranslateVirtual<X_KSEMAPHORE*>(p.guest_obj) : nullptr;
+-    if (host) {
+-      sem = XObject::GetNativeObject<XSemaphore>(
+-          REX_KERNEL_STATE(), ppc_ptr_t<X_KSEMAPHORE>(host, p.guest_obj), 5);
+-    }
+-    if (sem) {
+-      REXKRNL_INFO("[PROBE][binkwake] tid={} handle={:08X} fallback guest_obj={:08X}", tid,
+-                   p.handle, p.guest_obj);
+-    }
+-  }
+-  if (!sem) {
+-    REXKRNL_INFO("[PROBE][binkwake] tid={} NOSEM handle={:08X} guest_obj={:08X}", tid, p.handle,
+-                 p.guest_obj);
+-    return;
+-  }
+-  uint32_t guest_count = 0;
+-  uint32_t guest_limit = 0;
+-  if (auto* mem = REX_KERNEL_MEMORY(); mem && p.guest_obj != 0) {
+-    auto* ks = mem->TranslateVirtual<X_KSEMAPHORE*>(p.guest_obj);
+-    if (ks) {
+-      guest_count = ks->header.signal_state.get();
+-      guest_limit = ks->limit.get();
+-    }
+-  }
+-  REXKRNL_INFO("[PROBE][binkwake] state tid={} handle={:08X} native={} max={} guest_count={} "
+-               "guest_limit={}",
+-               tid, p.handle, sem->has_native(), sem->maximum_count(), guest_count, guest_limit);
+-  int32_t prev = 0;
+-  const bool ok = sem->ReleaseSemaphore(1, &prev);
+-  REXKRNL_INFO("[PROBE][binkwake] tid={} handle={:08X} obj={:08X} ok={} prev={}", tid, p.handle,
+-               p.guest_obj, ok, prev);
+-}
+-
+ void BinkForceEosIfMegaIntro() {
+   // TEMP ACCELERATOR (BL2 movie EOS, REVERT before release): jump the
+   // MegaIntro movie to its last frames and clear the stop flag so the

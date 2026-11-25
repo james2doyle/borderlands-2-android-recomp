@@ -9,7 +9,8 @@
 
 // Startup/intro movie playlist skip (movies_intro_skip.cpp).
 REXCVAR_DECLARE(bool, bl_intro_skip);
-// Diagnostic MegaIntro EOS frame-jump (SDK watchdog); off: play the movie out.
+// MegaIntro EOS frame-jump (SDK watchdog); off: play the movie out. Requires
+// bl_a29d08_full so the post-movie UnrealScript frame advances past opcode 22.
 REXCVAR_DECLARE(bool, bl_intro_frameskip);
 // Deliver the queued movie-stop APC from the game thread's F1 wait loop.
 REXCVAR_DECLARE(bool, bl_movie_stop_apc_deliver);
@@ -30,8 +31,9 @@ REXCVAR_DECLARE(bool, bl_movie_f1_wait_skip);
 REXCVAR_DECLARE(bool, bl_async_event_kick);
 // Deliver pending user APCs (async read completions) from the F1 spin.
 REXCVAR_DECLARE(bool, bl_async_apc_deliver);
-// TEMP A/B: run the full execGetGearboxAIFactory body (result write plus
-// FFrame.Code advance) instead of the partial result-only override.
+// Run the full execGetGearboxAIFactory body (result write plus FFrame.Code
+// advance) instead of the partial result-only override. Required by
+// bl_intro_frameskip; keep separate for one-CVAR A/B tests.
 REXCVAR_DECLARE(bool, bl_a29d08_full);
 // Empty Movies\.bik -> Attract.bik rewrite (movies_empty_basename_guard.cpp).
 REXCVAR_DECLARE(bool, bl_movie_basename_rewrite);

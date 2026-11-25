@@ -4243,3 +4243,30 @@ Continues the entry above. Same device/build line, frameskip fast path.
 - **Decision:** keep `bl_thread_placement=false` by default. Four treatment runs
   show no regression, but the sample is too small and the policy affected too
   few threads to demonstrate a performance or reliability benefit.
+
+### 2026-11-24: Odin3 MegaIntro skip requires the full script accessor
+
+- **Device/driver:** `3961e6e` (Odin3, Adreno 830), APK
+  `e976b4a7f4803d2218c5743b542992994ad716fa1c232ad053feacfc372b8c02`,
+  system Qualcomm Vulkan only (`/system/lib64/libvulkan.so`; no Turnip library
+  mapped). The R5 corruption rollback and stock cache remained intact.
+- **Root cause:** enabling `bl_intro_frameskip=true` alone left
+  `bl_a29d08_full=false`. The frame jump reached EOS, but the partial
+  `execGetGearboxAIFactory` override wrote the result without advancing
+  `FFrame.Code`; tid 6 then spun on UnrealScript opcode 22 at `416E9308`.
+- **Verified fix:** run with both `bl_intro_frameskip=true` and
+  `bl_a29d08_full=true`. In `/tmp/opencode/odin3-skip-pair-r2`,
+  `MegaIntro.bik` opened at 16:18:56.910, the frame jump fired at 16:18:56.974,
+  `[a29d08] full` advanced `416E9308 -> 416E9309` at 16:19:00.503, and
+  `[d78]` dispatched sub-opcode `130`. The harness observed Class Select,
+  Confirm Character, the blue Windshear intro, and `hud_ready` at 16:20:17.691
+  with no `MISSING_FUNC`, `FATAL`, or `VK_ERROR_DEVICE_LOST`. A user-captured
+  Claptrap gameplay frame independently confirmed entry.
+- **Harness bookkeeping:** the run's game milestones all passed, but its final
+  metadata verdict was `harness_error` because `main_menu` was not recorded as
+  an explicit milestone and `ng_before_a.png` was absent. This is not a guest
+  failure; the log, HUD marker, and screenshots are the gameplay evidence.
+- **Left enabled for manual play:** the device TOML now contains both skip
+  toggles and matches SHA-256
+  `e3f958c5598e28280f3c30300a4d80b2901df4a0de1cb1e9059cf55497ed13fa`.
+  The tracked `m11_presenta_rb.toml` baseline was not changed.
