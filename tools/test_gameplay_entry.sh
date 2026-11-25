@@ -57,6 +57,10 @@ if [ -n "${HOLD_FORWARD_SECONDS//[0.]/}" ]; then
 fi
 EXERCISE_ARGS=()
 EXERCISE_FLAG=0
+INPUT_PROBE_ARGS=()
+case "${PHASE0_INPUT_PROBE:-0}" in
+    1|[Tt][Rr][Uu][Ee]) INPUT_PROBE_ARGS=(--input-probe) ;;
+esac
 # EXERCISE_GAMEPLAY=1 (or true) opts into the post-hud_ready movement, aim
 # and action exercise. The default leaves existing runs unchanged.
 case "$EXERCISE_GAMEPLAY" in
@@ -146,6 +150,11 @@ fi
 
 ASSIGN=(--assign bl_intro_frameskip=true --assign bl_a29d08_full=true --assign mnk_mode=true --assign vulkan_pipeline_pressure_log=true --assign audio_volcado_s=0)
 [ -z "$BL_TEST_CVAR" ] || ASSIGN+=(--assign "$BL_TEST_CVAR=$BL_TEST_VALUE")
+if [ -n "${PHASE0_BASELINE_INTERVAL_S:-}" ]; then
+    [[ "$PHASE0_BASELINE_INTERVAL_S" =~ ^[0-9]+$ ]] || { echo "PHASE0_BASELINE_INTERVAL_S must be an integer" >&2; exit 2; }
+    (( PHASE0_BASELINE_INTERVAL_S >= 1 && PHASE0_BASELINE_INTERVAL_S <= 60 )) || { echo "PHASE0_BASELINE_INTERVAL_S must be in 1..60" >&2; exit 2; }
+    ASSIGN+=(--assign "perf_baseline_interval_s=$PHASE0_BASELINE_INTERVAL_S")
+fi
 python3 -B "$ROOT/tools/android_cvar.py" --input "$OUT/config.before.toml" --output "$OUT/config.effective.toml" "${ASSIGN[@]}" || exit 2
 adb "${ADB_ARGS[@]}" push "$OUT/config.effective.toml" "$TOML" >/dev/null || exit 2
 adb "${ADB_ARGS[@]}" pull "$TOML" "$OUT/config.device.toml" >/dev/null || exit 2
@@ -183,12 +192,17 @@ if [ "$CLASS_STATUS" -eq 0 ]; then
         "$bin" "$@" logcat -T "$since" -v threadtime 2>/dev/null | grep --line-buffered -E "MISSING_FUNC|FATAL|unregistered function|VK_ERROR_DEVICE_LOST|Unhandled guest|Fatal signal|SIGABRT|SIGSEGV|\\[a29d08\\]|\\[d78\\]|\\[borderlands\\]\\[state\\]|MegaIntro|frameskip"
     ' _ "$ADB_BIN" "$STAGE2_SINCE" "${ADB_ARGS[@]}" >> "$OUT/events.log" &
     CAP_STAGE2_EVENTS=$!
-    python3 -B "$ROOT/tools/gameplay_watch.py" --out "$OUT" --target "$TARGET" --skip-title --package "$PKG" --max-seconds "$NAV_MAX_SECONDS" --retry-after "$RETRY_AFTER" --a-hold-ms "$A_HOLD_MS" --gp-times "$GP_TIMES" "${HOLD_FORWARD_ARGS[@]}" "${EXERCISE_ARGS[@]}" "${SERIAL_ARGS[@]}"
+    python3 -B "$ROOT/tools/gameplay_watch.py" --out "$OUT" --target "$TARGET" --skip-title --package "$PKG" --max-seconds "$NAV_MAX_SECONDS" --retry-after "$RETRY_AFTER" --a-hold-ms "$A_HOLD_MS" --gp-times "$GP_TIMES" "${HOLD_FORWARD_ARGS[@]}" "${EXERCISE_ARGS[@]}" "${INPUT_PROBE_ARGS[@]}" "${SERIAL_ARGS[@]}"
     NAV_STATUS=$?
 else
     NAV_STATUS=$CLASS_STATUS
 fi
 [ ! -f "$OUT/gameplay_result.json" ] || cp "$OUT/gameplay_result.json" "$OUT/final_result.json" || NAV_STATUS=2
+
+# Capture Android input-to-present evidence while the process is still alive.
+if adb "${ADB_ARGS[@]}" shell pidof "$PKG" >/dev/null 2>&1; then
+    adb "${ADB_ARGS[@]}" shell dumpsys gfxinfo "$PKG" framestats > "$OUT/framestats.txt" || true
+fi
 
 # Freeze guest writes/rotation before final collection; cleanup repeats this
 # verified stop as a no-op and then restores the original config.

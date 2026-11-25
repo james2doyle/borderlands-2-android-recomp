@@ -19,8 +19,9 @@ reused evidence is rejected rather than treated as current.
   `--max-seconds` are available). `final_candidate.png` remains a hint requiring visual review.
 - `gameplay_watch.py` - state-driven MAIN MENU -> CLASS SELECT -> CONFIRM CHARACTER ->
   post-confirm navigator. Two matching frames are required before a milestone or press; unknown
-  screens and white transitions receive no input. A missed press is retried only while the same
-  source screen remains visible. `post_confirm` requires the positive blue Windshear Waste
+  screens and white transitions receive no input. MAIN MENU sends one 20 ms `Shift+Down` chord and
+  requires the NEW GAME highlight before A; a missing highlight fails safely. A missed press is
+  retried only while the same source screen remains visible. `post_confirm` requires the positive blue Windshear Waste
   intro signature after a successfully delivered confirm; black/loading/unknown frames do not
   qualify. It is not a gameplay/HUD claim. Observation timestamps start after that signature
   and record both scheduled and actual elapsed times. Useful offline checks: `--selftest` and
@@ -38,6 +39,9 @@ reused evidence is rejected rather than treated as current.
   `EXERCISE_GAMEPLAY=1` with `TARGET=gameplay-hud` holds MOVE forward for at least
   45 s after `hud_ready` and taps sprint/jump/use/melee/fire/skill plus an AIM swipe,
   logging each delivered action as an `exercise_action` event; the default is off.
+  `PHASE0_INPUT_PROBE=1` sends one unbound Shift key at fixed menu and HUD poses;
+  `PHASE0_BASELINE_INTERVAL_S=1..60` overrides the default 30 s aggregate interval
+  for dedicated latency captures.
 - `run_log.py` - run-scoped device log collection. `snapshot --out <dir>` records the initial
   stems; `collect --snapshot <dir>/log_snapshot.json --out <dir>/logs` pulls every new/touched
   rotation, writes oldest-to-newest composites per stem, and records a snapshot-bound manifest
@@ -119,7 +123,9 @@ reused evidence is rejected rather than treated as current.
 
 ## Device-free renderer policy tests
 
-- `run_perf_policy_tests.sh` - builds and runs synthetic tests for bounded cache records, pipeline admission, and immutable publication. Requires the local SDK headers but no guest image or device. Use `--benchmark` for cache/admission/publication microbenchmarks, `PROFILE=1` for gprof instrumentation, and `CXX=clang++ SANITIZE=thread` for the concurrent publication stress test.
+- `run_perf_policy_tests.sh` - builds and runs synthetic tests for bounded cache records, pipeline admission, immutable publication, and baseline sample summaries. Requires the local SDK headers but no guest image or device. Use `--benchmark` for cache/admission/publication microbenchmarks, `PROFILE=1` for gprof instrumentation, and `CXX=clang++ SANITIZE=thread` for the concurrent publication stress test.
+- `phase0_baseline.py` - summarizes `[perf-baseline]`, pipeline-pressure, audio, config, input probes, raw aggregate samples, and image evidence from a gameplay run into `phase0.json`. Primary input-to-present latency comes from SDK guest-present samples; Android `framestats` is retained separately as an overlay diagnostic. Use `python3 -B tools/phase0_baseline.py <run-dir> --metadata <metadata.json>`.
+- `test_phase0_baseline.py` - offline parser tests for baseline counters, audio gaps, input-to-present latency, input probes, and manifest-bounded report generation.
 
 ## XEX identity
 

@@ -68,6 +68,7 @@ public final class BorderlandsActivity extends SDLActivity
 
     private static native void rex_sdl_set_touch_gamepad_state(short buttons, short leftX, short leftY,
             short rightX, short rightY, byte leftTrigger, byte rightTrigger);
+    private static native void rex_sdl_note_input_event();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -80,6 +81,7 @@ public final class BorderlandsActivity extends SDLActivity
         if (!home.exists() && !home.mkdirs()) {
             Log.w(TAG, "Could not create " + home);
         }
+        captureDriverEnvironment(home);
         turnipDir = prepareTurnip(base);
         try {
             Os.setenv("HOME", home.getAbsolutePath(), true);
@@ -93,6 +95,38 @@ public final class BorderlandsActivity extends SDLActivity
         super.onCreate(savedInstanceState);
         inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         addTouchOverlay();
+    }
+
+    /** Captures only approved, non-secret driver variables before Vulkan loads. */
+    private void captureDriverEnvironment(File home) {
+        String[] keys = {
+                "TU_DEBUG",
+                "MESA_SHADER_CACHE_DIR",
+                "MESA_SHADER_CACHE_DISABLE",
+                "MESA_SHADER_CACHE_MAX_SIZE",
+                "MESA_GL_VERSION_OVERRIDE",
+                "MESA_GLES_VERSION_OVERRIDE",
+                "VK_LOADER_DRIVERS_SELECT",
+                "VK_ICD_FILENAMES",
+                "LD_LIBRARY_PATH",
+                "LD_PRELOAD"
+        };
+        StringBuilder contents = new StringBuilder();
+        for (String key : keys) {
+            String value = System.getenv(key);
+            if (value == null) {
+                continue;
+            }
+            String escaped = value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r");
+            contents.append(key).append('=').append(escaped).append('\n');
+            Log.i(TAG, "[driver-env] " + key + "=" + escaped);
+        }
+        File output = new File(home, "driver.env");
+        try (FileOutputStream stream = new FileOutputStream(output)) {
+            stream.write(contents.toString().getBytes());
+        } catch (Exception exc) {
+            Log.w(TAG, "Could not write driver.env", exc);
+        }
     }
 
     /** Extracts the user-supplied Turnip package into app-private storage. */
@@ -248,6 +282,9 @@ public final class BorderlandsActivity extends SDLActivity
         // it through the same touch-button state as the overlay START button.
         // Gamepad buttons (e.g. keyevent 108) keep their own path untouched.
         int keyCode = event.getKeyCode();
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+            rex_sdl_note_input_event();
+        }
         if (keyCode == KeyEvent.KEYCODE_ENTER
                 || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
                 || keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {

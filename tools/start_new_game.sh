@@ -118,7 +118,11 @@ fi
 
 TARGET=class-select
 [ "${MENU_ONLY:-0}" = "1" ] && TARGET=main-menu
-ARGS=(--out "$OUT" --target "$TARGET" --package "$PKG" --max-seconds "$NAV_MAX_SECONDS" --title-timeout "$TITLE_TIMEOUT" --retry-after "$RETRY_AFTER" --a-hold-ms "$A_HOLD_MS" --gp-times "" "${SERIAL_ARGS[@]}")
+INPUT_PROBE_ARGS=()
+case "${PHASE0_INPUT_PROBE:-0}" in
+    1|[Tt][Rr][Uu][Ee]) INPUT_PROBE_ARGS=(--input-probe) ;;
+esac
+ARGS=(--out "$OUT" --target "$TARGET" --package "$PKG" --max-seconds "$NAV_MAX_SECONDS" --title-timeout "$TITLE_TIMEOUT" --retry-after "$RETRY_AFTER" --a-hold-ms "$A_HOLD_MS" --gp-times "" "${SERIAL_ARGS[@]}" "${INPUT_PROBE_ARGS[@]}")
 python3 -B "$ROOT/tools/gameplay_watch.py" "${ARGS[@]}"
 NAV_STATUS=$?
 

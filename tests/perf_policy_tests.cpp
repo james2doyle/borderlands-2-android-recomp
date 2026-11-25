@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include <rex/core/performance_baseline.h>
 #include <rex/graphics/pipeline/shader/published_value.h>
 #include <rex/graphics/vulkan/cache_file.h>
 #include <rex/graphics/vulkan/pipeline_admission.h>
@@ -262,6 +263,31 @@ void TestConcurrentPublication() {
   CHECK(failures.load(std::memory_order_relaxed) == 0);
 }
 
+void TestBaselineSampleSummaries() {
+  using rex::core::SummarizeSamples;
+  std::vector<double> samples;
+  for (double value = 1.0; value <= 100.0; value += 1.0) {
+    samples.push_back(value);
+  }
+  const auto summary = SummarizeSamples(samples);
+  CHECK(summary.count == 100);
+  CHECK(summary.p50 > 50.0 && summary.p50 < 51.0);
+  CHECK(summary.p99 > 98.0 && summary.p99 < 100.0);
+  CHECK(summary.max == 100.0);
+  CHECK(SummarizeSamples({}).count == 0);
+}
+
+void TestBaselineSampleCap() {
+  using rex::core::PushBoundedSample;
+  std::vector<double> samples;
+  for (double value = 0.0; value < 20.0; ++value) {
+    PushBoundedSample(samples, 4, value);
+  }
+  CHECK(samples.size() == 4);
+  CHECK(samples.front() == 16.0);
+  CHECK(samples.back() == 19.0);
+}
+
 void BenchmarkCacheRecords() {
   constexpr size_t kRecordCount = 200000;
   std::vector<TestRecord> records;
@@ -391,6 +417,8 @@ int main(int argc, char** argv) {
   TestAdmissionPriorityAndCompletedProtection();
   TestPublishedValueLifecycle();
   TestConcurrentPublication();
+  TestBaselineSampleSummaries();
+  TestBaselineSampleCap();
 
   std::filesystem::remove_all(directory, ec);
   std::printf("%d passed, %d failed\n", g_passed, g_failed);

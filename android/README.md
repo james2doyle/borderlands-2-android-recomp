@@ -125,6 +125,11 @@ driver in the Vulkan log. Do not clear app data to switch drivers.
   concurrency (`-1` auto, `0` synchronous, positive values cap worker threads).
 - `vulkan_pipeline_pressure_log=true` enables bounded queue-depth and compile
   latency logs after applying `patches/09-vulkan-pipeline-pressure.patch`.
+- `perf_baseline=true` enables the Phase 0 frame/cache/pipeline/descriptor/upload
+  counters from `patches/12-performance-phase0-baseline.patch`. It is default-off
+  and writes one aggregated line every 30 seconds. Touch updates and non-repeated
+  Android key-down events feed input-to-present sampling. Approved pre-driver
+  environment variables are captured in app-private `home/driver.env`.
 - `bl_thread_placement=true` moves only named light helper threads to the
   sysfs-detected little CPU cluster. It does not pin the game, renderer,
   streaming, or pipeline threads.

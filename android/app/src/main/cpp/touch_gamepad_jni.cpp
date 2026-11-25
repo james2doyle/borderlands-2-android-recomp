@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <jni.h>
 #include <mutex>
+#include <rex/core/performance_baseline.h>
 #include <rex/input/sdl/sdl_input_driver.h>
 #include <rex/logging.h>
 #include "borderlands_cvars.h"
@@ -45,6 +46,7 @@ std::chrono::steady_clock::time_point g_touch_t0{};
 
 void SetTouchPad(jint buttons, jint left_x, jint left_y, jint right_x, jint right_y,
                  jint left_trigger, jint right_trigger) {
+  rex::core::GetPerformanceBaseline().NoteInput();
   const auto btn = static_cast<uint16_t>(buttons);
   const auto lx = static_cast<int16_t>(left_x);
   const auto ly = static_cast<int16_t>(left_y);
@@ -98,4 +100,12 @@ Java_com_borderlands_recomp_BorderlandsActivity_rex_1sdl_1set_1touch_1gamepad_1s
   (void)env;
   (void)clazz;
   SetTouchPad(buttons, left_x, left_y, right_x, right_y, left_trigger, right_trigger);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_borderlands_recomp_BorderlandsActivity_rex_1sdl_1note_1input_1event(
+    JNIEnv* env, jclass clazz) {
+  (void)env;
+  (void)clazz;
+  rex::core::GetPerformanceBaseline().NoteInput();
 }

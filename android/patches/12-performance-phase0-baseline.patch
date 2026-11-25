@@ -1,0 +1,681 @@
+--- a/include/rex/core/performance_baseline.h
++++ b/include/rex/core/performance_baseline.h
+@@ -0,0 +1,98 @@
++#pragma once
++
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <memory>
++#include <vector>
++
++namespace rex::core {
++
++struct SampleSummary {
++  size_t count = 0;
++  double p50 = 0.0;
++  double p99 = 0.0;
++  double max = 0.0;
++};
++
++inline void PushBoundedSample(std::vector<double>& samples, size_t capacity, double value) {
++  if (!capacity) {
++    return;
++  }
++  if (samples.size() == capacity) {
++    samples.erase(samples.begin());
++  }
++  samples.push_back(value);
++}
++
++inline SampleSummary SummarizeSamples(std::vector<double> samples) {
++  SampleSummary summary;
++  summary.count = samples.size();
++  if (samples.empty()) {
++    return summary;
++  }
++  std::sort(samples.begin(), samples.end());
++  auto percentile = [&samples](double fraction) {
++    const double position = fraction * double(samples.size() - 1);
++    const size_t lower = size_t(position);
++    const size_t upper = std::min(lower + 1, samples.size() - 1);
++    const double weight = position - double(lower);
++    return samples[lower] * (1.0 - weight) + samples[upper] * weight;
++  };
++  summary.p50 = percentile(0.50);
++  summary.p99 = percentile(0.99);
++  summary.max = samples.back();
++  return summary;
++}
++
++enum class PerformanceMetric : uint32_t {
++  kFrames,
++  kVblanks,
++  kPresents,
++  kDescriptorUpdateCalls,
++  kDescriptorWrites,
++  kTextureDescriptorWrites,
++  kSamplerDescriptorWrites,
++  kUploadBytesSystem,
++  kUploadBytesFloat,
++  kUploadBytesBoolLoop,
++  kUploadBytesFetch,
++  kPipelineCreates,
++  kPipelineCreatesSync,
++  kPipelineCreatesAsync,
++  kShaderTranslations,
++  kShaderTranslationsGpu,
++  kShaderModuleCreates,
++  kNoFragmentColorPipelines,
++  kTextureEvictions,
++  kTextureEvictedBytes,
++  kShaderStorageRecordsLoaded,
++  kPipelineStorageRecordsLoaded,
++  kShaderTranslationsNeeded,
++  kInputEvents,
++  kCount,
++};
++
++class PerformanceBaseline final {
++ public:
++  PerformanceBaseline();
++  ~PerformanceBaseline();
++
++  void RefreshEnabled();
++  bool enabled() const;
++
++  void Add(PerformanceMetric metric, uint64_t amount = 1);
++  void Set(PerformanceMetric metric, uint64_t value);
++  void AddFrameTimeMs(double milliseconds);
++  void NoteInput();
++  void NotePresent();
++  void LogIfDue();
++
++ private:
++  struct State;
++  std::unique_ptr<State> state_;
++};
++
++PerformanceBaseline& GetPerformanceBaseline();
++
++}  // namespace rex::core
+--- a/src/core/performance_baseline.cpp
++++ b/src/core/performance_baseline.cpp
+@@ -0,0 +1,193 @@
++#include "rex/core/performance_baseline.h"
++
++#include <array>
++#include <atomic>
++#include <chrono>
++#include <cmath>
++#include <cstdint>
++#include <mutex>
++#include <utility>
++#include <vector>
++
++#include <rex/cvar.h>
++#include <rex/logging.h>
++
++REXCVAR_DEFINE_BOOL(perf_baseline, false, "Performance",
++                    "Log bounded baseline frame, descriptor, upload, cache, and pipeline counters")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++
++REXCVAR_DEFINE_INT32(perf_baseline_interval_s, 30, "Performance",
++                     "Seconds between aggregated performance baseline log lines")
++    .range(1, 60)
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++
++namespace rex::core {
++
++struct PerformanceBaseline::State {
++  std::atomic<bool> enabled{false};
++  std::array<std::atomic<uint64_t>, size_t(PerformanceMetric::kCount)> metrics{};
++  std::mutex samples_mutex;
++  std::vector<double> frame_samples;
++  std::vector<double> input_to_present_samples;
++  std::atomic<int64_t> last_input_ns{0};
++  std::chrono::steady_clock::time_point last_log{};
++};
++
++PerformanceBaseline::PerformanceBaseline() : state_(std::make_unique<State>()) {
++  for (auto& metric : state_->metrics) {
++    metric.store(0, std::memory_order_relaxed);
++  }
++}
++
++PerformanceBaseline::~PerformanceBaseline() = default;
++
++void PerformanceBaseline::RefreshEnabled() {
++  state_->enabled.store(REXCVAR_GET(perf_baseline), std::memory_order_release);
++  state_->last_log = std::chrono::steady_clock::now();
++}
++
++bool PerformanceBaseline::enabled() const {
++  return state_->enabled.load(std::memory_order_acquire);
++}
++
++void PerformanceBaseline::Add(PerformanceMetric metric, uint64_t amount) {
++  if (!enabled()) {
++    return;
++  }
++  const auto index = size_t(metric);
++  if (index < state_->metrics.size()) {
++    state_->metrics[index].fetch_add(amount, std::memory_order_relaxed);
++  }
++}
++
++void PerformanceBaseline::Set(PerformanceMetric metric, uint64_t value) {
++  if (!enabled()) {
++    return;
++  }
++  const auto index = size_t(metric);
++  if (index < state_->metrics.size()) {
++    state_->metrics[index].store(value, std::memory_order_relaxed);
++  }
++}
++
++void PerformanceBaseline::AddFrameTimeMs(double milliseconds) {
++  if (!enabled() || !std::isfinite(milliseconds) || milliseconds <= 0.0) {
++    return;
++  }
++  std::lock_guard<std::mutex> lock(state_->samples_mutex);
++  PushBoundedSample(state_->frame_samples, 4096, milliseconds);
++}
++
++void PerformanceBaseline::NoteInput() {
++  if (!enabled()) {
++    return;
++  }
++  Add(PerformanceMetric::kInputEvents);
++  state_->last_input_ns.store(
++      std::chrono::duration_cast<std::chrono::nanoseconds>(
++          std::chrono::steady_clock::now().time_since_epoch())
++          .count(),
++      std::memory_order_release);
++}
++
++void PerformanceBaseline::NotePresent() {
++  if (!enabled()) {
++    return;
++  }
++  Add(PerformanceMetric::kFrames);
++  Add(PerformanceMetric::kPresents);
++  const int64_t input_ns = state_->last_input_ns.exchange(0, std::memory_order_acq_rel);
++  if (input_ns <= 0) {
++    return;
++  }
++  const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
++                         std::chrono::steady_clock::now().time_since_epoch())
++                         .count();
++  if (now_ns <= input_ns) {
++    return;
++  }
++  const double milliseconds = double(now_ns - input_ns) / 1e6;
++  std::lock_guard<std::mutex> lock(state_->samples_mutex);
++  PushBoundedSample(state_->input_to_present_samples, 4096, milliseconds);
++}
++
++void PerformanceBaseline::LogIfDue() {
++  if (!enabled()) {
++    return;
++  }
++  const auto now = std::chrono::steady_clock::now();
++  const auto interval = std::chrono::seconds(std::max(1, REXCVAR_GET(perf_baseline_interval_s)));
++  if (now - state_->last_log < interval) {
++    return;
++  }
++  state_->last_log = now;
++
++  SampleSummary frame_summary;
++  SampleSummary input_summary;
++  {
++    std::lock_guard<std::mutex> lock(state_->samples_mutex);
++    frame_summary = SummarizeSamples(std::move(state_->frame_samples));
++    input_summary = SummarizeSamples(std::move(state_->input_to_present_samples));
++    state_->frame_samples.clear();
++    state_->input_to_present_samples.clear();
++  }
++
++  auto exchange = [this](PerformanceMetric metric) {
++    return state_->metrics[size_t(metric)].exchange(0, std::memory_order_relaxed);
++  };
++  const uint64_t frames = exchange(PerformanceMetric::kFrames);
++  const uint64_t vblanks = exchange(PerformanceMetric::kVblanks);
++  const uint64_t presents = exchange(PerformanceMetric::kPresents);
++  const uint64_t descriptor_update_calls = exchange(PerformanceMetric::kDescriptorUpdateCalls);
++  const uint64_t descriptor_writes = exchange(PerformanceMetric::kDescriptorWrites);
++  const uint64_t texture_descriptor_writes = exchange(PerformanceMetric::kTextureDescriptorWrites);
++  const uint64_t sampler_descriptor_writes = exchange(PerformanceMetric::kSamplerDescriptorWrites);
++  const uint64_t upload_system = exchange(PerformanceMetric::kUploadBytesSystem);
++  const uint64_t upload_float = exchange(PerformanceMetric::kUploadBytesFloat);
++  const uint64_t upload_bool_loop = exchange(PerformanceMetric::kUploadBytesBoolLoop);
++  const uint64_t upload_fetch = exchange(PerformanceMetric::kUploadBytesFetch);
++  const uint64_t pipeline_creates = exchange(PerformanceMetric::kPipelineCreates);
++  const uint64_t pipeline_creates_sync = exchange(PerformanceMetric::kPipelineCreatesSync);
++  const uint64_t pipeline_creates_async = exchange(PerformanceMetric::kPipelineCreatesAsync);
++  const uint64_t shader_translations = exchange(PerformanceMetric::kShaderTranslations);
++  const uint64_t shader_translations_gpu = exchange(PerformanceMetric::kShaderTranslationsGpu);
++  const uint64_t shader_module_creates = exchange(PerformanceMetric::kShaderModuleCreates);
++  const uint64_t no_fragment_color = exchange(PerformanceMetric::kNoFragmentColorPipelines);
++  const uint64_t texture_evictions = exchange(PerformanceMetric::kTextureEvictions);
++  const uint64_t texture_evicted_bytes = exchange(PerformanceMetric::kTextureEvictedBytes);
++  const uint64_t shader_storage_loaded = exchange(PerformanceMetric::kShaderStorageRecordsLoaded);
++  const uint64_t pipeline_storage_loaded = exchange(PerformanceMetric::kPipelineStorageRecordsLoaded);
++  const uint64_t shader_translations_needed = exchange(PerformanceMetric::kShaderTranslationsNeeded);
++  const uint64_t input_events = exchange(PerformanceMetric::kInputEvents);
++  const double one_percent_low_fps =
++      frame_summary.p99 > 0.0 ? 1000.0 / frame_summary.p99 : 0.0;
++
++  REXLOG_INFO(
++      "[perf-baseline] interval_s={} frames={} vblanks={} presents={} "
++      "frame_p50_ms={:.3f} frame_p99_ms={:.3f} frame_1pct_low_fps={:.3f} "
++      "descriptor_update_calls={} descriptor_writes={} texture_descriptor_writes={} "
++      "sampler_descriptor_writes={} upload_system_bytes={} upload_float_bytes={} "
++      "upload_bool_loop_bytes={} upload_fetch_bytes={} pipeline_creates={} "
++      "pipeline_creates_sync={} pipeline_creates_async={} shader_translations={} "
++      "shader_translations_gpu={} shader_module_creates={} no_fragment_color_pipelines={} "
++      "texture_evictions={} texture_evicted_bytes={} shader_storage_records_loaded={} "
++      "pipeline_storage_records_loaded={} shader_translations_needed={} input_events={} "
++      "input_to_present_p50_ms={:.3f} input_to_present_p99_ms={:.3f} "
++      "input_to_present_max_ms={:.3f}",
++      REXCVAR_GET(perf_baseline_interval_s), frames, vblanks, presents,
++      frame_summary.p50, frame_summary.p99, one_percent_low_fps,
++      descriptor_update_calls, descriptor_writes, texture_descriptor_writes,
++      sampler_descriptor_writes, upload_system, upload_float, upload_bool_loop, upload_fetch,
++      pipeline_creates, pipeline_creates_sync, pipeline_creates_async,
++      shader_translations, shader_translations_gpu, shader_module_creates, no_fragment_color,
++      texture_evictions, texture_evicted_bytes, shader_storage_loaded, pipeline_storage_loaded,
++      shader_translations_needed, input_events, input_summary.p50, input_summary.p99,
++      input_summary.max);
++}
++
++PerformanceBaseline& GetPerformanceBaseline() {
++  static PerformanceBaseline baseline;
++  return baseline;
++}
++
++}  // namespace rex::core
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -15,6 +15,7 @@
+     logging.cpp
+     memory.cpp
+     mutex.cpp
++    performance_baseline.cpp
+     ring_buffer.cpp
+     string_buffer.cpp
+     threading.cpp
+--- a/src/graphics/graphics_system.cpp
++++ b/src/graphics/graphics_system.cpp
+@@ -19,6 +19,7 @@
+ #include <mutex>
+ #include <utility>
+ 
++#include <rex/core/performance_baseline.h>
+ #include <rex/cvar.h>
+ #include <rex/graphics/command_processor.h>
+ #include <rex/graphics/flags.h>
+@@ -347,6 +348,7 @@
+ }
+ 
+ void GraphicsSystem::MarkVblank() {
++  rex::core::GetPerformanceBaseline().Add(rex::core::PerformanceMetric::kVblanks);
+   // TODO: Enable profiling once ported
+   // SCOPE_profile_cpu_f("gpu");
+ 
+--- a/src/graphics/pipeline/texture/cache.cpp
++++ b/src/graphics/pipeline/texture/cache.cpp
+@@ -17,6 +17,7 @@
+ 
+ #include <rex/assert.h>
+ #include <rex/chrono/clock.h>
++#include <rex/core/performance_baseline.h>
+ #include <rex/cvar.h>
+ #include <rex/dbg.h>
+ #include <rex/graphics/flags.h>
+@@ -336,6 +337,10 @@
+       ResetTextureBindings();
+     }
+     // Remove the texture from the map and destroy it via its unique_ptr.
++    auto& perf_baseline = rex::core::GetPerformanceBaseline();
++    perf_baseline.Add(rex::core::PerformanceMetric::kTextureEvictions);
++    perf_baseline.Add(rex::core::PerformanceMetric::kTextureEvictedBytes,
++                      texture->GetHostMemoryUsage());
+     auto found_texture_it = textures_.find(texture->key());
+     assert_true(found_texture_it != textures_.end());
+     if (found_texture_it != textures_.end()) {
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -44,6 +44,7 @@
+ #include <rex/graphics/pipeline/shader/spirv_translator.h>
+ #include <rex/graphics/registers.h>
+ #include <rex/graphics/cp_times.h>
++#include <rex/core/performance_baseline.h>
+ #include <rex/graphics/vulkan/command_processor.h>
+ #include <rex/graphics/vulkan/pipeline_cache.h>
+ #include <rex/graphics/vulkan/render_target_cache.h>
+@@ -2675,8 +2676,11 @@
+         fps_since_short = fps_now;
+       }
+       if (fps_previous != FpsClock::time_point{}) {
+-        fps_worst_ms = std::max(
+-            fps_worst_ms, std::chrono::duration<double, std::milli>(fps_now - fps_previous).count());
++        const double frame_ms =
++            std::chrono::duration<double, std::milli>(fps_now - fps_previous).count();
++        rex::core::GetPerformanceBaseline().AddFrameTimeMs(frame_ms);
++        rex::core::GetPerformanceBaseline().NotePresent();
++        fps_worst_ms = std::max(fps_worst_ms, frame_ms);
+       }
+       const double fps_seconds = std::chrono::duration<double>(fps_now - fps_since).count();
+       if (fps_seconds >= 5.0) {
+@@ -2699,6 +2703,7 @@
+                     "de comandos {:.1f} ms por quadro)",
+                     fps_frames / fps_seconds, fps_frames, fps_seconds,
+                     fps_seconds * 1000.0 / fps_frames, fps_worst_ms, cp_cpu_ms);
++        rex::core::GetPerformanceBaseline().LogIfDue();
+         // Where the command processor's time went, per frame (include/rex/graphics/cp_times.h).
+         const double per_frame = 1.0 / fps_frames;
+         auto ms = [per_frame](std::atomic<uint64_t>& ns) {
+@@ -7646,6 +7651,7 @@
+   const ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
+   const VkDevice device = vulkan_device->device();
++  auto& perf_baseline = rex::core::GetPerformanceBaseline();
+ 
+   // Invalidate constant buffers and descriptors for changed data.
+ 
+@@ -7712,6 +7718,8 @@
+       }
+       buffer_info.range = sizeof(SpirvShaderTranslator::SystemConstants);
+       std::memcpy(mapping, &system_constants_, sizeof(SpirvShaderTranslator::SystemConstants));
++      perf_baseline.Add(rex::core::PerformanceMetric::kUploadBytesSystem,
++                        sizeof(SpirvShaderTranslator::SystemConstants));
+       current_constant_buffers_up_to_date_ |= UINT32_C(1)
+                                               << SpirvShaderTranslator::kConstantBufferSystem;
+     }
+@@ -7734,6 +7742,7 @@
+         return false;
+       }
+       buffer_info.range = VkDeviceSize(float_constants_size);
++      perf_baseline.Add(rex::core::PerformanceMetric::kUploadBytesFloat, float_constants_size);
+       for (uint32_t i = 0; i < 4; ++i) {
+         uint64_t float_constant_map_entry = current_float_constant_map_vertex_[i];
+         uint32_t float_constant_index;
+@@ -7763,6 +7772,7 @@
+         return false;
+       }
+       buffer_info.range = VkDeviceSize(float_constants_size);
++      perf_baseline.Add(rex::core::PerformanceMetric::kUploadBytesFloat, float_constants_size);
+       for (uint32_t i = 0; i < 4; ++i) {
+         uint64_t float_constant_map_entry = current_float_constant_map_pixel_[i];
+         uint32_t float_constant_index;
+@@ -7792,6 +7802,8 @@
+       }
+       buffer_info.range = VkDeviceSize(kBoolLoopConstantsSize);
+       std::memcpy(mapping, &regs[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031], kBoolLoopConstantsSize);
++      perf_baseline.Add(rex::core::PerformanceMetric::kUploadBytesBoolLoop,
++                        kBoolLoopConstantsSize);
+       current_constant_buffers_up_to_date_ |= UINT32_C(1)
+                                               << SpirvShaderTranslator::kConstantBufferBoolLoop;
+     }
+@@ -7809,6 +7821,7 @@
+       }
+       buffer_info.range = VkDeviceSize(kFetchConstantsSize);
+       std::memcpy(mapping, &regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0], kFetchConstantsSize);
++      perf_baseline.Add(rex::core::PerformanceMetric::kUploadBytesFetch, kFetchConstantsSize);
+       current_constant_buffers_up_to_date_ |= UINT32_C(1)
+                                               << SpirvShaderTranslator::kConstantBufferFetch;
+     }
+@@ -7908,6 +7921,7 @@
+   std::array<VkWriteDescriptorSet, SpirvShaderTranslator::kConstantBufferCount + 2 * 2>
+       write_descriptor_sets;
+   uint32_t write_descriptor_set_count = 0;
++  uint32_t descriptor_write_count = 0;
+   uint32_t write_descriptor_set_bits = 0;
+   assert_not_zero(current_graphics_descriptor_set_values_up_to_date_ &
+                   (UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetSharedMemoryAndEdram));
+@@ -7944,6 +7958,7 @@
+       write_constants.pBufferInfo = &current_constant_buffer_infos_[i];
+       write_constants.pTexelBufferView = nullptr;
+     }
++    descriptor_write_count += SpirvShaderTranslator::kConstantBufferCount;
+     write_descriptor_set_bits |= UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants;
+     current_graphics_descriptor_sets_[SpirvShaderTranslator::kDescriptorSetConstants] =
+         constants_descriptor_set;
+@@ -7961,6 +7976,7 @@
+       return false;
+     }
+     write_descriptor_set_count += texture_descriptor_set_write_count;
++    descriptor_write_count += texture_count_vertex + sampler_count_vertex;
+     write_descriptor_set_bits |= UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetTexturesVertex;
+     current_graphics_descriptor_sets_[SpirvShaderTranslator::kDescriptorSetTexturesVertex] =
+         write_textures[0].dstSet;
+@@ -7978,6 +7994,7 @@
+       return false;
+     }
+     write_descriptor_set_count += texture_descriptor_set_write_count;
++    descriptor_write_count += texture_count_pixel + sampler_count_pixel;
+     write_descriptor_set_bits |= UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetTexturesPixel;
+     current_graphics_descriptor_sets_[SpirvShaderTranslator::kDescriptorSetTexturesPixel] =
+         write_textures[0].dstSet;
+@@ -7986,6 +8003,8 @@
+   if (write_descriptor_set_count) {
+     dfn.vkUpdateDescriptorSets(device, write_descriptor_set_count, write_descriptor_sets.data(), 0,
+                                nullptr);
++    perf_baseline.Add(rex::core::PerformanceMetric::kDescriptorUpdateCalls);
++    perf_baseline.Add(rex::core::PerformanceMetric::kDescriptorWrites, descriptor_write_count);
+   }
+   // Only make valid if all descriptor sets have been allocated and written
+   // successfully.
+@@ -8097,6 +8116,13 @@
+     descriptor_set_write.pTexelBufferView = nullptr;
+   }
+   assert_not_zero(descriptor_set_write_count);
++  auto& perf_baseline = rex::core::GetPerformanceBaseline();
++  if (texture_count) {
++    perf_baseline.Add(rex::core::PerformanceMetric::kTextureDescriptorWrites, texture_count);
++  }
++  if (sampler_count) {
++    perf_baseline.Add(rex::core::PerformanceMetric::kSamplerDescriptorWrites, sampler_count);
++  }
+   return descriptor_set_write_count;
+ }
+ 
+--- a/src/graphics/vulkan/pipeline_cache.cpp
++++ b/src/graphics/vulkan/pipeline_cache.cpp
+@@ -42,6 +42,7 @@
+ #include <rex/graphics/util/draw.h>
+ #include <rex/graphics/vulkan/cache_file.h>
+ #include <rex/graphics/vulkan/command_processor.h>
++#include <rex/core/performance_baseline.h>
+ #include <rex/graphics/vulkan/pipeline_cache.h>
+ #include <rex/graphics/vulkan/shader.h>
+ #include <rex/graphics/xenos.h>
+@@ -336,6 +337,7 @@
+ }
+ 
+ bool VulkanPipelineCache::Initialize() {
++  rex::core::GetPerformanceBaseline().RefreshEnabled();
+   const ui::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+ 
+   bool edram_fragment_shader_interlock =
+@@ -606,6 +608,9 @@
+         }
+       }
+       pipeline_stored_descriptions.resize(pipeline_storage_kept_count);
++      rex::core::GetPerformanceBaseline().Set(
++          rex::core::PerformanceMetric::kPipelineStorageRecordsLoaded,
++          pipeline_storage_kept_count);
+       if (pipeline_storage_skipped_unsupported_count || pipeline_storage_skipped_corrupted_count) {
+         REXGPU_INFO(
+             "VulkanPipelineCache: Pipeline storage filtering kept {} descriptions (skipped {} "
+@@ -683,6 +688,7 @@
+       }
+     }
+     size_t shader_storage_record_count = 0;
++    size_t shader_storage_loaded_count = 0;
+     // Load shaders written by previous runs until the end of the file or until
+     // a corrupted one is detected.
+     ShaderStoredHeader shader_header;
+@@ -730,7 +736,11 @@
+       }
+       // Loaded from the current storage - don't write again.
+       shader->set_ucode_storage_index(shader_storage_index_);
++      ++shader_storage_loaded_count;
+     }
++    rex::core::GetPerformanceBaseline().Set(
++        rex::core::PerformanceMetric::kShaderStorageRecordsLoaded,
++        shader_storage_loaded_count);
+     if (!shader_storage_file_) {
+       fclose(pipeline_storage_file_);
+       pipeline_storage_file_ = nullptr;
+@@ -754,6 +764,9 @@
+   }
+ 
+   // Translate shader modifications needed for stored pipelines.
++  rex::core::GetPerformanceBaseline().Set(
++      rex::core::PerformanceMetric::kShaderTranslationsNeeded,
++      shader_translations_needed.size());
+   for (const std::pair<uint64_t, uint64_t>& translation_needed : shader_translations_needed) {
+     auto shader_it = shaders_.find(translation_needed.first);
+     if (shader_it == shaders_.end()) {
+@@ -846,6 +859,8 @@
+         if (creation_index >= pipeline_creations.size()) {
+           break;
+         }
++        rex::core::GetPerformanceBaseline().Add(
++            rex::core::PerformanceMetric::kPipelineCreatesAsync);
+         if (EnsurePipelineCreated(pipeline_creations[creation_index])) {
+           created_pipeline_count.fetch_add(1);
+         }
+@@ -1235,6 +1250,8 @@
+   assert_false(register_file_.Get<reg::SQ_PROGRAM_CNTL>().gen_index_vtx);
+   if (!vertex_shader->is_translated()) {
+     vertex_shader->shader().AnalyzeUcode(ucode_disasm_buffer_);
++    rex::core::GetPerformanceBaseline().Add(
++        rex::core::PerformanceMetric::kShaderTranslationsGpu);
+     if (!TranslateAnalyzedShader(*shader_translator_, *vertex_shader)) {
+       REXGPU_ERROR("Failed to translate the vertex shader!");
+       return false;
+@@ -1247,6 +1264,8 @@
+   if (pixel_shader != nullptr) {
+     if (!pixel_shader->is_translated()) {
+       pixel_shader->shader().AnalyzeUcode(ucode_disasm_buffer_);
++      rex::core::GetPerformanceBaseline().Add(
++          rex::core::PerformanceMetric::kShaderTranslationsGpu);
+       if (!TranslateAnalyzedShader(*shader_translator_, *pixel_shader)) {
+         REXGPU_ERROR("Failed to translate the pixel shader!");
+         return false;
+@@ -1345,8 +1364,12 @@
+     VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
+     if (found_pipeline == VK_NULL_HANDLE) {
+       PipelineCreationArguments creation_arguments;
+-      if (!TryGetPipelineCreationArgumentsForDescription(description, &*it, creation_arguments) ||
+-          !EnsurePipelineCreated(creation_arguments)) {
++      if (!TryGetPipelineCreationArgumentsForDescription(description, &*it, creation_arguments)) {
++        return false;
++      }
++      rex::core::GetPerformanceBaseline().Add(
++          rex::core::PerformanceMetric::kPipelineCreatesSync);
++      if (!EnsurePipelineCreated(creation_arguments)) {
+         return false;
+       }
+       found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
+@@ -1378,6 +1401,8 @@
+     if (TryGetPipelineCreationArgumentsForDescription(description, &pipeline,
+                                                       creation_arguments_placeholder, true)) {
+       pipeline.second.is_placeholder.store(true, std::memory_order_release);
++      rex::core::GetPerformanceBaseline().Add(
++          rex::core::PerformanceMetric::kPipelineCreatesSync);
+       if (EnsurePipelineCreated(creation_arguments_placeholder, placeholder_pixel_shader_)) {
+         size_t queued_depth = 0;
+         size_t busy_threads = 0;
+@@ -1413,9 +1438,13 @@
+     }
+   }
+ 
+-  if (!queued_async_creation && !EnsurePipelineCreated(creation_arguments_real)) {
+-    pipelines_.erase(description);
+-    return false;
++  if (!queued_async_creation) {
++    rex::core::GetPerformanceBaseline().Add(
++        rex::core::PerformanceMetric::kPipelineCreatesSync);
++    if (!EnsurePipelineCreated(creation_arguments_real)) {
++      pipelines_.erase(description);
++      return false;
++    }
+   }
+   if (!queued_async_creation) {
+     pipeline.second.is_placeholder.store(false, std::memory_order_release);
+@@ -1474,6 +1503,7 @@
+ 
+ bool VulkanPipelineCache::TranslateAnalyzedShader(SpirvShaderTranslator& translator,
+                                                   VulkanShader::VulkanTranslation& translation) {
++  rex::core::GetPerformanceBaseline().Add(rex::core::PerformanceMetric::kShaderTranslations);
+   VulkanShader& shader = static_cast<VulkanShader&>(translation.shader());
+ 
+   // Perform translation.
+@@ -3406,6 +3436,19 @@
+     }
+   }
+   if (shader_stage_fragment.module == VK_NULL_HANDLE) {
++    if ((description.render_pass_key.depth_and_color_used >> 1) != 0) {
++      rex::core::GetPerformanceBaseline().Add(
++          rex::core::PerformanceMetric::kNoFragmentColorPipelines);
++      static std::atomic<uint32_t> logged_no_fragment{0};
++      if (rex::core::GetPerformanceBaseline().enabled() &&
++          logged_no_fragment.fetch_add(1, std::memory_order_relaxed) < 8) {
++        REXGPU_WARN(
++            "[perf-baseline] no_fragment_color_pipeline vs={:016X} ps={:016X} "
++            "render_pass_key=0x{:08X} color_mask=0x{:X}",
++            description.vertex_shader_hash, description.pixel_shader_hash,
++            description.render_pass_key.key, description.render_pass_key.depth_and_color_used >> 1);
++      }
++    }
+     --shader_stage_count;
+   }
+ 
+@@ -3742,6 +3785,7 @@
+ #if REX_PLATFORM_SWITCH
+   RexSwitchPerfCount(16);
+ #endif
++  rex::core::GetPerformanceBaseline().Add(rex::core::PerformanceMetric::kPipelineCreates);
+   VkResult create_result = dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
+                                                          &pipeline_create_info, nullptr, &pipeline);
+   if (create_result != VK_SUCCESS) {
+@@ -3836,6 +3880,8 @@
+ 
+     const bool pressure_log = REXCVAR_GET(vulkan_pipeline_pressure_log);
+     const auto compile_start = std::chrono::steady_clock::now();
++    rex::core::GetPerformanceBaseline().Add(
++        rex::core::PerformanceMetric::kPipelineCreatesAsync);
+     bool created = EnsurePipelineCreated(creation_arguments);
+     if (pressure_log) {
+       static std::atomic<uint32_t> logged_compiles{0};
+@@ -3901,6 +3947,8 @@
+       creation_arguments = creation_queue_.top();
+       creation_queue_.pop();
+     }
++    rex::core::GetPerformanceBaseline().Add(
++        rex::core::PerformanceMetric::kPipelineCreatesSync);
+     bool created = EnsurePipelineCreated(creation_arguments);
+     if (!created) {
+       bool has_placeholder =
+--- a/src/graphics/vulkan/shader.cpp
++++ b/src/graphics/vulkan/shader.cpp
+@@ -15,6 +15,7 @@
+ #include <system_error>
+ 
+ #include <rex/assert.h>
++#include <rex/core/performance_baseline.h>
+ #include <rex/filesystem.h>
+ #include <rex/graphics/vulkan/shader.h>
+ #include <rex/logging.h>
+@@ -57,6 +58,7 @@
+     MakeInvalid();
+     return VK_NULL_HANDLE;
+   }
++  rex::core::GetPerformanceBaseline().Add(rex::core::PerformanceMetric::kShaderModuleCreates);
+   return shader_module_;
+ }
+ 

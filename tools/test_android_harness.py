@@ -13,6 +13,7 @@ import unittest
 
 
 REPO_TOOLS = Path(__file__).resolve().parent
+REPO_ROOT = REPO_TOOLS.parent
 ORIGINAL_TOML = "bl_intro_frameskip = false\nbl_a29d08_full = false\n"
 
 FAKE_ADB = r'''#!/usr/bin/env python3
@@ -75,6 +76,8 @@ p.add_argument("--target", required=True)
 args, _ = p.parse_known_args()
 args.out.mkdir(parents=True, exist_ok=True)
 (args.out / "fake_argv.json").write_text(json.dumps(sys.argv[1:]))
+with (args.out / "fake_argv_history.jsonl").open("a") as stream:
+    stream.write(json.dumps(sys.argv[1:]) + "\n")
 mode = os.environ.get("FAKE_GAMEPLAY_MODE", "pass")
 if args.target == "post-confirm" and mode == "stage2-no-result":
     raise SystemExit(1)
@@ -125,6 +128,22 @@ elif args and args[0] == "collect":
 else:
     raise SystemExit(2)
 '''
+
+
+class AndroidInputInstrumentationTests(unittest.TestCase):
+    def test_key_down_timestamps_cross_the_jni_boundary(self):
+        activity = (REPO_ROOT / "android/app/src/main/java/com/borderlands/recomp/"
+                    "BorderlandsActivity.java").read_text(encoding="utf-8")
+        jni = (REPO_ROOT / "android/app/src/main/cpp/touch_gamepad_jni.cpp").read_text(
+            encoding="utf-8")
+        self.assertIn("event.getAction() == KeyEvent.ACTION_DOWN", activity)
+        self.assertIn("event.getRepeatCount() == 0", activity)
+        self.assertIn("rex_sdl_note_input_event();", activity)
+        self.assertIn(
+            "Java_com_borderlands_recomp_BorderlandsActivity_rex_1sdl_1note_1input_1event",
+            jni,
+        )
+        self.assertIn("rex::core::GetPerformanceBaseline().NoteInput();", jni)
 
 
 class HarnessIntegrationTests(unittest.TestCase):
@@ -242,6 +261,32 @@ class HarnessIntegrationTests(unittest.TestCase):
         index = argv.index("--hold-forward-seconds")
         self.assertEqual(argv[index + 1], "2.5")
 
+    def test_phase0_probe_and_interval_are_forwarded(self):
+        completed, out = self.run_harness(
+            name="phase0", extra_env={
+                "TARGET": "gameplay-hud",
+                "PHASE0_INPUT_PROBE": "1",
+                "PHASE0_BASELINE_INTERVAL_S": "1",
+                "BL_TEST_CVAR": "perf_baseline",
+                "BL_TEST_VALUE": "true",
+            })
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        argv = json.loads((out / "fake_argv.json").read_text())
+        self.assertIn("--input-probe", argv)
+        history = [json.loads(line) for line in
+                   (out / "fake_argv_history.jsonl").read_text().splitlines()]
+        self.assertGreaterEqual(len(history), 2)
+        self.assertTrue(all("--input-probe" in stage for stage in history))
+        config = (out / "config.effective.toml").read_text()
+        self.assertIn("perf_baseline = true", config)
+        self.assertIn("perf_baseline_interval_s = 1", config)
+
+    def test_phase0_interval_rejects_out_of_range_values(self):
+        completed, out = self.run_harness(
+            name="phase0-bad-interval", extra_env={"PHASE0_BASELINE_INTERVAL_S": "61"})
+        self.assertEqual(completed.returncode, 2, completed.stdout + completed.stderr)
+        self.assertFalse((out / "run_result.json").exists())
+
     def test_hold_forward_flag_is_omitted_for_zero_or_unset(self):
         cases = (("no-hold", None), ("zero-hold", "0"), ("float-zero", "0.0"))
         for name, value in cases:
@@ -338,6 +383,46 @@ class GameplayHudDetectionTests(unittest.TestCase):
         self.assertEqual(self.gw.classify_features(features), "main_menu")
         self.assertFalse(features.continue_selected)
 
+    def test_new_game_selection_uses_menu_highlight(self):
+        base = dict(
+            warm_center=0.0, warm_outer=0.0, cyan_center=0.0, cyan_outer=0.0,
+            white_center=0.0, mean_luma=50.0, class_cyan=0.2,
+            confirm_yellow=0.0, blue_red=20.0)
+        continue_menu = self.gw.ScreenFeatures(**base, menu_yellow=0.089)
+        new_game_menu = self.gw.ScreenFeatures(**base, menu_yellow=0.0393)
+        self.assertFalse(continue_menu.new_game_selected)
+        self.assertTrue(new_game_menu.new_game_selected)
+
+    def test_main_menu_a_requires_verified_new_game_selection(self):
+        nav = self.navigator("class-select", extra=("--dry-run",))
+        self.assertFalse(nav.can_press_a("main_menu"))
+        nav.new_game_seen = True
+        self.assertTrue(nav.can_press_a("main_menu"))
+        self.assertTrue(nav.can_press_a("class_select"))
+
+    def test_input_probe_is_once_per_fixed_pose_and_dry_run_safe(self):
+        nav = self.navigator("gameplay-hud", extra=("--dry-run", "--input-probe"))
+        calls = []
+        original = self.gw.send_input_probe
+        self.addCleanup(setattr, self.gw, "send_input_probe", original)
+        self.gw.send_input_probe = lambda args: calls.append(args)
+        nav.probe_input("main_menu")
+        nav.probe_input("main_menu")
+        nav.probe_input("gameplay_hud")
+        nav.probe_input("gameplay_hud")
+        self.assertEqual(calls, [])
+        self.assertEqual([event["pose"] for event in nav.events
+                          if event["event"] == "would_probe_input"],
+                         ["main_menu", "gameplay_hud"])
+
+    def test_bright_menu_transition_is_not_class_select(self):
+        features = self.gw.ScreenFeatures(
+            warm_center=0.0, warm_outer=0.0, cyan_center=0.0, cyan_outer=0.0,
+            white_center=0.14, mean_luma=88.6, menu_yellow=0.0,
+            class_cyan=0.753, confirm_yellow=0.0, blue_red=26.8,
+            preview_red_bias=-33.8, preview_luma_std=73.4)
+        self.assertEqual(self.gw.classify_features(features), "unknown")
+
     def test_class_select_tolerates_animated_cyan_title(self):
         for class_cyan in (0.0757, 0.3227, 0.774):
             features = self.gw.ScreenFeatures(
@@ -363,6 +448,8 @@ class GameplayHudDetectionTests(unittest.TestCase):
         self.assertIn("keycombination", calls[0])
         self.assertIn("KEYCODE_SHIFT_LEFT", calls[0])
         self.assertIn("KEYCODE_DPAD_DOWN", calls[0])
+        duration = calls[0].index("-t")
+        self.assertEqual(calls[0][duration + 1], "20")
 
     def test_continue_selection_moves_down_before_new_game(self):
         nav = self.navigator("class-select", extra=("--dry-run",))

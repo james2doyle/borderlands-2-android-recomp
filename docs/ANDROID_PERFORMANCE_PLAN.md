@@ -1,7 +1,7 @@
 # Android Borderlands 2 Performance Improvement Plan
 
-- **Status:** Proposed; no performance code changes have been applied by this plan.
-- **Date:** 2026-11-24
+- **Status:** Phase 0 baseline and instrumentation complete; optimization phases have not started.
+- **Date:** 2026-11-25
 - **Target:** Android arm64 Borderlands 2 on the local ReXGlue 0.10.0 Android fork.
 - **Reference device:** `30c1f958` (`M2102K1AC` / `mars`, Adreno 660, Mesa Turnip `git-b00479181d`). Campaigns use whichever device is currently connected, but its serial, model, GPU, and driver identity must be recorded and must not change within a campaign.
 
@@ -44,14 +44,14 @@ As of 2026-11-24, FF13 patches `0035`, `0041`, `0048`, `0065`, `0069`, `0071`, `
 
 | Area | Current evidence | Consequence |
 |---|---|---|
-| Pipeline preload | 919 stored pipelines take 14.5–15.3 s with six workers; see [VALIDATION.md](VALIDATION.md#2026-11-24-codegen-hardening-and-pipeline-thread-abba) | Warm boot is expensive. |
-| Driver pipeline cache | Guest pipelines call `vkCreateGraphicsPipelines(..., VK_NULL_HANDLE, ...)` at `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:3601` | Every launch rebuilds driver pipeline state. |
-| Stored shader translation | Serial loop at `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:632` | Startup translation does not use available CPU workers. |
+| Pipeline preload | 1,000 stored pipelines take 16.78–16.84 s with six workers; see [VALIDATION.md](VALIDATION.md#2026-11-25-mars-phase-0-baseline-instrumentation) | Warm boot is expensive. |
+| Driver pipeline cache | Guest pipelines call `vkCreateGraphicsPipelines(..., VK_NULL_HANDLE, ...)` at `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:3789` | Every launch rebuilds driver pipeline state. |
+| Stored shader translation | Serial loop at `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:770` | Startup translation does not use available CPU workers. |
 | Async compilation | Disabled in `android/config/m11_presenta_rb.toml:7` | Avoids current placeholder behavior, but does not solve first-use stalls. |
-| Pipeline misses | Synchronous placeholder creation at `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:1199` and `:1251` | GPU command thread can block on pipeline creation. |
-| Submission end | Queue drain and worker wait at `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:829` | Compile bursts stall the command thread. |
-| Shader translation | New shaders translate synchronously in `IssueDraw` at `tools/rexglue-sdk-android/src/graphics/vulkan/command_processor.cpp:4630` | First-use shader bursts stall frames. |
-| Fence polling | Zero-timeout `vkWaitForFences` at `tools/rexglue-sdk-android/src/graphics/vulkan/command_processor.cpp:6233` | Same Turnip/KGSL serialization pattern measured in FF13. |
+| Pipeline misses | Synchronous creation at `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:1370` and `:1442` | GPU command thread can block on pipeline creation. |
+| Submission end | Queue drain and worker wait at `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:891` | Compile bursts stall the command thread. |
+| Shader translation | New shaders translate synchronously in `IssueDraw` at `tools/rexglue-sdk-android/src/graphics/vulkan/command_processor.cpp:4635` | First-use shader bursts stall frames. |
+| Fence polling | Zero-timeout `vkWaitForFences` at `tools/rexglue-sdk-android/src/graphics/vulkan/command_processor.cpp:6238` | Same Turnip/KGSL serialization pattern measured in FF13. |
 | GPU wait path | Base `PrepareForWait()` is a no-op at `tools/rexglue-sdk-android/src/graphics/command_processor.cpp:759` | Recorded work may remain on the CPU while the GPU idles. |
 | Command-thread idle | Up to 500 yields, then 5 ms timed waits at `tools/rexglue-sdk-android/src/graphics/command_processor.cpp:329` | Avoidable wakeups and clock reads. |
 | Audio timeout | Worker timeout does not recover credits at `tools/rexglue-sdk-android/src/audio/audio_system.cpp:131` | A device stall can become a guest load hang. |
@@ -107,8 +107,8 @@ Use fresh output directories for every device campaign. `android/run_test.sh` fo
 
 ### Tasks
 
-- [ ] Record the connected device serial/model/GPU/driver, current APK SHA-256, packaged GPU/runtime library hashes, pinned SDK source commit, applied patch stack, modified-SDK content hashes, NDK version, and effective `borderlands.toml`. The ignored SDK has no independent Git HEAD, so provenance must not rely on `git status` inside that tree.
-- [ ] Run two cold boots with the current APK and record:
+- [x] Record the connected device serial/model/GPU/driver, current APK SHA-256, packaged GPU/runtime library hashes, pinned SDK source commit, applied patch stack, modified-SDK content hashes, NDK version, and effective `borderlands.toml`. The ignored SDK has no independent Git HEAD, so provenance must not rely on `git status` inside that tree.
+- [x] Run two cold boots with the current APK and record:
   - stored-pipeline preload duration;
   - pipeline creation thread count;
   - synchronous pipeline creations;
@@ -119,18 +119,22 @@ Use fresh output directories for every device campaign. `android/run_test.sh` fo
   - frame-time p50/p99/1% low;
   - audio callback gaps, underruns, `audio_maxqframes`, and SDL device-buffer size;
   - texture/resource eviction counts if available.
-- [ ] Record guest-vblank cadence, presented-frame cadence, and input-to-present latency at a fixed menu pose and gameplay-HUD pose.
-- [ ] Inventory graphics pipelines that have color attachments but no fragment-shader module. Record whether BL2 emits this state and whether Turnip clears/writes those targets deterministically.
-- [ ] Capture the effective Turnip/Mesa environment (`TU_DEBUG`, `MESA_SHADER_CACHE_*`) and add a pre-driver `driver.env`/`env.txt` capture path if the app cannot currently report it.
-- [ ] Capture a fixed menu pose and a fixed gameplay-HUD pose for later image comparison.
+
+  Both process-cold treatment boots and the combined steady-state metrics are recorded in [VALIDATION.md](VALIDATION.md#2026-11-25-mars-phase-0-baseline-instrumentation).
+- [x] Record guest-vblank cadence, presented-frame cadence, and input-to-present latency at a fixed menu pose and gameplay-HUD pose. The dedicated one-second probe measured 22.613 ms at MAIN MENU and 30.269 ms at the HUD to guest present.
+- [x] Inventory graphics pipelines that have color attachments but no fragment-shader module. BL2 emitted nine creation events (seven unique vertex/render-pass signatures, color mask `0x1`). Deterministic Turnip target writes were not established by image inspection alone; the empty-fragment validation gate remains mandatory before Phase 2.
+- [x] Capture the effective Turnip/Mesa environment (`TU_DEBUG`, `MESA_SHADER_CACHE_*`) and add a pre-driver `driver.env`/`env.txt` capture path if the app cannot currently report it. The capture exists and was empty for this campaign.
+- [x] Capture a fixed menu pose and a fixed gameplay-HUD pose for later image comparison.
 - [x] Write failing tests for performance metric parsing, paired control/treatment deltas, guardrail evaluation, and cross-arm image comparison; implement the verdict layer before using A/B results for promotion decisions. `tools/ab_perf_verdicts.py` now gates `gameplay-hud` campaigns on post-HUD frame/CPU metrics and a paired CONFIRM image, with the final gameplay frame diagnostic-only.
-- [ ] Add bounded, default-off instrumentation for the missing metrics, then A/B instrumentation off versus on to prove it does not materially change frame time or images.
-- [ ] Confirm `tools/ab_test.py`, `tools/run_log.py`, and `tools/verify_run.sh` self-tests pass.
-- [ ] Create a rollback copy of the current SDK and APK under `/tmp/opencode/`.
+- [x] Add bounded, default-off instrumentation for the missing metrics, then A/B instrumentation off versus on to prove it does not materially change frame time or images. The final C,T,T,C campaign passed correctness, image, and no-regression gates; `perf_baseline` remains default-off.
+- [x] Confirm `tools/ab_test.py`, `tools/run_log.py`, and `tools/verify_run.sh` self-tests pass.
+- [x] Create a rollback copy of the current SDK and APK under `/tmp/opencode/`.
 
 ### Exit criteria
 
 A repeatable baseline exists, with device, hash, patch-stack, and config identity recorded. Performance and cross-arm image verdicts are available, and the no-fragment-stage inventory and descriptor/upload counters are captured before CPU-recording or shader-safety work. If BL2 emits no-fragment color pipelines, validate the Turnip empty-fragment fix before Phase 2 async compilation. No optimization phase starts before this baseline is captured.
+
+**Status:** Phase 0 baseline instrumentation is complete. No runtime experiment CVAR was promoted and no gameplay FPS improvement is claimed. Save/load remains unvalidated and is still a correctness gate before accepting optimization phases.
 
 ## 6. Phase 1 — Low-risk scheduling, UI, and audio wins
 
@@ -630,7 +634,7 @@ BioShock measured 22 → 46 FPS after aligning a 540p Adreno 710 target, but tha
 | Driver environment | GPU time, thermals, frame cadence | No color shift, device loss, or cache contamination |
 | Target alignment | GPU time on hot non-aligned targets | No pitch/resolve/viewport mismatch |
 
-Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T,C`) and confirm adopted changes with `--pairs 4` (eight runs). The plan records the primary post-HUD mean-frame-time metric, 5% frame/command-CPU and 10% worst-window regression guardrails, a 5% improvement noise band, and a paired CONFIRM image threshold before each run; the final gameplay frame is diagnostic-only. The existing FPS log provides 5-second mean/worst windows, not per-frame p99; the Phase 0 p99 instrumentation item remains open. Milestone success alone is not a pass; a neutral screen keeps the experimental default off. Use `tools/ab_perf_verdicts.py <campaign-dir>` to recompute verdicts for older campaign evidence. Add named multi-key profiles and per-role APK identities only after this verdict layer. For multi-patch phases, compare the complete stack to the restored baseline and keep intermediate APKs for bisection.
+Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T,C`) and confirm adopted changes with `--pairs 4` (eight runs). The plan records the primary post-HUD mean-frame-time metric, 5% frame/command-CPU and 10% worst-window regression guardrails, a 5% improvement noise band, and a paired CONFIRM image threshold before each run; the final gameplay frame is diagnostic-only. The existing FPS log provides 5-second mean/worst windows for the guardrails; Phase 0 adds separate default-off per-frame p50/p99/1%-low instrumentation. Milestone success alone is not a pass; a neutral screen keeps the experimental default off. Use `tools/ab_perf_verdicts.py <campaign-dir>` to recompute verdicts for older campaign evidence. Add named multi-key profiles and per-role APK identities only after this verdict layer. For multi-patch phases, compare the complete stack to the restored baseline and keep intermediate APKs for bisection.
 
 ## 16. Cache and rollback rules
 

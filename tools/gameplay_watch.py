@@ -59,6 +59,8 @@ HUD_READY_RE = re.compile(r"\[borderlands\]\[state\]\s+hud_ready\b")
 # mnk_mode=true maps the buttons to keyevents, so the exercise never competes
 # with the single MOVE touch pointer held by --hold-forward-seconds.
 EXERCISE_HOLD_SECONDS = 45.0
+INPUT_PROBE_SETTLE_SECONDS = 7.0
+HUD_INPUT_PROBE_SETTLE_SECONDS = 3.5
 EXERCISE_AIM_X, EXERCISE_AIM_Y = 2560, 1123
 EXERCISE_AIM_DX, EXERCISE_AIM_MS = -160, 160
 # (offset_seconds, action, keycode); keycodes follow mnk_input_driver.cpp
@@ -93,6 +95,12 @@ class ScreenFeatures:
     @property
     def continue_selected(self):
         return self.preview_red_bias > -5.0 or self.preview_luma_std > 31.0
+
+    @property
+    def new_game_selected(self):
+        # CONTINUE's orange selection marker occupies more of this ROI than the
+        # NEW GAME marker. Verify the post-DOWN frame before allowing A.
+        return 0.015 < self.menu_yellow <= 0.055
 
 
 @dataclass(frozen=True)
@@ -156,7 +164,8 @@ def classify_features(f):
         return "main_menu"
     # The CLASS SELECT title occupies this ROI on both class screens. A blue
     # intro can fill the same ROI, so reject frames with global blue dominance.
-    class_title = f.class_cyan >= 0.05 and f.blue_red < 45.0
+    class_title = (f.class_cyan >= 0.05 and f.blue_red < 45.0
+                   and f.mean_luma < 75.0 and f.preview_luma_std < 60.0)
     if class_title:
         return "confirm_character" if f.confirm_yellow > 0.07 else "class_select"
     if f.mean_luma > 170.0 and f.white_center > 0.45:
@@ -201,12 +210,22 @@ def hold_a(args):
 
 
 def press_dpad_down(args):
+    # A 120 ms hold can be polled twice and advance CONTINUE to FIND GAMES.
     cmd = title_watch.adb_cmd(args.serial, "shell", "input", "keycombination",
-                              "-t", "120", "KEYCODE_SHIFT_LEFT", "KEYCODE_DPAD_DOWN")
+                              "-t", "20", "KEYCODE_SHIFT_LEFT", "KEYCODE_DPAD_DOWN")
     try:
         subprocess.run(cmd, check=True, timeout=15.0)
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         raise title_watch.AdbError(f"DPAD DOWN input delivery failed: {exc}")
+
+
+def send_input_probe(args):
+    """Send an unbound modifier so input-to-present can be sampled without moving the pose."""
+    cmd = title_watch.adb_cmd(args.serial, "shell", "input", "keyevent", "KEYCODE_SHIFT_LEFT")
+    try:
+        subprocess.run(cmd, check=True, timeout=10.0)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        raise title_watch.AdbError(f"input probe delivery failed: {exc}")
 
 
 def move_touch(serial, action, x, y):
@@ -265,6 +284,10 @@ class Navigator:
         self.press_counts = {}
         self.menu_downs = 0
         self.new_game_armed = False
+        self.menu_down_at = None
+        self.new_game_seen = False
+        self.menu_input_probed = False
+        self.hud_input_probed = False
         self.last_press = 0.0
         self.confirm_pressed_at = None
         self.confirm_luma = None
@@ -359,6 +382,8 @@ class Navigator:
             return False
         self.add_milestone("gameplay_hud")
         self.save_gameplay_hud_shot()
+        if not self.probe_input("gameplay_hud"):
+            return False
         # Start the optional exercise only after the evidence screenshot exists,
         # so gameplay_hud.png still shows the untouched post-load frame.
         self.start_hold_forward()
@@ -580,12 +605,45 @@ class Navigator:
             self.finish("timeout", "title watcher did not produce a menu candidate")
         return self.write_result()
 
+    def probe_input(self, pose):
+        if not self.args.input_probe:
+            return True
+        if pose == "main_menu":
+            if self.menu_input_probed:
+                return True
+            self.menu_input_probed = True
+        elif pose == "gameplay_hud":
+            if self.hud_input_probed:
+                return True
+            self.hud_input_probed = True
+        else:
+            raise ValueError(f"unsupported input probe pose: {pose}")
+        if self.args.dry_run:
+            self.event("would_probe_input", pose=pose)
+            return True
+        try:
+            send_input_probe(self.args)
+        except title_watch.AdbError as exc:
+            self.event("input_error", error=str(exc))
+            self.finish("harness_error", str(exc))
+            return False
+        self.event("probe_input", pose=pose)
+        if pose == "main_menu":
+            # Keep the diagnostic probe out of the following navigation input's
+            # aggregate window so each fixed pose has its own latency sample.
+            time.sleep(INPUT_PROBE_SETTLE_SECONDS)
+        elif pose == "gameplay_hud":
+            # Let the aggregate logger flush before the harness stops the app.
+            time.sleep(HUD_INPUT_PROBE_SETTLE_SECONDS)
+        return True
+
     def move_off_continue(self):
         if self.menu_downs >= 1 or self.new_game_armed:
             self.finish("stuck", "NEW GAME selection was already armed; refusing another menu step")
             return False
         self.menu_downs += 1
         self.last_press = time.monotonic()
+        self.menu_down_at = self.last_press
         if self.args.dry_run:
             self.event("would_press", button="DPAD_DOWN", source_state="main_menu",
                        attempt=self.menu_downs)
@@ -601,6 +659,9 @@ class Navigator:
         self.event("press", button="DPAD_DOWN", source_state="main_menu",
                    attempt=self.menu_downs)
         return True
+
+    def can_press_a(self, state):
+        return state != "main_menu" or self.new_game_seen
 
     def press_a(self, state):
         count = self.press_counts.get(state, 0)
@@ -696,6 +757,8 @@ class Navigator:
             if not self.alive("navigation"):
                 break
             self.poll_hud_ready()
+            if self.status == "harness_error":
+                break
             im = screencap(self.args.serial)
             current = observe(im)
             self.final_state = current.state
@@ -754,6 +817,17 @@ class Navigator:
                 im.save(path)
                 self.last_shot = str(path)
 
+            if current.state == "main_menu":
+                first_menu_probe = self.args.input_probe and not self.menu_input_probed
+                if not self.probe_input("main_menu"):
+                    break
+                if first_menu_probe:
+                    # The settling delay deliberately spans a quiet menu window;
+                    # recapture before sending the navigation chord.
+                    stable_state = None
+                    stable_count = 0
+                    continue
+
             if (current.state == "main_menu" and current.features.continue_selected
                     and not self.new_game_armed):
                 if not self.move_off_continue():
@@ -762,9 +836,22 @@ class Navigator:
                 stable_count = 0
                 continue
 
+            if current.state == "main_menu" and self.new_game_armed:
+                if current.features.new_game_selected:
+                    if not self.new_game_seen:
+                        self.capture("ng_before_a.png")
+                        self.new_game_seen = True
+                        self.event("menu_selection", selected="NEW GAME",
+                                   menu_yellow=round(current.features.menu_yellow, 4))
+                elif time.monotonic() - self.menu_down_at >= self.args.retry_after:
+                    self.finish("harness_error",
+                                "NEW GAME highlight not observed after DPAD DOWN; refusing A")
+                    break
+
             if current.state in ("main_menu", "class_select", "confirm_character"):
                 state_rank = STATE_RANK[current.state]
                 if (state_rank < TARGET_RANK[self.args.target]
+                        and self.can_press_a(current.state)
                         and time.monotonic() - self.last_press >= self.args.retry_after):
                     if current.state == "confirm_character":
                         self.confirm_luma = current.luma
@@ -779,6 +866,8 @@ class Navigator:
             # A marker that arrived during the final observation must still be
             # recorded before a post-confirm pass is written.
             self.poll_hud_ready()
+            if self.status == "harness_error":
+                break
             if (self.args.target == "post-confirm"
                     and "post_confirm" in self.milestones
                     and self.observations_done()):
@@ -901,6 +990,9 @@ def build_parser():
     p.add_argument("--skip-title", action="store_true",
                    help="never invoke title_watch; fail rather than clicking an unknown screen")
     p.add_argument("--dry-run", action="store_true", help="observe only; never send input")
+    p.add_argument("--input-probe", action="store_true",
+                   help="send one unbound Shift key at fixed menu and HUD poses for "
+                        "input-to-present latency evidence")
     p.add_argument("--classify", type=Path, metavar="PNG",
                    help="classify one offline screenshot and exit")
     p.add_argument("--selftest", action="store_true")

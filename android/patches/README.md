@@ -138,7 +138,7 @@ patch --forward --fuzz=0 -d "$sdk" -p1 \
 
 Rebuild `librexruntime.so` and the APK after applying it.
 
-## Performance foundations (11, apply last)
+## Performance foundations (11)
 
 `11-performance-offline-foundations.patch` adds bounded cache-file helpers, a demanded-first pipeline-admission policy, and immutable shader-translation publication. It also wires hard cache limits/quarantine and bounded admission into the Vulkan pipeline cache. The cache-bound and admission paths are init-only and default off; shader publication is a behavior-preserving synchronization refactor.
 
@@ -160,3 +160,27 @@ cmake --build tools/rexglue-sdk-android/out/build/linux-amd64 \
 ```
 
 Rebuild `librexgpu-xenos.so` and the APK after applying it.
+
+## Phase 0 baseline instrumentation (12, apply last)
+
+`12-performance-phase0-baseline.patch` adds default-off `perf_baseline` counters for frame percentiles, vblank/present cadence, cache loads, pipeline/shader work, descriptor writes, uniform-upload bytes, no-fragment color pipelines, texture evictions, and input-to-present samples. It logs one aggregated line every 30 seconds by default and keeps sample buffers bounded. The companion Android app sources timestamp touch updates and non-repeated key-down events through JNI and write the approved pre-driver environment to app-private `driver.env`.
+
+```sh
+sdk=${REXSDK_DIR:-tools/rexglue-sdk-android}
+patch --dry-run --forward --fuzz=0 -d "$sdk" -p1 \
+  < android/patches/12-performance-phase0-baseline.patch
+patch --forward --fuzz=0 -d "$sdk" -p1 \
+  < android/patches/12-performance-phase0-baseline.patch
+```
+
+Offline checks:
+
+```sh
+bash tools/run_perf_policy_tests.sh
+python3 -B tools/test_phase0_baseline.py
+TMPDIR=/tmp/opencode python3 -B tools/test_android_harness.py
+cmake --build tools/rexglue-sdk-android/out/build/linux-amd64 \
+  --target rexgpu-xenos --config Release -j2
+```
+
+Rebuild `librexruntime.so`, `librexgpu-xenos.so`, `libmain.so`, and the APK after applying it.
