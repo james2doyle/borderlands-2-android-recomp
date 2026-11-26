@@ -4488,8 +4488,18 @@ MAIN MENU, class select, confirm character, post-confirm, and gameplay HUD (2/2 
 (MAE 28.50 and 17.64; dhash 15 and 10; diagnostics are not a gate). This is the largest CPU win
 found so far and removes the work-queue thread from the hot table. The no-kick arm is the
 candidate, but it is not default-promoted: the verdict note requires a four-pair confirmation
-campaign, and Bink and save/load remain unvalidated. Evidence:
+campaign. Evidence:
 `/tmp/opencode/workqueue-kick-false-ab-20261126T203118Z`.
+
+**Bink/save-load gate (2026-11-26).** The four gameplay-HUD runs each pass `post_confirm`
+(`blue_windshear_intro`, a Bink movie), and the logs show `MegaIntro.bik`, `moviestart`/`moviestop`,
+and Bink worker threads, so the gameplay Bink movie path is exercised. The APK starts with
+`-nostartupmovies`, so the completion plan's startup-movie gate is unverified and is documented as
+such. Save/load was attempted in both arms: each opens `Save0002.sav` (`root='save0'`, flags 0x13
+mode 3, then 0x12 mode 2, 5701 B) and reaches the same dark/unknown level-load screen with no
+`hud_ready` after ~40–80 s. The control and the no-kick candidate behave identically, so this is a
+pre-existing save/load blocker, not a work-queue regression. The save tree was backed up and
+restored (`Save0002.sav` SHA-256 `209253af…`); the gate remains open for both arms.
 
 - **Promotion status:** the ring gate is the accepted experimental candidate and has now passed a
   gameplay-HUD correctness/no-regression check. It remains default-off and is not an FPS

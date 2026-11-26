@@ -1,6 +1,8 @@
 # Android Borderlands 2 Performance Improvement Plan
 
-- **Status:** Phase 0 complete; the 2026-11-26 MAIN MENU profile identifies generated guest/runtime CPU as the primary current bottleneck. Phase 1.2 remains default-off after a rejected ABBA and an inconclusive reliability smoke. The adaptive D3D9 ring-poll backoff is a default-off candidate with a reproducible menu CPU win and neutral/better cadence; it has now passed gameplay-HUD correctness/no-regression validation (mean frame −3.54% median, worst frame −7.99%, command CPU −7.54%) but is not an FPS improvement. The every-wait `bl_workqueue_kick` pre-signal is a large CPU regression: disabling it removes the work-queue thread from the hot table and improves gameplay-HUD mean frame −13.53%, command CPU −23.34%, worst frame −20.20%, but it remains a candidate pending Bink/save-load and a four-pair confirmation. The query-poll backoff is rejected. No gate is promoted; Bink and save/load remain outstanding.
+- **Status:** Phase 0 complete; the 2026-11-26 MAIN MENU profile identifies generated guest/runtime CPU as the primary current bottleneck. Phase 1.2 remains default-off after a rejected ABBA and an inconclusive reliability smoke. The adaptive D3D9 ring-poll backoff is a default-off candidate with a reproducible menu CPU win and neutral/better cadence; it has now passed gameplay-HUD correctness/no-regression validation (mean frame −3.54% median, worst frame −7.99%, command CPU −7.54%) but is not an FPS improvement. The every-wait `bl_workqueue_kick` pre-signal is a large CPU regression: disabling it removes the work-queue thread from the hot table and improves gameplay-HUD mean frame −13.53%, command CPU −23.34%, worst frame −20.20%, but it remains a candidate pending Bink/save-load and a four-pair confirmation. The query-poll backoff is rejected. No gate is promoted; Bink and save/load remain outstanding. Save/load is blocked in both arms
+at the level load (no `hud_ready` after ~40–80 s) and is a pre-existing blocker, not a work-queue
+regression.
 - **Date:** 2026-11-26
 - **Target:** Android arm64 Borderlands 2 on the local ReXGlue 0.10.0 Android fork.
 - **Reference device:** `30c1f958` (`M2102K1AC` / `mars`, Adreno 660, Mesa Turnip `git-b00479181d`). Campaigns use whichever device is currently connected, but its serial, model, GPU, and driver identity must be recorded and must not change within a campaign.
@@ -25,11 +27,13 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
 
 ### Priority order
 
-1. **Confirm the no-kick work-queue candidate and finish the ring gate's remaining gates.** The
-   every-wait `0x400088CC` kick, not the mutex path, was the work-queue cost: disabling it removes
-   the work-queue thread from the hot table and improves gameplay-HUD mean frame −13.53%, command
-   CPU −23.34%, worst frame −20.20%. Keep `bl_workqueue_kick` default true until Bink/save-load and
-   a four-pair confirmation. The ring gate is gameplay-HUD validated with no regression and
+1. **Fix the pre-existing save/load level-load stall, then confirm the no-kick work-queue
+   candidate and finish the ring gate's remaining gates.** Save/load stalls in both arms after
+   `Save0002` mounts, with no `hud_ready`; the work-queue candidate is not the cause, but the gate
+   must close before either candidate is promoted. After that, confirm the no-kick work-queue
+   candidate with a four-pair campaign (it removes the work-queue thread from the hot table and
+   improves gameplay-HUD mean frame −13.53%, command CPU −23.34%, worst frame −20.20%) and keep
+   `bl_workqueue_kick` default true. The ring gate is gameplay-HUD validated with no regression and
    remains default-off. The query gate was rejected because its wait stalled cadence.
 2. **Elevate generated-code and build work.** Phase 5.1 register localization and Phase 5.4 semantic-interposition/ThinLTO experiments are now higher priority than additional command-thread wait tuning. Each remains an isolated, default-preserving experiment with hook and correctness gates.
 3. **Validate every gameplay claim before promotion.** MAIN MENU proves the current CPU ceiling
@@ -779,6 +783,8 @@ Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T
 - [x] 30-second MAIN MENU CPU/memory/GPU/thermal profile captured with repo tooling and recorded in `docs/VALIDATION.md`.
 - [x] Ring-gate candidate: menu CPU/cadence gates pass; gameplay-HUD correctness/no-regression validation complete (2/2 pairs, mean frame no regression, command CPU −7.54%, worst frame −7.99%); not an FPS improvement.
 - [ ] Ring-gate Bink and save/load validation remains pending before any default promotion.
+- [ ] Fix the pre-existing save/load level-load stall in both arms (Save0002 mounts, no `hud_ready`
+      after ~40–80 s); it blocks promotion for both the ring gate and the work-queue candidate.
 - [ ] Query gate rejected (cadence/command-CPU regression).
 - [x] Work-queue/runtime-lock path attributed: the every-wait `0x400088CC` kick, not the mutex, is the cost; no-kick improves gameplay-HUD 13.5% mean frame / 23.3% command CPU but remains pending Bink/save-load and confirmation.
 - [ ] Confirm the no-kick work-queue default after Bink/save-load and a four-pair confirmation.
