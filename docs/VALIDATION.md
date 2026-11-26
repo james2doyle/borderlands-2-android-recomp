@@ -4499,7 +4499,15 @@ such. Save/load was attempted in both arms: each opens `Save0002.sav` (`root='sa
 mode 3, then 0x12 mode 2, 5701 B) and reaches the same dark/unknown level-load screen with no
 `hud_ready` after ~40–80 s. The control and the no-kick candidate behave identically, so this is a
 pre-existing save/load blocker, not a work-queue regression. The save tree was backed up and
-restored (`Save0002.sav` SHA-256 `209253af…`); the gate remains open for both arms.
+restored (`Save0002.sav` SHA-256 `209253af…`); the gate remains open for both arms. A diagnostic
+probe (temporary, removed after localization) showed the stall is the work-queue thread, not the
+kick: after the save write and reopen, the game parks in `KeWaitForSingleObject` on `0x400088CC`
+from `sub_82E6F1B8` (caller `82E6F254` in the control, `82E6F30C` with the kick off). Both arms
+stall at the same work-queue wait, so the work-queue producer signal is missing; the save/load
+gate stays open for both. The save write sizes were 5724 B (control) and 5684 B (kick off). The
+temporary save probes were removed after localization; the rebuilt source produces the same
+packaged `libmain.so`/`librexruntime.so`/`librexgpu-xenos.so` hashes as the validated
+`08bb8d77…` build (`435a21ec…`, `d36c95ff…`, `2bdd460c…`).
 
 - **Promotion status:** the ring gate is the accepted experimental candidate and has now passed a
   gameplay-HUD correctness/no-regression check. It remains default-off and is not an FPS
