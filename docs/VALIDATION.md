@@ -4333,8 +4333,15 @@ Continues the entry above. Same device/build line, frameskip fast path.
 - **Sample concentration:** in the first 30 seconds, 1,687 of 2,976 samples on the hottest thread (56.7%) were under `sub_82E61E18`, and 1,040 samples (35.0%) were under `sub_82B56700`. Together these two busy-wait paths account for **91.6%** of that thread's samples, about **27.3 CPU-seconds** or roughly **36% of total app CPU**.
 - **Work-queue thread:** the second hot thread runs `sub_82E6F1B8` (`generated/default/borderlands_recomp.182.cpp:21314`), a worker loop around `KeWaitForSingleObject`, event reset/set, task scheduling, and `sub_82E6EEF8` (`generated/default/borderlands_recomp.171.cpp:21907`). Its leaf samples are dominated by pthread mutex lock/unlock, ReXGlue global-critical-region, XObject retain/release, and object-table lookup. This is active worker/runtime work, not a thread idle-blocked for the whole window.
 - **Work-queue kick A/B SUSPECT/INVALID (2026-11-26, reinterpretation):** `bl_workqueue_kick` defaults true at `src/borderlands_cvars.cpp:96` and signals event `0x400088CC` for the known `sub_82E6F1B8` caller at `src/xam_mount_shadow.cpp:101`. A fresh control/treatment pair at `/tmp/opencode/menu-workqueue-kick-ab-20261126-182635` tested default true versus false. Control used 76.576 CPU-seconds and treatment 76.790 (+0.28%); the two hot threads were 29.719/27.941 s versus 29.720/27.832 s. FPS changed 11.58 → 11.55 and command CPU 20.90 → 21.37 ms/frame. Both arms remained visually correct MAIN MENU with no fatal/device-loss marker, and the treatment TOML was restored. The hook fired once before the treatment override and did not fire during the treatment capture. Because the override was applied after `SetupEnvironment()`, ReXGlue did not reload the TOML and the treatment never took effect. The neutral result is therefore **not evidence** and the kick default remains unchanged; a valid rerun requires the corrected cold-boot override lifecycle.
-- **Next experiments, in order:** (1) gameplay-HUD, Bink, and save/load validation of the accepted ring-gate candidate; (2) if promoted, re-baseline the remaining mutex-heavy `sub_82E6F1B8` path; (3) test a lower host read-pointer publication floor than the current 32 words at `tools/rexglue-sdk-android/src/graphics/command_processor.cpp:820`, measuring cache-line cost against reduced guest spin; (4) instrument work-queue task callbacks and global-lock hold time before changing synchronization policy. The query-gate policy remains open; do not promote it without a different wait policy.
-- **Status:** the primary menu CPU cost is now attributed to two D3D9 busy-wait loops plus an active work-queue/runtime-lock path. `bl_workqueue_kick` remains unchanged. No CPU optimization is promoted yet.
+- **Next experiments, in order:** (1) Bink and save/load validation of the accepted ring-gate
+  candidate; gameplay-HUD validation is complete with neutral/better cadence and no significant FPS
+  gain. (2) If promoted, re-baseline the remaining mutex-heavy `sub_82E6F1B8` path. (3) Test a lower
+  host read-pointer publication floor than the current 32 words at
+  `tools/rexglue-sdk-android/src/graphics/command_processor.cpp:820`, measuring cache-line cost
+  against reduced guest spin. (4) Instrument work-queue task callbacks and global-lock hold time
+  before changing synchronization policy. The query-gate policy remains open; do not promote it
+  without a different wait policy.
+- **Status:** the primary menu CPU cost is now attributed to two D3D9 busy-wait loops plus an active work-queue/runtime-lock path. `bl_workqueue_kick` remains unchanged. No CPU optimization is promoted yet; the ring gate is gameplay-HUD validated with no regression but remains default-off.
 
 ### 2026-11-26: corrected override lifecycle and adaptive D3D9 backoff
 
@@ -4414,6 +4421,39 @@ path alone. This is the expected independent-gate behavior.
   rose +3.2%, and command CPU rose +7.4%. The query poll appears to be a synchronization wait;
   yielding it delayed ring progress and cadence. Keep it default-off and do not promote without
   a different policy (for example, longer spin or ring-gated query waits).
-- **Promotion status:** the ring gate is the accepted experimental candidate. It remains
-  default-off; promotion still requires accepted gameplay-HUD and Bink evidence plus save/load
-  validation, per the plan. No gate is enabled by default.
+- **Gameplay-HUD validation of the ring gate (completed).** A counterbalanced ABBA on `30c1f958`
+  used the corrected cold-boot override lifecycle, `EXERCISE_GAMEPLAY=1`, `--target gameplay-hud`,
+  `--gp-times "30 60"`, `--duration 150`, and `--pairs 2`. Each run cold-started with the
+  treatment TOML verified on-device, exercised movement, aim, fire, jump, skill, and melee actions,
+  captured the gameplay HUD at +30 s and +60 s, and stopped/restore the TOML. Results:
+
+  | Pair | Arm | FPS | Mean frame | Worst frame | Command CPU |
+  | --- | --- | ---: | ---: | ---: | ---: |
+  | 1 | Control | 13.02 | 76.78 ms | 126.8 ms | 20.15 ms |
+  | 1 | Treatment | 13.39 | 74.68 ms | 122.0 ms | 19.01 ms |
+  | 2 | Treatment | 13.18 | 75.88 ms | 120.2 ms | 19.71 ms |
+  | 2 | Control | 12.61 | 79.33 ms | 136.9 ms | 21.76 ms |
+
+  All four runs passed title, MAIN MENU, class select, confirm character, post-confirm, and
+  gameplay HUD (2/2 each). Effective control config `be2b0084…`; treatment config `d7f39d08…`.
+  The first pair 2 control attempt was killed at +63.5 s by host `/tmp` `ENOSPC` before any game
+  state; it produced no result. The control was re-run at 20:17:41Z with the same artifact and
+  lifecycle: it reached `hud_ready`, classified PASS, had zero `MISSING_FUNC`, and restored the
+  original TOML `b8dbce0b…`. Evidence:
+  `/tmp/opencode/ring-gameplay-abba-complete-20261126T202136Z` (`plan.json`, `runs.json`,
+  `summary.json`, `summary.txt`) and
+  `/tmp/opencode/ring-gameplay-abba-control-20261126T201741Z/pair_002/control/`.
+
+  **Verdict.** Correctness pass. Required `confirm_char.png` images pass in both pairs
+  (MAE 1.11 and 0.88; dhash 2 and 3). Performance is **no_regression**: mean frame −3.54% median
+  (inside the 5% guardrail), worst frame −7.99% (improved, 10% guardrail), command CPU −7.54%
+  (improved, 5% guardrail). The screen verdict is `keep_default_off`: this is not a proven FPS
+  improvement, but the gate does not degrade gameplay-HUD cadence and reduces command CPU and
+  worst-frame time. The diagnostic `gp_60s.png` pair 2 comparison failed its thresholds (MAE 14.34,
+  dhash 12; RMSE 22.07); diagnostics are not a promotion gate, and it is recorded as a caution.
+  The ring gate remains default-off; Bink and save/load are still unvalidated.
+
+- **Promotion status:** the ring gate is the accepted experimental candidate and has now passed a
+  gameplay-HUD correctness/no-regression check. It remains default-off and is not an FPS
+  improvement; promotion still requires Bink and save/load evidence, per the plan. No gate is
+  enabled by default.

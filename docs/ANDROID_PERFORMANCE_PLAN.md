@@ -1,6 +1,6 @@
 # Android Borderlands 2 Performance Improvement Plan
 
-- **Status:** Phase 0 complete; the 2026-11-26 MAIN MENU profile identifies generated guest/runtime CPU as the primary current bottleneck. Phase 1.2 remains default-off after a rejected ABBA and an inconclusive reliability smoke. The adaptive D3D9 ring-poll backoff is a default-off candidate with a reproducible menu CPU win and neutral/better cadence; the query-poll backoff is rejected. Neither is promoted until gameplay-HUD, Bink, and save/load validation.
+- **Status:** Phase 0 complete; the 2026-11-26 MAIN MENU profile identifies generated guest/runtime CPU as the primary current bottleneck. Phase 1.2 remains default-off after a rejected ABBA and an inconclusive reliability smoke. The adaptive D3D9 ring-poll backoff is a default-off candidate with a reproducible menu CPU win and neutral/better cadence; it has now passed gameplay-HUD correctness/no-regression validation (mean frame −3.54% median, worst frame −7.99%, command CPU −7.54%) but is not an FPS improvement. The query-poll backoff is rejected. Neither is promoted; Bink and save/load remain outstanding.
 - **Date:** 2026-11-26
 - **Target:** Android arm64 Borderlands 2 on the local ReXGlue 0.10.0 Android fork.
 - **Reference device:** `30c1f958` (`M2102K1AC` / `mars`, Adreno 660, Mesa Turnip `git-b00479181d`). Campaigns use whichever device is currently connected, but its serial, model, GPU, and driver identity must be recorded and must not change within a campaign.
@@ -25,14 +25,18 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
 
 ### Priority order
 
-1. **Use the accepted ring-gate candidate as the next runtime experiment, then re-baseline the
-   remaining mutex-heavy thread.** The ring gate produced a reproducible 20–21% Perfetto app CPU
-   reduction and removed the ring busy-wait, with neutral/better cadence. The query gate was
-   rejected because its wait stalled cadence. Complete gameplay-HUD/Bink/save-load validation
-   before any default promotion. After that, attribute the remaining mutex-heavy
-   `sub_82E6F1B8` worker path before changing synchronization policy.
+1. **Finish the ring gate's remaining validation gates, then re-baseline the remaining mutex-heavy
+   thread.** The ring gate has a reproducible menu CPU win and passes gameplay-HUD
+   correctness/no-regression validation (mean frame −3.54% median, worst frame −7.99%, command CPU
+   −7.54%), but it is not an FPS improvement and stays default-off. Bink and save/load are still
+   required before promotion. After those gates, attribute the remaining mutex-heavy
+   `sub_82E6F1B8` worker path before changing synchronization policy. The query gate was rejected
+   because its wait stalled cadence.
 2. **Elevate generated-code and build work.** Phase 5.1 register localization and Phase 5.4 semantic-interposition/ThinLTO experiments are now higher priority than additional command-thread wait tuning. Each remains an isolated, default-preserving experiment with hook and correctness gates.
-3. **Measure the same hotspots at gameplay-HUD and during Bink.** MAIN MENU proves the current CPU ceiling but does not authorize a gameplay optimization. Capture matched CPU, frame, image, audio, and thermal evidence before changing generated code or runtime locks.
+3. **Validate every gameplay claim before promotion.** MAIN MENU proves the current CPU ceiling
+   but does not authorize a gameplay optimization. For each candidate, capture matched Bink and
+   gameplay-HUD CPU, frame, image, audio, and thermal evidence; the ring gate's gameplay-HUD recheck
+   passes, but Bink remains.
 4. **Keep caches focused on boot and first-use cost.** Phase 2 remains the boot/pipeline priority, but a warm cache cannot fix the measured steady-state guest CPU saturation by itself.
 5. **Retain memory and thermal guardrails.** Reject changes that grow PSS/GPU allocation, thread count, or sustained skin temperature materially; do not trade stability for a small CPU win.
 
@@ -42,7 +46,8 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
 - [x] Attribute the mutex-heavy thread to the `sub_82E6F1B8` work-queue worker and its global-critical-region/XObject path. The earlier `bl_workqueue_kick=false` A/B is suspect/invalid because its override was pushed after boot and ReXGlue does not reload it; do not change the kick default based on that result.
 - [x] Add a default-off adaptive bounded yield in `sub_82E67CD8` and screen it independently against the measured ring-drain CPU path.
 - [x] Add a separate default-off adaptive bounded yield in `sub_82E68B08` only after the ring-poll result is known.
-- [ ] Capture matched gameplay-HUD and Bink CPU profiles with `tools/profile_menu.sh` extended to those verified poses, or an equivalent state-driven harness.
+- [x] Capture matched gameplay-HUD CPU profiles with `tools/ab_test.py --target gameplay-hud`; the ring gate passed correctness and no-regression validation (2/2 pairs, no significant FPS gain).
+- [ ] Capture matched Bink and save/load profiles with an equivalent state-driven harness; both remain promotion gates.
 - [ ] Screen Phase 5.1 register localization and Phase 5.4 build/link variants against the measured per-thread CPU baseline, one variable at a time.
 
 ### D3D9 adaptive busy-poll backoff
@@ -87,7 +92,12 @@ experimental candidate: reproducible 20–21% Perfetto app CPU reduction and neu
 cadence, with ring busy-wait samples falling from 933 to 3–4. The query gate was rejected
 (FPS −3.2%, worst frame +5.2%, command CPU +7.4%) despite a 742→1 reduction in query
 busy-wait samples. Full per-arm numbers, screenshots, and guardrails are in
-[VALIDATION.md](VALIDATION.md#2026-11-26-corrected-override-lifecycle-and-adaptive-d3d9-backoff). The earlier mid-session override A/B in
+[VALIDATION.md](VALIDATION.md#2026-11-26-corrected-override-lifecycle-and-adaptive-d3d9-backoff). Gameplay-HUD
+validation of the ring gate is complete: 2/2 pairs passed, required confirm images passed, mean
+frame −3.54% median (inside the 5% guardrail), worst frame −7.99%, and command CPU −7.54%. The
+screen verdict is `keep_default_off`; this is not an FPS improvement. A diagnostic `gp_60s.png`
+pair 2 comparison failed its thresholds (MAE 14.34, dhash 12) but is not a gate. Bink and save/load
+remain outstanding. The earlier mid-session override A/B in
 `/tmp/opencode/d3d9-ring-yield-ab-20261126-184338` is invalid: ReXGlue loads TOML only in
 `SetupEnvironment()`, so the treatment file was pushed after boot and the policy never activated
 (zero ring/query yield logs). The same invalid lifecycle invalidated the earlier
@@ -97,7 +107,7 @@ busy-wait samples. Full per-arm numbers, screenshots, and guardrails are in
 
 - Reproduce the 30-second MAIN MENU profile after each candidate change with the same APK/driver/config identity and `tools/profile_menu.sh`.
 - Require a paired reduction in app CPU and the two saturated threads, with no material frame-time, worst-window, image, audio, or stability regression.
-- Recheck gameplay-HUD and Bink before promotion; a menu-only CPU win is not a gameplay win.
+- Gameplay-HUD is rechecked and passes without regression; still recheck Bink before promotion. A menu-only CPU win is not a gameplay win.
 - Keep `gpu_command_wait_untimed` default-off unless a new campaign independently passes all Phase 1.2 gates.
 
 Trace caveats: the valid analysis window is the first 30.000 seconds. The initial collector overran while catching up slow samples; the repo tool now skips missed slots and has a regression test. Perfetto reported 26 ftrace setup errors because the device lacks the atrace HAL, and three unwind errors left some frames unknown. Profiler overhead means the FPS numbers characterize a profiled menu, not an unperturbed baseline.
@@ -767,7 +777,9 @@ Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T
 ## 17. Completion checklist
 
 - [x] 30-second MAIN MENU CPU/memory/GPU/thermal profile captured with repo tooling and recorded in `docs/VALIDATION.md`.
-- [ ] Ring-gate candidate: menu CPU/cadence gates pass; gameplay-HUD/Bink/save-load validation pending. Query gate rejected (cadence/command-CPU regression).
+- [x] Ring-gate candidate: menu CPU/cadence gates pass; gameplay-HUD correctness/no-regression validation complete (2/2 pairs, mean frame no regression, command CPU −7.54%, worst frame −7.99%); not an FPS improvement.
+- [ ] Ring-gate Bink and save/load validation remains pending before any default promotion.
+- [ ] Query gate rejected (cadence/command-CPU regression).
 - [ ] Active work-queue/runtime-lock CPU path measured and optimized only after task/lock attribution.
 - [x] Phase 0 baseline, device/patch provenance, performance/image verdict layer, no-fragment-stage inventory, and descriptor/upload counters captured.
 - [ ] Any observed no-fragment color pipeline is fixed and validated before async compilation.
