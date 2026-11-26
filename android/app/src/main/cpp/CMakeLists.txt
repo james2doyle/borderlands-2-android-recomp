@@ -111,6 +111,7 @@ add_library(main SHARED
     "${BL_ROOT}/src/movies_intro_skip.cpp"
     "${BL_ROOT}/src/load_fail_probe.cpp"
     "${BL_ROOT}/src/engine_state_probe.cpp"
+    "${BL_ROOT}/src/d3d9_poll_yield.cpp"
     "${BL_ROOT}/src/xam_dirtydisc_stub.cpp"
     "${BL_ROOT}/src/xam_loader_stub.cpp"
     "${BL_ROOT}/src/xam_media_stub.cpp"

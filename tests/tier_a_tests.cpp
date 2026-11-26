@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -17,6 +18,7 @@
 #include <vector>
 
 #include "cpu_affinity_policy.h"
+#include "d3d9_poll_yield.h"
 #include "guest_address.h"
 #include "guest_strings.h"
 #include "hook_predicates.h"
@@ -31,6 +33,15 @@ std::string ShowVal(bool value) { return value ? "true" : "false"; }
 std::string ShowVal(std::string_view value) { return "'" + std::string(value) + "'"; }
 
 std::string ShowVal(const char* value) { return ShowVal(std::string_view(value)); }
+
+std::string ShowVal(borderlands::D3D9PollAction action) {
+  switch (action) {
+    case borderlands::D3D9PollAction::kContinue: return "continue";
+    case borderlands::D3D9PollAction::kYield: return "yield";
+    case borderlands::D3D9PollAction::kSleep: return "sleep";
+  }
+  return "<unknown>";
+}
 
 template <typename T, std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<T, bool>, int> = 0>
 std::string ShowVal(T value) {
@@ -291,6 +302,94 @@ void TestThreadPlacementPolicy() {
 }
 
 // ---------------------------------------------------------------------------
+// D3D9 adaptive busy-poll backoff (d3d9_poll_yield.cpp)
+// ---------------------------------------------------------------------------
+
+void TestD3D9AdaptivePollBackoff() {
+  using borderlands::D3D9PollAction;
+  using borderlands::D3D9PollDecision;
+  using borderlands::D3D9PollYieldState;
+  using borderlands::NormalizeD3D9PollYieldInterval;
+  using borderlands::kD3D9PollYieldBackoffMicros;
+  using borderlands::kD3D9PollYieldMaxYields;
+
+  CHECK_EQ(NormalizeD3D9PollYieldInterval(0), 1u);
+  CHECK_EQ(NormalizeD3D9PollYieldInterval(-7), 1u);
+  CHECK_EQ(NormalizeD3D9PollYieldInterval(16), 16u);
+  CHECK_EQ(NormalizeD3D9PollYieldInterval(100000), 4096u);
+
+  // One spin window is interval-1 pure spin calls, then the interval-th busy
+  // poll starts the 16-yield burst. The following busy call performs the
+  // exponential-backoff sleep.
+  auto one_window = [](D3D9PollYieldState& state, int32_t interval)
+                         -> borderlands::D3D9PollDecision {
+    for (uint32_t i = 0; i < kD3D9PollYieldMaxYields - 1; ++i) {
+      CHECK_EQ(state.OnPoll(true, interval).action, D3D9PollAction::kContinue);
+    }
+    CHECK_EQ(state.OnPoll(true, interval).action, D3D9PollAction::kYield);
+    for (uint32_t i = 1; i < kD3D9PollYieldMaxYields; ++i) {
+      CHECK_EQ(state.OnPoll(true, interval).action, D3D9PollAction::kYield);
+    }
+    return state.OnPoll(true, interval);
+  };
+
+  D3D9PollYieldState state;
+  for (size_t i = 0; i < std::size(kD3D9PollYieldBackoffMicros); ++i) {
+    const auto decision = one_window(state, 16);
+    CHECK_EQ(decision.action, D3D9PollAction::kSleep);
+    CHECK_EQ(decision.sleep_micros, kD3D9PollYieldBackoffMicros[i]);
+  }
+  // The backoff saturates at the largest interval instead of growing forever.
+  CHECK_EQ(one_window(state, 16).sleep_micros, 1000);
+  CHECK_EQ(one_window(state, 16).sleep_micros, 1000);
+
+  // A zero result abandons the busy run and restarts from the initial spin
+  // window and backoff.
+  D3D9PollYieldState reset_state;
+  CHECK_EQ(one_window(reset_state, 16).sleep_micros, 50);
+  CHECK_EQ(reset_state.OnPoll(false, 16).action, D3D9PollAction::kContinue);
+  CHECK_EQ(one_window(reset_state, 16).sleep_micros, 50);
+
+  // Zeroing mid-burst also discards the advanced backoff.
+  D3D9PollYieldState mid_burst;
+  for (uint32_t i = 0; i < kD3D9PollYieldMaxYields - 1; ++i) {
+    mid_burst.OnPoll(true, 16);
+  }
+  CHECK_EQ(mid_burst.OnPoll(true, 16).action, D3D9PollAction::kYield);
+  CHECK_EQ(mid_burst.OnPoll(true, 16).action, D3D9PollAction::kYield);
+  CHECK_EQ(mid_burst.OnPoll(false, 16).action, D3D9PollAction::kContinue);
+  CHECK_EQ(one_window(mid_burst, 16).sleep_micros, 50);
+
+  // Invalid runtime intervals clamp to a safe bounded window.
+  for (int32_t invalid : {0, -1, -7}) {
+    D3D9PollYieldState every_poll;
+    CHECK_EQ(every_poll.OnPoll(true, invalid).action, D3D9PollAction::kYield);
+  }
+
+  // A huge interval clamps to 4096 without overflowing the busy counter.
+  D3D9PollYieldState clamped;
+  for (uint32_t i = 0; i < 4095; ++i) {
+    CHECK_EQ(clamped.OnPoll(true, 100000).action, D3D9PollAction::kContinue);
+  }
+  CHECK_EQ(clamped.OnPoll(true, 100000).action, D3D9PollAction::kYield);
+  for (uint32_t i = 1; i < kD3D9PollYieldMaxYields; ++i) {
+    CHECK_EQ(clamped.OnPoll(true, 100000).action, D3D9PollAction::kYield);
+  }
+  const auto clamped_sleep = clamped.OnPoll(true, 100000);
+  CHECK_EQ(clamped_sleep.action, D3D9PollAction::kSleep);
+  CHECK_EQ(clamped_sleep.sleep_micros, 50);
+
+  // Hot-reloading a shorter interval mid-spin starts the yield burst on the
+  // new boundary without consuming an extra spin or overflowing the counter.
+  D3D9PollYieldState reloading;
+  CHECK_EQ(reloading.OnPoll(true, 2).action, D3D9PollAction::kContinue);
+  CHECK_EQ(reloading.OnPoll(true, 1).action, D3D9PollAction::kYield);
+  for (uint32_t i = 1; i < kD3D9PollYieldMaxYields; ++i) {
+    CHECK_EQ(reloading.OnPoll(true, 1).action, D3D9PollAction::kYield);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Movie-stop predicates (load_fail_probe.cpp)
 // ---------------------------------------------------------------------------
 
@@ -341,6 +440,7 @@ int main() {
   TestRewriteMenuMap();
   TestFieldAddress();
   TestThreadPlacementPolicy();
+  TestD3D9AdaptivePollBackoff();
   TestShouldClearMovieActive();
   TestSyncSkipFrameTarget();
 

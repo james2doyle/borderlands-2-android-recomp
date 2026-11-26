@@ -24,6 +24,7 @@ from menu_profile import (
     parse_meminfo,
     parse_sample_text,
     preflight,
+    validate_override,
 )
 from summarize_menu_profile import build_summary, render_markdown
 
@@ -141,6 +142,15 @@ raise SystemExit(2)
 
 
 class MenuProfileParserTests(unittest.TestCase):
+    def test_cvar_override_requires_a_name_and_value(self):
+        self.assertIsNone(validate_override(None, None))
+        self.assertEqual(validate_override("bl_workqueue_kick", "false"),
+                         ("bl_workqueue_kick", "false"))
+        with self.assertRaises(ValueError):
+            validate_override("bl_workqueue_kick", None)
+        with self.assertRaises(ValueError):
+            validate_override(None, "false")
+
     def test_perfetto_config_uses_requested_duration_and_app(self):
         config = build_perfetto_config(35000, "com.borderlands.recomp")
         self.assertIn("duration_ms: 35000", config)
@@ -210,22 +220,24 @@ class MenuProfileParserTests(unittest.TestCase):
 
 
 class MenuProfileCaptureTests(unittest.TestCase):
-    def test_capture_lifecycle_restores_config_and_stops_app(self):
+    def test_capture_without_override_keeps_already_running_session(self):
         with tempfile.TemporaryDirectory(prefix="menu-profile-capture-") as temporary:
             root = Path(temporary)
             out = root / "run"
             original = "gpu_command_wait_untimed = false\n"
-            original_hash = menu_profile_module.sha256_file
             config_path = root / "original.toml"
             config_path.write_text(original)
-            expected_hash = original_hash(config_path)
-            state = {"running": True}
+            expected_hash = menu_profile_module.sha256_file(config_path)
+            state = {"running": True, "config": original, "calls": []}
 
             args = mock.Mock()
             args.out = str(out)
             args.duration = 5.0
             args.sample_interval = 5.0
             args.menu_timeout = 15.0
+            args.title_watch_seconds = 240.0
+            args.cvar = None
+            args.value = None
             args.serial = "30c1f958"
             args.adb = "adb"
             args.package = "com.borderlands.recomp"
@@ -238,10 +250,15 @@ class MenuProfileCaptureTests(unittest.TestCase):
                 return "13930" if state["running"] else ""
 
             def fake_run_adb(_args, *command, timeout=30.0, check=True):
+                state["calls"].append(" ".join(command))
+                if command and command[0] == "push":
+                    source = Path(command[1])
+                    if len(command) >= 3 and command[2] == args.toml:
+                        state["config"] = source.read_text()
                 if command and command[0] == "pull":
                     destination = Path(command[2])
                     if command[1] == args.toml:
-                        destination.write_text(original)
+                        destination.write_text(state["config"])
                     else:
                         destination.write_bytes(b"PERFETTO-TRACE-DATA" * 64)
                 if command[:2] == ("shell", "am") and command[2:3] == ("force-stop",):
@@ -293,9 +310,200 @@ class MenuProfileCaptureTests(unittest.TestCase):
             self.assertEqual(returncode, 0, result)
             self.assertEqual(result["trace"]["status"], "captured")
             self.assertEqual(len(result["samples"]), 2)
-            self.assertTrue(result["cleanup"]["app_stopped"])
-            self.assertTrue(result["cleanup"]["config_restore_ok"])
-            self.assertEqual((out / "config.restored.toml").read_text(), original)
+            self.assertEqual(result["pid"], "13930")
+            self.assertFalse(result["cold_boot"]["forced_stop"])
+            self.assertTrue(result["cold_boot"]["menu_verified"])
+            self.assertEqual(result["cleanup"], {})
+
+
+class MenuProfileColdBootTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="menu-profile-coldboot-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.out = self.root / "run"
+        self.original = "gpu_command_wait_untimed = false\n"
+        self.config_path = self.root / "original.toml"
+        self.config_path.write_text(self.original)
+        self.original_hash = menu_profile_module.sha256_file(self.config_path)
+        self.state = {
+            "running": False,
+            "config": self.original,
+            "calls": [],
+            "config_applied": False,
+            "cold_start": False,
+            "title_watch_seen": None,
+            "menu_verified": False,
+            "restored_config": None,
+        }
+        self.args = mock.Mock()
+        self.args.out = str(self.out)
+        self.args.duration = 5.0
+        self.args.sample_interval = 5.0
+        self.args.menu_timeout = 15.0
+        self.args.title_watch_seconds = 240.0
+        self.args.cvar = "bl_d3d9_ring_poll_yield"
+        self.args.value = "true"
+        self.args.serial = "30c1f958"
+        self.args.adb = "adb"
+        self.args.package = "com.borderlands.recomp"
+        self.args.toml = (
+            "/sdcard/Android/data/com.borderlands.recomp/files/home"
+            "/borderlands.toml"
+        )
+
+    def _fake_pidof(self, _args):
+        return "13930" if self.state["running"] else ""
+
+    def _fake_run_adb(self, _args, *command, timeout=30.0, check=True):
+        state = self.state
+        state["calls"].append(" ".join(command))
+        stdout = ""
+        if command and command[0] == "get-state":
+            stdout = "device\n"
+        elif command[:2] == ("shell", "date"):
+            stdout = "2026-11-25 17:00:00.000\n"
+        if command and command[0] == "push" and len(command) >= 3:
+            if command[2] == self.args.toml:
+                source = Path(command[1])
+                if source.is_file():
+                    state["config"] = source.read_text()
+                    if source.name == "config.effective.toml":
+                        state["config_applied"] = True
+                        state["config_write_index"] = len(state["calls"]) - 1
+                    if source.name == "config.before.toml":
+                        state["restored_config"] = source.read_text()
+        if command and command[0] == "pull":
+            destination = Path(command[2])
+            if command[1] == self.args.toml:
+                destination.write_text(state["config"])
+            else:
+                destination.write_bytes(b"PERFETTO-TRACE-DATA" * 64)
+        if command[:2] == ("shell", "am") and command[2:3] == ("force-stop",):
+            state["running"] = False
+        if command[:2] == ("shell", "am") and command[2:3] == ("start",):
+            state["running"] = True
+            state["cold_start"] = True
+            state["am_start_index"] = len(state["calls"]) - 1
+        return subprocess.CompletedProcess(list(command), 0, stdout, "")
+
+    def _fake_subprocess_run(self, command, **kwargs):
+        state = self.state
+        text = " ".join(str(part) for part in command)
+        if "title_watch.py" in text:
+            state["title_watch_seen"] = state["config_applied"]
+            state["title_watch_index"] = len(state["calls"])
+            state["calls"].append("title_watch.py")
+            return subprocess.CompletedProcess(command, 0, "", "")
+        if "logcat" in text:
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    def _fake_screencap(self, _args, path):
+        self.state["menu_verified"] = True
+        if "screencap_index" not in self.state:
+            self.state["screencap_index"] = len(self.state["calls"])
+        path.write_bytes(b"fake-png")
+
+    def test_override_push_precedes_cold_boot_and_menu_verification(self):
+        def fake_sample(_args, _out, index, elapsed, pid, heavy):
+            return {"index": index, "elapsed_s": elapsed, "pid": pid,
+                    "telemetry_file": str(_out / "telemetry" / f"sample_{index:02d}.txt")}
+
+        def fake_dump(_args, run, name, command, optional=False):
+            (run / name).write_text("fake\n")
+
+        def fake_observe_menu(path):
+            return {"state": "main_menu", "features": {}}
+
+        class FakePerfetto:
+            def poll(self):
+                return None
+
+            def wait(self, timeout=None):
+                return 0
+
+        with mock.patch.multiple(
+            menu_profile_module,
+            pidof=self._fake_pidof,
+            run_adb=self._fake_run_adb,
+            _screencap=self._fake_screencap,
+            _sample=fake_sample,
+            _dump=fake_dump,
+            _observe_menu=fake_observe_menu,
+        ), mock.patch.object(
+            menu_profile_module.subprocess, "run", side_effect=self._fake_subprocess_run
+        ), mock.patch.object(
+            menu_profile_module.subprocess, "Popen", return_value=FakePerfetto()
+        ), mock.patch.object(menu_profile_module.time, "sleep"), redirect_stdout(io.StringIO()):
+            returncode = menu_profile_module.capture(self.args)
+
+        state = self.state
+        result = json.loads((self.out / "capture_result.json").read_text())
+        self.assertEqual(returncode, 0, result)
+        self.assertTrue(state["config_applied"])
+        self.assertTrue(state["cold_start"])
+        self.assertTrue(state["title_watch_seen"])
+        self.assertTrue(state["menu_verified"])
+        self.assertLess(state["config_write_index"], state["am_start_index"])
+        self.assertLess(state["am_start_index"], state["title_watch_index"])
+        self.assertLess(state["title_watch_index"], state["screencap_index"])
+
+        result = json.loads((self.out / "capture_result.json").read_text())
+        self.assertEqual(result["pid"], "13930")
+        self.assertEqual(result["override"], {
+            "cvar": "bl_d3d9_ring_poll_yield", "value": "true",
+        })
+        self.assertTrue(result["cold_boot"]["menu_verified"])
+        self.assertTrue(result["cleanup"]["app_stopped"])
+        self.assertTrue(result["cleanup"]["config_restore_ok"])
+        self.assertEqual(state["config"], self.original)
+        self.assertEqual(state["restored_config"], self.original)
+        effective = (self.out / "config.effective.toml").read_text()
+        self.assertIn("bl_d3d9_ring_poll_yield = true", effective)
+        self.assertEqual((self.out / "config.device.toml").read_text(), effective)
+        self.assertTrue((self.out / "title_watch.log").is_file())
+
+    def test_menu_verification_failure_restores_override_and_stops_app(self):
+        def fake_sample(_args, _out, index, elapsed, pid, heavy):
+            return {"index": index, "elapsed_s": elapsed, "pid": pid,
+                    "telemetry_file": str(_out / "telemetry" / f"sample_{index:02d}.txt")}
+
+        def fake_dump(_args, run, name, command, optional=False):
+            (run / name).write_text("fake\n")
+
+        def fail_menu(path):
+            raise RuntimeError("menu verification failed")
+
+        class FakePerfetto:
+            def poll(self):
+                return None
+
+            def wait(self, timeout=None):
+                return 0
+
+        with mock.patch.multiple(
+            menu_profile_module,
+            pidof=self._fake_pidof,
+            run_adb=self._fake_run_adb,
+            _screencap=self._fake_screencap,
+            _sample=fake_sample,
+            _dump=fake_dump,
+            _observe_menu=fail_menu,
+        ), mock.patch.object(
+            menu_profile_module.subprocess, "run", side_effect=self._fake_subprocess_run
+        ), mock.patch.object(
+            menu_profile_module.subprocess, "Popen", return_value=FakePerfetto()
+        ), mock.patch.object(menu_profile_module.time, "sleep"), redirect_stdout(io.StringIO()):
+            returncode = menu_profile_module.capture(self.args)
+
+        result = json.loads((self.out / "capture_result.json").read_text())
+        self.assertEqual(returncode, 2)
+        self.assertIn("menu verification failed", result["error"])
+        self.assertTrue(result["cleanup"]["config_restore_ok"])
+        self.assertTrue(result["cleanup"]["app_stopped"])
+        self.assertEqual(self.state["config"], self.original)
+        self.assertEqual(self.state["restored_config"], self.original)
 
 
 class MenuProfileSummaryTests(unittest.TestCase):

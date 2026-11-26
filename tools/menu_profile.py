@@ -2,10 +2,15 @@
 """Capture a verified Android BL2 MAIN MENU profile without changing guest CVARs.
 
 Preflight validates the exact Perfetto configuration with a one-second trace and
-never boots or stops the app. Capture expects an already-running MAIN MENU,
-verifies it twice with the existing screenshot classifier, records 30 seconds of
-telemetry plus CPU/native-heap/GPU/scheduler tracing, then restores the original
-borderlands.toml byte-for-byte.
+never boots or stops the app. Without --cvar/--value, capture expects an
+already-running MAIN MENU, verifies it twice with the existing screenshot
+classifier, records 30 seconds of telemetry plus CPU/native-heap/GPU/scheduler
+tracing, and restores the original borderlands.toml byte-for-byte.
+
+With --cvar/--value, the effective override TOML is written, verified on-device,
+the app is force-stopped and cold-started, and tools/title_watch.py is used to
+reach MAIN MENU before capture begins. The original TOML is restored and the app
+is stopped on success and on every failure path.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ import tomllib
 
 from PIL import Image
 
+import android_cvar
 import gameplay_watch
 
 
@@ -528,10 +534,12 @@ def _observe_menu(path: Path) -> dict:
     }
 
 
-def _verify_menu(args: argparse.Namespace, out: Path, pid: str) -> list[dict]:
+def _verify_menu(args: argparse.Namespace, out: Path, pid: str,
+                 timeout: float | None = None) -> list[dict]:
     observations = []
     consecutive = 0
-    deadline = time.monotonic() + args.menu_timeout
+    menu_timeout = timeout if timeout is not None else args.menu_timeout
+    deadline = time.monotonic() + menu_timeout
     index = 0
     while time.monotonic() < deadline:
         if pidof(args) != pid:
@@ -539,7 +547,7 @@ def _verify_menu(args: argparse.Namespace, out: Path, pid: str) -> list[dict]:
         path = out / f"menu_check_{index:02d}.png"
         _screencap(args, path)
         current = _observe_menu(path)
-        current["elapsed_s"] = round(args.menu_timeout - (deadline - time.monotonic()), 3)
+        current["elapsed_s"] = round(menu_timeout - (deadline - time.monotonic()), 3)
         observations.append(current)
         consecutive = consecutive + 1 if current["state"] == "main_menu" else 0
         if consecutive >= 2:
@@ -549,6 +557,51 @@ def _verify_menu(args: argparse.Namespace, out: Path, pid: str) -> list[dict]:
         time.sleep(1.2)
     last = observations[-1]["state"] if observations else "no screenshot"
     raise RuntimeError(f"MAIN MENU was not verified twice; last state={last}")
+
+
+def _cold_start_and_reach(args: argparse.Namespace, out: Path,
+                          result: dict) -> None:
+    """Force-stop, cold-start, and run the verified title-card watcher."""
+    run_adb(args, "shell", "am", "force-stop", args.package, timeout=30)
+    run_adb(
+        args, "shell", "am", "start", "-W", "-n",
+        f"{args.package}/.BorderlandsActivity",
+        timeout=60,
+    )
+
+    watch_dir = out / "watch"
+    watch_dir.mkdir(parents=True, exist_ok=True)
+    log_path = out / "title_watch.log"
+    command = [
+        sys.executable, "-B",
+        str(Path(__file__).resolve().parent / "title_watch.py"),
+        "--out", str(watch_dir),
+        "--package", args.package,
+        "--max-seconds", str(args.title_watch_seconds),
+    ]
+    if args.serial:
+        command += ["--serial", args.serial]
+    result["title_watch"] = {"command": command, "returncode": None,
+                             "log": str(log_path)}
+    try:
+        with log_path.open("w", encoding="utf-8") as stream:
+            completed = subprocess.run(
+                command,
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+                timeout=args.title_watch_seconds + 60,
+                check=False,
+            )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"title watcher failed to start: {exc}") from exc
+    result["title_watch"]["returncode"] = completed.returncode
+    if completed.returncode != 0:
+        tail = "\n".join(
+            log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-20:]
+        )
+        raise RuntimeError(
+            f"title watcher exited {completed.returncode}; see {log_path}\n{tail}"
+        )
 
 
 def _dump(args: argparse.Namespace, out: Path, name: str, command: str,
@@ -602,7 +655,39 @@ def next_sample_target(target_s: float, interval_s: float, duration_s: float,
     return next_target
 
 
+def validate_override(cvar: str | None, value: str | None) -> tuple[str, str] | None:
+    if not cvar and not value:
+        return None
+    if not cvar or not value:
+        raise ValueError("--cvar and --value must be supplied together")
+    return android_cvar.parse_assignment(f"{cvar}={value}")
+
+
+def _apply_override_config(args: argparse.Namespace, out: Path,
+                           before_text: str, override: tuple[str, str],
+                           result: dict) -> None:
+    effective = out / "config.effective.toml"
+    effective.write_text(
+        android_cvar.update(
+            before_text, [f"{override[0]}={override[1]}"]
+        ),
+        encoding="utf-8",
+    )
+    run_adb(args, "push", str(effective), args.toml, timeout=30)
+    device_config = out / "config.device.toml"
+    run_adb(args, "pull", args.toml, str(device_config), timeout=30)
+    effective_hash = sha256_file(effective)
+    if sha256_file(device_config) != effective_hash:
+        raise RuntimeError("on-device TOML differs from the effective override config")
+    result["config_effective_sha256"] = effective_hash
+
+
 def capture(args: argparse.Namespace) -> int:
+    try:
+        override = validate_override(args.cvar, args.value)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     if not 5 <= args.duration <= 300:
         print("duration must be in 5..300 seconds", file=sys.stderr)
         return 2
@@ -621,8 +706,9 @@ def capture(args: argparse.Namespace) -> int:
     if not check["ok"]:
         print(f"preflight failed: {check.get('error')}", file=sys.stderr)
         return 2
+
     pid = pidof(args)
-    if not pid:
+    if not override and not pid:
         print("app is not running; reach and verify MAIN MENU first", file=sys.stderr)
         return 2
 
@@ -630,19 +716,42 @@ def capture(args: argparse.Namespace) -> int:
         "package": args.package, "serial": args.serial, "pid": pid,
         "duration_s": args.duration, "sample_interval_s": args.sample_interval,
         "config_before_sha256": check["toml_sha256"], "samples": [],
+        "override": {"cvar": override[0], "value": override[1]} if override else None,
         "menu_observations": [], "trace": {}, "cleanup": {},
     }
     perf = None
     config_remote = ""
     trace_remote = ""
     owns_session = False
+    before_hash = check["toml_sha256"]
     try:
         run_adb(args, "pull", args.toml, str(out / "config.before.toml"), timeout=30)
         before_hash = sha256_file(out / "config.before.toml")
         if before_hash != check["toml_sha256"]:
             raise RuntimeError("TOML changed between preflight and capture")
-        owns_session = True
-        result["menu_observations"] = _verify_menu(args, out, pid)
+        if override:
+            owns_session = True
+            _apply_override_config(
+                args, out,
+                (out / "config.before.toml").read_text(encoding="utf-8"),
+                override, result,
+            )
+            result["cold_boot"] = {"forced_stop": True, "launch": True,
+                                   "menu_verified": False}
+            _cold_start_and_reach(args, out, result)
+            pid = pidof(args)
+            if not pid:
+                raise RuntimeError("app did not start during the cold boot")
+            result["pid"] = pid
+            result["cold_boot"]["pid"] = pid
+        else:
+            result["cold_boot"] = {"forced_stop": False, "launch": False,
+                                   "menu_verified": False}
+        result["menu_observations"] = _verify_menu(
+            args, out, pid,
+            max(args.menu_timeout, 120.0) if override else args.menu_timeout,
+        )
+        result["cold_boot"]["menu_verified"] = True
         (out / "telemetry").mkdir()
         _dump(args, out, "pre_meminfo.txt", f"dumpsys meminfo {args.package}")
         _dump(args, out, "pre_gfxinfo.txt", f"dumpsys gfxinfo {args.package}")
@@ -769,7 +878,7 @@ def capture(args: argparse.Namespace) -> int:
     print(json.dumps(result, indent=2))
     if result.get("error"):
         return 2
-    if not result["cleanup"].get("config_restore_ok"):
+    if owns_session and not result["cleanup"].get("config_restore_ok"):
         return 3
     return 0
 
@@ -792,13 +901,17 @@ def main() -> int:
     capture_parser.add_argument("--duration", type=float, default=30.0)
     capture_parser.add_argument("--sample-interval", type=float, default=5.0)
     capture_parser.add_argument("--menu-timeout", type=float, default=15.0)
+    capture_parser.add_argument("--title-watch-seconds", type=float, default=240.0,
+                                help="title_watch.py cold-boot budget for --cvar captures")
+    capture_parser.add_argument("--cvar", help="single runtime CVAR override for this capture")
+    capture_parser.add_argument("--value", help="typed TOML value for --cvar")
     args = parser.parse_args()
     if args.command == "preflight":
         result = preflight(args)
         print(json.dumps(result, indent=2))
         return 0 if result["ok"] else 2
-    if args.menu_timeout <= 0:
-        parser.error("--menu-timeout must be positive")
+    if args.menu_timeout <= 0 or args.title_watch_seconds <= 0:
+        parser.error("--menu-timeout and --title-watch-seconds must be positive")
     return capture(args)
 
 

@@ -1,6 +1,8 @@
 // borderlands - project-side compatibility toggle definitions.
 #include "borderlands_cvars.h"
 
+#include "d3d9_poll_yield.h"
+
 namespace {
 constexpr const char* kCategory = "Borderlands";
 }  // namespace
@@ -93,6 +95,21 @@ REXCVAR_DEFINE_BOOL(bl_mount_presignal, false, kCategory,
 
 REXCVAR_DEFINE_BOOL(bl_workqueue_kick, true, kCategory,
                     "Kick the TID11 work-queue wait on event 0x400088CC")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_BOOL(bl_d3d9_ring_poll_yield, false, kCategory,
+                    "Backoff-yield after bounded busy runs in D3D9 ring poll sub_82E67CD8")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_BOOL(bl_d3d9_query_poll_yield, false, kCategory,
+                    "Backoff-yield after bounded busy runs in D3D9 query poll sub_82E68B08")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_INT32(bl_d3d9_poll_yield_interval,
+                     borderlands::kD3D9PollYieldDefaultInterval, kCategory,
+                     "Busy D3D9 polls per bounded spin window (1..4096)")
+    .range(borderlands::kD3D9PollYieldMinInterval,
+           borderlands::kD3D9PollYieldMaxInterval)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 REXCVAR_DEFINE_BOOL(bl_input_lock, true, kCategory,

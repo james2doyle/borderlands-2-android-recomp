@@ -57,6 +57,11 @@ REXCVAR_DECLARE(bool, bl_xex_privilege_override);
 REXCVAR_DECLARE(bool, bl_mount_presignal);
 // Kick the TID11 work-queue wait on 0x400088CC.
 REXCVAR_DECLARE(bool, bl_workqueue_kick);
+// Independently gate adaptive backoff yields in the measured D3D9 busy-wait polls.
+REXCVAR_DECLARE(bool, bl_d3d9_ring_poll_yield);
+REXCVAR_DECLARE(bool, bl_d3d9_query_poll_yield);
+// Busy polls in each bounded spin window; consulted only when a poll-yield gate is enabled.
+REXCVAR_DECLARE(int32_t, bl_d3d9_poll_yield_interval);
 // Serialize XamInput* calls around InputSystem::RefreshDevices().
 REXCVAR_DECLARE(bool, bl_input_lock);
 // Intern XamContentCreate* root names into process-lifetime storage.

@@ -1,6 +1,6 @@
 # Android Borderlands 2 Performance Improvement Plan
 
-- **Status:** Phase 0 complete; the 2026-11-26 MAIN MENU profile identifies generated guest/runtime CPU as the primary current bottleneck. Phase 1.2 remains default-off after a rejected ABBA and an inconclusive reliability smoke.
+- **Status:** Phase 0 complete; the 2026-11-26 MAIN MENU profile identifies generated guest/runtime CPU as the primary current bottleneck. Phase 1.2 remains default-off after a rejected ABBA and an inconclusive reliability smoke. The adaptive D3D9 ring-poll backoff is a default-off candidate with a reproducible menu CPU win and neutral/better cadence; the query-poll backoff is rejected. Neither is promoted until gameplay-HUD, Bink, and save/load validation.
 - **Date:** 2026-11-26
 - **Target:** Android arm64 Borderlands 2 on the local ReXGlue 0.10.0 Android fork.
 - **Reference device:** `30c1f958` (`M2102K1AC` / `mars`, Adreno 660, Mesa Turnip `git-b00479181d`). Campaigns use whichever device is currently connected, but its serial, model, GPU, and driver identity must be recorded and must not change within a campaign.
@@ -13,7 +13,9 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
 |---|---|---|
 | App CPU | 76.12 CPU-seconds in 30 seconds, or 253.74% of one core | The menu is CPU-bound; generated guest/runtime work is the first optimization target. |
 | Hot threads | TIDs 13132 and 13099 ran 29.77 s (99.2%) and 28.11 s (93.7%); a third thread ran 7.39 s (24.6%) | Resolve the two saturated guest-code paths before adding more scheduling experiments. |
+| Busy-wait paths | `sub_82E61E18` ring drain and `sub_82B56700` query wait account for 91.6% of the hottest thread's samples, about 27.3 CPU-seconds | These two D3D9 busy-wait loops are the primary optimization target. |
 | Callstacks | One hot thread is dominated by `libmain.so` guest functions; the other by pthread mutex lock/unlock plus ReXGlue global-critical-region/XObject paths | Separate generated-game cost from runtime lock/object overhead; the mutex-heavy thread is running, not idle-blocked. |
+| Work-queue kick A/B | `bl_workqueue_kick=false` was neutral/slightly worse: 76.790 versus 76.576 CPU-seconds; hot threads unchanged | This run used a mid-session override, which ReXGlue does not reload. Treat it as suspect/invalid, not evidence; do not change the kick default. |
 | System CPU | 52.67% non-idle across eight cores | Device-wide headroom exists, but the app already consumes about 2.54 cores. |
 | Menu cadence | 11.67 FPS, 85.8 ms mean frame time, 155.2 ms worst window | CPU reductions must improve or preserve cadence and worst-window behavior. |
 | Command processor | 21.0 ms CPU/frame, about 0.25 core at the measured cadence | Phase 1.2 command-thread waiting is secondary, not the primary menu bottleneck. |
@@ -23,7 +25,12 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
 
 ### Priority order
 
-1. **Attribute and reduce the saturated guest/runtime CPU paths.** Map the hot `libmain.so` addresses to generated functions, compare their callers and per-thread samples, and determine whether the lock-heavy path is guest kernel/object traffic, ReXGlue runtime contention, or a busy-wait policy. Preserve ordered fences, guest synchronization, and image correctness.
+1. **Use the accepted ring-gate candidate as the next runtime experiment, then re-baseline the
+   remaining mutex-heavy thread.** The ring gate produced a reproducible 20–21% Perfetto app CPU
+   reduction and removed the ring busy-wait, with neutral/better cadence. The query gate was
+   rejected because its wait stalled cadence. Complete gameplay-HUD/Bink/save-load validation
+   before any default promotion. After that, attribute the remaining mutex-heavy
+   `sub_82E6F1B8` worker path before changing synchronization policy.
 2. **Elevate generated-code and build work.** Phase 5.1 register localization and Phase 5.4 semantic-interposition/ThinLTO experiments are now higher priority than additional command-thread wait tuning. Each remains an isolated, default-preserving experiment with hook and correctness gates.
 3. **Measure the same hotspots at gameplay-HUD and during Bink.** MAIN MENU proves the current CPU ceiling but does not authorize a gameplay optimization. Capture matched CPU, frame, image, audio, and thermal evidence before changing generated code or runtime locks.
 4. **Keep caches focused on boot and first-use cost.** Phase 2 remains the boot/pipeline priority, but a warm cache cannot fix the measured steady-state guest CPU saturation by itself.
@@ -31,10 +38,60 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
 
 ### Immediate work items
 
-- [ ] Resolve the hot `libmain.so` addresses (`0x82E61E18`, `0x82E67CD8`, `0x82E68B08`, `0x82E6F1B8`, and `0x82E6EEF8`) to generated functions and callers using the matching APK/XEX/codegen identity.
-- [ ] Attribute the mutex-heavy thread's global-critical-region/XObject traffic to a specific guest or runtime path before changing lock policy.
+- [x] Resolve the hot `libmain.so` addresses (`0x82E61E18`, `0x82E67CD8`, `0x82E68B08`, `0x82E6F1B8`, and `0x82E6EEF8`) to generated functions and callers using the matching APK/XEX/codegen identity.
+- [x] Attribute the mutex-heavy thread to the `sub_82E6F1B8` work-queue worker and its global-critical-region/XObject path. The earlier `bl_workqueue_kick=false` A/B is suspect/invalid because its override was pushed after boot and ReXGlue does not reload it; do not change the kick default based on that result.
+- [x] Add a default-off adaptive bounded yield in `sub_82E67CD8` and screen it independently against the measured ring-drain CPU path.
+- [x] Add a separate default-off adaptive bounded yield in `sub_82E68B08` only after the ring-poll result is known.
 - [ ] Capture matched gameplay-HUD and Bink CPU profiles with `tools/profile_menu.sh` extended to those verified poses, or an equivalent state-driven harness.
 - [ ] Screen Phase 5.1 register localization and Phase 5.4 build/link variants against the measured per-thread CPU baseline, one variable at a time.
+
+### D3D9 adaptive busy-poll backoff
+
+`src/d3d9_poll_yield.cpp` wraps `sub_82E67CD8` and `sub_82E68B08` independently. Each hook
+runs the original guest poll first and reads only `ctx.r3`; a zero result is a completed wait,
+while a nonzero result is still busy. The hook never writes guest registers or memory.
+
+- `bl_d3d9_ring_poll_yield=false` gates `sub_82E67CD8`.
+- `bl_d3d9_query_poll_yield=false` gates `sub_82E68B08`.
+- `bl_d3d9_poll_yield_interval=16` is the busy-poll spin window (clamped to `1..4096`).
+  Each site has its own thread-local state. A zero result clears the spin counter, the 16-yield
+  burst counter, and the backoff index.
+- After the spin window, the policy performs a 16-yield burst, then sleeps 50, 100, 200, 400,
+  800, then 1000 us, saturating at the cap. A fresh window starts on the next busy run.
+- `rex::thread::MaybeYield()` supplies the host scheduler yield and memory barrier.
+- Bounded `[borderlands][d3d9 ring poll]` / `[borderlands][d3d9 query poll]` logs record yield
+  and backoff activation; both remain default-off.
+
+The spin window and backoff were chosen from upstream ReXGlue's 16-yield/50-1000 us shape
+(commit `ecf56926f2b2efcb1622205c2be230e7b5674f02`). The fixed endless-yield policy was replaced
+before the device campaign; `tests/tier_a_tests.cpp` was changed first and failed against the old
+boolean policy. It now covers cadence, completion reset, mid-burst reset, invalid/hot-reloaded
+intervals, the 4096 clamp without counter overflow, and the full backoff sequence.
+
+Screen one gate at a time with the other gate omitted (default false). The corrected tool cold-boots
+before applying the override, so the TOML is live when `title_watch.py` starts the app:
+
+```sh
+# Ring poll treatment; control omits --cvar/--value.
+python3 -B tools/menu_profile.py capture --serial 30c1f958 --duration 30 \
+  --cvar bl_d3d9_ring_poll_yield --value true --out /tmp/menu-ring-yield
+
+# Query poll treatment; run only after the ring result is known.
+python3 -B tools/menu_profile.py capture --serial 30c1f958 --duration 30 \
+  --cvar bl_d3d9_query_poll_yield --value true --out /tmp/menu-query-yield
+```
+
+Both gates remain default-off until independent device evidence passes the correctness and
+performance gates below. The 2026-11-26 campaign accepted the ring gate as a promising
+experimental candidate: reproducible 20–21% Perfetto app CPU reduction and neutral/better menu
+cadence, with ring busy-wait samples falling from 933 to 3–4. The query gate was rejected
+(FPS −3.2%, worst frame +5.2%, command CPU +7.4%) despite a 742→1 reduction in query
+busy-wait samples. Full per-arm numbers, screenshots, and guardrails are in
+[VALIDATION.md](VALIDATION.md#2026-11-26-corrected-override-lifecycle-and-adaptive-d3d9-backoff). The earlier mid-session override A/B in
+`/tmp/opencode/d3d9-ring-yield-ab-20261126-184338` is invalid: ReXGlue loads TOML only in
+`SetupEnvironment()`, so the treatment file was pushed after boot and the policy never activated
+(zero ring/query yield logs). The same invalid lifecycle invalidated the earlier
+`bl_workqueue_kick` A/B; that result is not evidence either.
 
 ### Measured-profile acceptance
 
@@ -135,6 +192,10 @@ python3 -B tools/test_menu_trace.py
 python3 -B tools/menu_profile.py preflight --serial 30c1f958
 ADB_SERIAL=30c1f958 TRACE_PROCESSOR=/path/to/trace_processor \
   tools/profile_menu.sh /tmp/menu-profile 30
+
+# One temporary runtime override; the original TOML is restored afterward.
+python3 -B tools/menu_profile.py capture --serial 30c1f958 --duration 30 \
+  --cvar bl_workqueue_kick --value false --out /tmp/menu-profile-treatment
 
 # Regenerate only when manifest/codegen inputs changed.
 android/codegen_goty.sh
@@ -706,7 +767,8 @@ Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T
 ## 17. Completion checklist
 
 - [x] 30-second MAIN MENU CPU/memory/GPU/thermal profile captured with repo tooling and recorded in `docs/VALIDATION.md`.
-- [ ] Saturated guest/runtime CPU paths attributed and reduced with paired menu, gameplay-HUD, and Bink evidence.
+- [ ] Ring-gate candidate: menu CPU/cadence gates pass; gameplay-HUD/Bink/save-load validation pending. Query gate rejected (cadence/command-CPU regression).
+- [ ] Active work-queue/runtime-lock CPU path measured and optimized only after task/lock attribution.
 - [x] Phase 0 baseline, device/patch provenance, performance/image verdict layer, no-fragment-stage inventory, and descriptor/upload counters captured.
 - [ ] Any observed no-fragment color pipeline is fixed and validated before async compilation.
 - [ ] Phase 1 scheduling/UI/audio/pacing changes validated or rejected with evidence.

@@ -4318,7 +4318,7 @@ Continues the entry above. Same device/build line, frameskip fast path.
 
 ## 2026-11-26: Android MAIN MENU system profile
 
-- **Repo tooling:** `tools/menu_profile.py` performs a no-boot Perfetto preflight, verifies MAIN MENU twice, captures scheduler/CPU-callstack/native-heap/GPU-memory/telemetry evidence, and restores the device TOML byte-for-byte. `tools/summarize_menu_profile.py`, `tools/summarize_menu_trace.py`, and `tools/profile_menu.sh` provide reproducible summaries and a one-command runner. Ten capture/parser/lifecycle tests and two trace-query tests pass.
+- **Repo tooling:** `tools/menu_profile.py` performs a no-boot Perfetto preflight, verifies MAIN MENU twice, captures scheduler/CPU-callstack/native-heap/GPU-memory/telemetry evidence, and restores the device TOML byte-for-byte. `tools/summarize_menu_profile.py`, `tools/summarize_menu_trace.py`, and `tools/profile_menu.sh` provide reproducible summaries and a one-command runner. Eleven capture/parser/lifecycle tests and two trace-query tests pass, including a fake-device temporary CVAR override that verifies effective config and byte-for-byte restoration.
 - **Capture:** `/tmp/opencode/menu-profile-repo-20261126-005751/capture` contains a 59,890,600-byte Perfetto trace (SHA-256 `95d60740d600eef5afd8c5af43262d3e4725b72b1b60718fe42833e50403b6c7`), seven raw telemetry samples, Android dumps, screenshots, and logcat. The installed APK SHA-256 matched `a8a3b541393b380df04feac5ddaeafe04d7e6ef2ed7df0556623edf193b432cb`. MAIN MENU was classified twice before capture and again after capture; both screenshots were visually checked.
 - **Analysis window:** the requested first 30.000 seconds (`17:59:08`–`17:59:38` device time) are valid. The initial collector caught up missed sample slots and extended raw telemetry to 72.465 seconds; the scheduler no longer catches up missed slots, and the report crops this evidence to the requested window rather than rebooting.
 - **CPU:** the app consumed 76.12 CPU-seconds in 30 seconds (253.74% of one core). TIDs 13132 and 13099 ran 29.77 s (99.2%) and 28.11 s (93.7%); the third hot thread ran 7.39 s (24.6%). The first two are guest-code threads; the second's leaf samples are dominated by pthread mutex lock/unlock and ReXGlue global-critical-region/XObject paths. Trace-measured system non-idle CPU was 52.67% of eight cores. Engine logs averaged 11.67 FPS, 85.8 ms mean frame time, 155.2 ms worst window, and 21.0 ms command-processor CPU per frame.
@@ -4326,3 +4326,94 @@ Continues the entry above. Same device/build line, frameskip fast path.
 - **Thermal/stability:** battery temperature stayed at 27–28 C, while CPU thermal zones reached 83.0 C. Android Thermal Status remained 0 before and after, with no throttling status. The 30-second log window contained no `MISSING_FUNC`, device-loss, fatal-signal, or command-ring-overflow marker.
 - **Trace caveats:** Perfetto reported 26 ftrace setup errors because the device lacks `android.hardware.atrace@1.0::IAtraceDevice`; scheduler, CPU samples, heapprofd, and GPU-memory data are present. Three remote-pread unwind errors left some frames unknown. Trace Processor and heapprofd themselves consumed measurable CPU, so this is a profiled-menu characterization, not an unperturbed FPS baseline.
 - **Status:** no guest CVAR was changed; `gpu_command_wait_untimed` and `perf_baseline` remain default-off. The app was stopped and the original TOML SHA-256 `b8dbce0b935a6a344009e7f29294cf9c613f51204665422a0e5bc11436e5ef99` was restored and verified. No Phase 1.2 performance result is promoted.
+
+## 2026-11-26: MAIN MENU CPU hotspot attribution
+
+- **Generated-function mapping:** the hot `libmain.so` symbols map directly to generated guest code. `sub_82E61E18` is a ring-drain loop at `generated/default/borderlands_recomp.229.cpp:21814`; it repeatedly calls `sub_82E67CD8`, the D3D9 read-pointer/progress poll at `generated/default/borderlands_recomp.239.cpp:21246`, until the ring catches up. `sub_82B56700` is a second busy-wait wrapper at `generated/default/borderlands_recomp.234.cpp:15181`; it repeatedly calls `sub_82E68B08` at `generated/default/borderlands_recomp.138.cpp:21769` until a query returns zero. The D3D9 identity of `sub_82E67CD8` was already established in `docs/ANDROID_BORDERLANDS2_COMPLETION_PLAN.md:102`.
+- **Sample concentration:** in the first 30 seconds, 1,687 of 2,976 samples on the hottest thread (56.7%) were under `sub_82E61E18`, and 1,040 samples (35.0%) were under `sub_82B56700`. Together these two busy-wait paths account for **91.6%** of that thread's samples, about **27.3 CPU-seconds** or roughly **36% of total app CPU**.
+- **Work-queue thread:** the second hot thread runs `sub_82E6F1B8` (`generated/default/borderlands_recomp.182.cpp:21314`), a worker loop around `KeWaitForSingleObject`, event reset/set, task scheduling, and `sub_82E6EEF8` (`generated/default/borderlands_recomp.171.cpp:21907`). Its leaf samples are dominated by pthread mutex lock/unlock, ReXGlue global-critical-region, XObject retain/release, and object-table lookup. This is active worker/runtime work, not a thread idle-blocked for the whole window.
+- **Work-queue kick A/B SUSPECT/INVALID (2026-11-26, reinterpretation):** `bl_workqueue_kick` defaults true at `src/borderlands_cvars.cpp:96` and signals event `0x400088CC` for the known `sub_82E6F1B8` caller at `src/xam_mount_shadow.cpp:101`. A fresh control/treatment pair at `/tmp/opencode/menu-workqueue-kick-ab-20261126-182635` tested default true versus false. Control used 76.576 CPU-seconds and treatment 76.790 (+0.28%); the two hot threads were 29.719/27.941 s versus 29.720/27.832 s. FPS changed 11.58 → 11.55 and command CPU 20.90 → 21.37 ms/frame. Both arms remained visually correct MAIN MENU with no fatal/device-loss marker, and the treatment TOML was restored. The hook fired once before the treatment override and did not fire during the treatment capture. Because the override was applied after `SetupEnvironment()`, ReXGlue did not reload the TOML and the treatment never took effect. The neutral result is therefore **not evidence** and the kick default remains unchanged; a valid rerun requires the corrected cold-boot override lifecycle.
+- **Next experiments, in order:** (1) gameplay-HUD, Bink, and save/load validation of the accepted ring-gate candidate; (2) if promoted, re-baseline the remaining mutex-heavy `sub_82E6F1B8` path; (3) test a lower host read-pointer publication floor than the current 32 words at `tools/rexglue-sdk-android/src/graphics/command_processor.cpp:820`, measuring cache-line cost against reduced guest spin; (4) instrument work-queue task callbacks and global-lock hold time before changing synchronization policy. The query-gate policy remains open; do not promote it without a different wait policy.
+- **Status:** the primary menu CPU cost is now attributed to two D3D9 busy-wait loops plus an active work-queue/runtime-lock path. `bl_workqueue_kick` remains unchanged. No CPU optimization is promoted yet.
+
+### 2026-11-26: corrected override lifecycle and adaptive D3D9 backoff
+
+**Invalid mid-session evidence (superseded).** The first ring-yield A/B
+(`/tmp/opencode/d3d9-ring-yield-ab-20261126-184338`) pushed the treatment TOML after the app
+booted. ReXGlue loads TOML only in `SetupEnvironment()`, so the treatment never activated; its
+logcat contains zero `d3d9 ring poll` or `d3d9 query poll` lines. The earlier
+`bl_workqueue_kick` A/B (`/tmp/opencode/menu-workqueue-kick-ab-20261126-182635`) used the same
+flawed lifecycle and is suspect/invalid; its neutral result is not evidence. Neither result is
+used for promotion.
+
+**Corrected tool lifecycle.** `tools/menu_profile.py capture --cvar` now:
+1. pulls and hashes the original device TOML;
+2. writes, pushes, pulls, and verifies the effective override TOML;
+3. force-stops and cold-starts the app;
+4. runs `tools/title_watch.py` to reach the title card and then verifies MAIN MENU twice;
+5. captures 30 s of telemetry/Perfetto with MAIN MENU verified before and after;
+6. force-stops the app and restores the original TOML byte-for-byte on success and failure.
+
+`tools/test_menu_profile.py` adds red-first fake-device lifecycle tests that fail on the old
+mid-session order. The passing tests assert push effective TOML precedes `am start`, title
+navigation, and menu verification, and that a verification failure still restores the original
+TOML and stops the app. The no-override path keeps its already-running-menu behavior. Build
+`08bb8d77…` includes the adaptive hooks.
+
+**Adaptive backoff.** Each gate calls the original poll first. A zero result resets the
+thread-local spin counter, 16-yield burst counter, and backoff index. A nonzero result consumes
+the configured spin window (default 16, clamped 1..4096), then performs 16
+`rex::thread::MaybeYield()` calls, then sleeps 50, 100, 200, 400, 800, and 1000 us in sequence.
+The first 20 actions per site are logged bounded; the ring log shows
+`backoff sleep 50 us after the 16-yield burst`. Both ring treatments activated and the query
+treatment activated once. Neither gate is default-enabled.
+
+**Device campaign (device `30c1f958`, `M2102K1AC`, Adreno 660).** APKs
+`08bb8d778dbbb057855d8233a958df938381c9cabd9ad793af85bd3c932059f3`,
+packaged `libmain.so` `435a21ec…926d76`, `librexgpu-xenos.so` `2bdd460c…7868be`,
+`librexruntime.so` `d36c95ff…285294`. Original TOML
+`b8dbce0b935a6a344009e7f29294cf9c613f51204665422a0e5bc11436e5ef99` was restored and verified
+after every run. Evidence:
+`/tmp/opencode/d3d9-adaptive-control-*`, `ring-*`, `query-*`, `control2-*`, `ring2-*`.
+Every capture contains `menu_before_profile.png` and `menu_after_profile.png`; all five arms
+classified `main_menu` before and after capture. The ring/query pair is separated by menu
+animation, so no deterministic cross-run image identity is claimed.
+
+| Arm | Perfetto app CPU | Telemetry CPU | Remaining poll thread | Work-queue/mutex thread | FPS | Mean frame | Worst | Command CPU | PSS | GPU | Threads | Battery | Max CPU zone | Fatal |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Control 1 (no override) | 76.42 s / 254.74% | 88.01 s / 256.05% | 29.83 s / 99.4% | 28.02 s / 93.4% | 11.52 | 86.9 ms | 159.2 ms | 21.03 ms | 2010.0→1996.0 MiB | 1188.6→1193.9 MiB | 64 | 27–28 C | 83.3 C | 0 |
+| Ring 1 (`bl_d3d9_ring_poll_yield=true`) | 60.16 s / 200.53% | 70.71 s / 205.13% | 12.92 s / 43.1% | 27.74 s / 92.5% | 11.47 | 87.3 ms | 158.4 ms | 21.17 ms | 2015.1→2004.3 MiB | 1190.2→1191.5 MiB | 66 | 30–31 C | 83.0 C | 0 |
+| Query 1 (`bl_d3d9_query_poll_yield=true`) | 67.17 s / 223.90% | 77.37 s / 225.98% | 19.38 s / 64.6% | 27.58 s / 91.9% | 11.15 | 89.7 ms | 167.5 ms | 22.58 ms | 2016.4→2005.4 MiB | 1191.7→1192.7 MiB | 65 | 33–34 C | 80.0 C | 0 |
+| Control 2 (no override) | 77.20 s / 257.32% | 90.28 s / 257.35% | 29.77 s / 99.2% | 28.00 s / 93.3% | 11.02 | 90.8 ms | 147.0 ms | 22.55 ms | 2013.9→2000.9 MiB | 1188.5→1189.0 MiB | 65 | 35 C | 82.3 C | 0 |
+| Ring 2 (`bl_d3d9_ring_poll_yield=true`) | 61.59 s / 205.30% | 71.91 s / 205.58% | 13.16 s / 43.9% | 27.72 s / 92.4% | 11.18 | 89.7 ms | 134.8 ms | 22.92 ms | 2015.5→2007.2 MiB | 1190.2→1197.7 MiB | 65 | 34 C | 78.3 C | 0 |
+
+Thread columns are Perfetto scheduler CPU for the named logical thread; FPS/frame/command are
+engine log windows; PSS/GPU/thread count are `/proc` and `dumpsys` samples. The remaining poll
+thread is the poll whose gate is off: controls and query 1 show the ring poll, while ring 1/2
+show the query poll because the ring gate is enabled.
+
+**Busy-wait samples (Perfetto leaf samples).** Control 1: ring poll 933, ring drain
+`sub_82E61E18` 720, query poll 742, query wait 193. Ring 1: ring poll 4, ring drain 1, query
+poll 726, query wait 196. Query 1: ring poll 926, ring drain 625, query poll 1, query wait 0.
+Control 2: ring poll 933, ring drain 740, query poll 708, query wait 204. Ring 2: ring poll 3,
+ring drain 1, query poll 706, query wait 206. The ring gate removed the ring busy-wait while
+leaving the query path alone; the query gate removed the query busy-wait while leaving the ring
+path alone. This is the expected independent-gate behavior.
+
+**Verdict.**
+- **Ring gate — promising, kept default-off.** Reproducible −20.1% to −21.3% Perfetto app CPU
+  and −19.7% to −20.3% telemetry CPU. Ring busy-wait samples dropped from 933 to 4 (99.6%),
+  FPS was neutral in the first pair and +1.4% in the counterbalanced second pair, worst frame was
+  neutral or better, and there were no fatal/device-loss markers. The first pair showed
+  64→66 threads; the counterbalanced second pair was 65→65, so the +2 was not reproducible.
+  Command CPU rose +0.7% then +1.6%, a small regression not material to the cadence guardrails.
+  Screenshots were verified as MAIN MENU in every run; the two runs are separated by menu
+  animation, so a deterministic cross-run image identity was not claimed.
+- **Query gate — rejected.** It removed 742→1 query busy-wait samples and reduced app CPU by
+  12.1%, but FPS fell 11.52→11.15 (−3.2%), worst frame rose 159.2→167.5 ms (+5.2%), mean frame
+  rose +3.2%, and command CPU rose +7.4%. The query poll appears to be a synchronization wait;
+  yielding it delayed ring progress and cadence. Keep it default-off and do not promote without
+  a different policy (for example, longer spin or ring-gated query waits).
+- **Promotion status:** the ring gate is the accepted experimental candidate. It remains
+  default-off; promotion still requires accepted gameplay-HUD and Bink evidence plus save/load
+  validation, per the plan. No gate is enabled by default.
