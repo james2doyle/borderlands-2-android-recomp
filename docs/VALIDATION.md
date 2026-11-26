@@ -4335,10 +4335,12 @@ Continues the entry above. Same device/build line, frameskip fast path.
 - **Work-queue kick A/B SUSPECT/INVALID (2026-11-26, reinterpretation):** `bl_workqueue_kick` defaults true at `src/borderlands_cvars.cpp:96` and signals event `0x400088CC` for the known `sub_82E6F1B8` caller at `src/xam_mount_shadow.cpp:101`. A fresh control/treatment pair at `/tmp/opencode/menu-workqueue-kick-ab-20261126-182635` tested default true versus false. Control used 76.576 CPU-seconds and treatment 76.790 (+0.28%); the two hot threads were 29.719/27.941 s versus 29.720/27.832 s. FPS changed 11.58 → 11.55 and command CPU 20.90 → 21.37 ms/frame. Both arms remained visually correct MAIN MENU with no fatal/device-loss marker, and the treatment TOML was restored. The hook fired once before the treatment override and did not fire during the treatment capture. Because the override was applied after `SetupEnvironment()`, ReXGlue did not reload the TOML and the treatment never took effect. The neutral result is therefore **not evidence** and the kick default remains unchanged; a valid rerun requires the corrected cold-boot override lifecycle.
 - **Next experiments, in order:** (1) Bink and save/load validation of the accepted ring-gate
   candidate; gameplay-HUD validation is complete with neutral/better cadence and no significant FPS
-  gain. (2) If promoted, re-baseline the remaining mutex-heavy `sub_82E6F1B8` path. (3) Test a lower
-  host read-pointer publication floor than the current 32 words at
+  gain. (2) Confirm the no-kick work-queue candidate with a four-pair campaign and Bink/save-load;
+  it removes the work-queue thread from the hot table but is not default-promoted. (3) If promoted,
+  re-baseline the remaining mutex-heavy `sub_82E6F1B8` path. (4) Test a lower host read-pointer
+  publication floor than the current 32 words at
   `tools/rexglue-sdk-android/src/graphics/command_processor.cpp:820`, measuring cache-line cost
-  against reduced guest spin. (4) Instrument work-queue task callbacks and global-lock hold time
+  against reduced guest spin. (5) Instrument work-queue task callbacks and global-lock hold time
   before changing synchronization policy. The query-gate policy remains open; do not promote it
   without a different wait policy.
 - **Status:** the primary menu CPU cost is now attributed to two D3D9 busy-wait loops plus an active work-queue/runtime-lock path. `bl_workqueue_kick` remains unchanged. No CPU optimization is promoted yet; the ring gate is gameplay-HUD validated with no regression but remains default-off.
@@ -4452,6 +4454,42 @@ path alone. This is the expected independent-gate behavior.
   worst-frame time. The diagnostic `gp_60s.png` pair 2 comparison failed its thresholds (MAE 14.34,
   dhash 12; RMSE 22.07); diagnostics are not a promotion gate, and it is recorded as a caution.
   The ring gate remains default-off; Bink and save/load are still unvalidated.
+
+### 2026-11-26: work-queue kick attribution (completed)
+
+**Finding.** The hot work-queue thread's CPU was the every-wait `0x400088CC` pre-signal in
+`bl_workqueue_kick`, not the mutex/lock path itself. With the kick off, the work-queue thread
+disappears from the hot-thread table on MAIN MENU: app CPU falls from 76.42 s to 48.95 s in
+30 s, and the ring-drain thread remains at 29.84 s. This matches the completion-plan note that
+the every-wait kick "forfeits the guest's 0x102-timeout work branch".
+
+**Menu evidence.** Cold-boot capture with `bl_workqueue_kick=false` (`ring` gate off): app CPU
+48.95 s / 163.16% of one core; hottest TID 14493 ring drain 29.84 s (99.5%); second thread
+14378 at 6.91 s (23.0%). The control's work-queue thread TID 9589 ran 28.02 s (93.4%). MAIN MENU
+was verified before and after capture; no fatal or device-loss marker. Evidence:
+`/tmp/opencode/workqueue-kick-false-menu`.
+
+**Gameplay-HUD A/B.** `ab_test.py --cvar bl_workqueue_kick --treatment-value false --target
+gameplay-hud --gp-times "30 60" --duration 150 --pairs 2` on the same `08bb8d77…` APK. Control
+`be2b0084…`, treatment `935f3a9e…`; only `bl_workqueue_kick` differs. All four runs passed title,
+MAIN MENU, class select, confirm character, post-confirm, and gameplay HUD (2/2 each).
+
+| Pair | Arm | FPS | Mean frame | Worst frame | Command CPU |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | Control | 12.28 | 81.41 ms | 126.6 ms | 22.45 ms |
+| 1 | Treatment | 14.38 | 69.57 ms | 108.1 ms | 17.08 ms |
+| 2 | Treatment | 13.65 | 73.27 ms | 115.4 ms | 18.60 ms |
+| 2 | Control | 11.94 | 83.75 ms | 155.5 ms | 24.08 ms |
+
+**Verdict.** Correctness pass. Required `confirm_char.png` images pass in both pairs
+(MAE 0.39 and 1.04; dhash 1 and 1). Performance is **improved**: mean frame −13.53%, command CPU
+−23.34%, worst frame −20.20% (all inside/within the configured guardrails). Screen verdict
+`eligible_for_confirmation`. The diagnostic `gp_60s.png` comparisons fail in both pairs
+(MAE 28.50 and 17.64; dhash 15 and 10; diagnostics are not a gate). This is the largest CPU win
+found so far and removes the work-queue thread from the hot table. The no-kick arm is the
+candidate, but it is not default-promoted: the verdict note requires a four-pair confirmation
+campaign, and Bink and save/load remain unvalidated. Evidence:
+`/tmp/opencode/workqueue-kick-false-ab-20261126T203118Z`.
 
 - **Promotion status:** the ring gate is the accepted experimental candidate and has now passed a
   gameplay-HUD correctness/no-regression check. It remains default-off and is not an FPS

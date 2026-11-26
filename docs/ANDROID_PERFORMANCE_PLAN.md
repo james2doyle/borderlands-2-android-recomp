@@ -1,6 +1,6 @@
 # Android Borderlands 2 Performance Improvement Plan
 
-- **Status:** Phase 0 complete; the 2026-11-26 MAIN MENU profile identifies generated guest/runtime CPU as the primary current bottleneck. Phase 1.2 remains default-off after a rejected ABBA and an inconclusive reliability smoke. The adaptive D3D9 ring-poll backoff is a default-off candidate with a reproducible menu CPU win and neutral/better cadence; it has now passed gameplay-HUD correctness/no-regression validation (mean frame −3.54% median, worst frame −7.99%, command CPU −7.54%) but is not an FPS improvement. The query-poll backoff is rejected. Neither is promoted; Bink and save/load remain outstanding.
+- **Status:** Phase 0 complete; the 2026-11-26 MAIN MENU profile identifies generated guest/runtime CPU as the primary current bottleneck. Phase 1.2 remains default-off after a rejected ABBA and an inconclusive reliability smoke. The adaptive D3D9 ring-poll backoff is a default-off candidate with a reproducible menu CPU win and neutral/better cadence; it has now passed gameplay-HUD correctness/no-regression validation (mean frame −3.54% median, worst frame −7.99%, command CPU −7.54%) but is not an FPS improvement. The every-wait `bl_workqueue_kick` pre-signal is a large CPU regression: disabling it removes the work-queue thread from the hot table and improves gameplay-HUD mean frame −13.53%, command CPU −23.34%, worst frame −20.20%, but it remains a candidate pending Bink/save-load and a four-pair confirmation. The query-poll backoff is rejected. No gate is promoted; Bink and save/load remain outstanding.
 - **Date:** 2026-11-26
 - **Target:** Android arm64 Borderlands 2 on the local ReXGlue 0.10.0 Android fork.
 - **Reference device:** `30c1f958` (`M2102K1AC` / `mars`, Adreno 660, Mesa Turnip `git-b00479181d`). Campaigns use whichever device is currently connected, but its serial, model, GPU, and driver identity must be recorded and must not change within a campaign.
@@ -25,13 +25,12 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
 
 ### Priority order
 
-1. **Finish the ring gate's remaining validation gates, then re-baseline the remaining mutex-heavy
-   thread.** The ring gate has a reproducible menu CPU win and passes gameplay-HUD
-   correctness/no-regression validation (mean frame −3.54% median, worst frame −7.99%, command CPU
-   −7.54%), but it is not an FPS improvement and stays default-off. Bink and save/load are still
-   required before promotion. After those gates, attribute the remaining mutex-heavy
-   `sub_82E6F1B8` worker path before changing synchronization policy. The query gate was rejected
-   because its wait stalled cadence.
+1. **Confirm the no-kick work-queue candidate and finish the ring gate's remaining gates.** The
+   every-wait `0x400088CC` kick, not the mutex path, was the work-queue cost: disabling it removes
+   the work-queue thread from the hot table and improves gameplay-HUD mean frame −13.53%, command
+   CPU −23.34%, worst frame −20.20%. Keep `bl_workqueue_kick` default true until Bink/save-load and
+   a four-pair confirmation. The ring gate is gameplay-HUD validated with no regression and
+   remains default-off. The query gate was rejected because its wait stalled cadence.
 2. **Elevate generated-code and build work.** Phase 5.1 register localization and Phase 5.4 semantic-interposition/ThinLTO experiments are now higher priority than additional command-thread wait tuning. Each remains an isolated, default-preserving experiment with hook and correctness gates.
 3. **Validate every gameplay claim before promotion.** MAIN MENU proves the current CPU ceiling
    but does not authorize a gameplay optimization. For each candidate, capture matched Bink and
@@ -46,6 +45,7 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
 - [x] Attribute the mutex-heavy thread to the `sub_82E6F1B8` work-queue worker and its global-critical-region/XObject path. The earlier `bl_workqueue_kick=false` A/B is suspect/invalid because its override was pushed after boot and ReXGlue does not reload it; do not change the kick default based on that result.
 - [x] Add a default-off adaptive bounded yield in `sub_82E67CD8` and screen it independently against the measured ring-drain CPU path.
 - [x] Add a separate default-off adaptive bounded yield in `sub_82E68B08` only after the ring-poll result is known.
+- [x] Attribute the hot `0x400088CC` work-queue thread to the every-wait `bl_workqueue_kick` pre-signal. Disabling the kick removes the thread from the hot table; the no-kick arm is a candidate pending Bink/save-load and a four-pair confirmation. Keep the default true.
 - [x] Capture matched gameplay-HUD CPU profiles with `tools/ab_test.py --target gameplay-hud`; the ring gate passed correctness and no-regression validation (2/2 pairs, no significant FPS gain).
 - [ ] Capture matched Bink and save/load profiles with an equivalent state-driven harness; both remain promotion gates.
 - [ ] Screen Phase 5.1 register localization and Phase 5.4 build/link variants against the measured per-thread CPU baseline, one variable at a time.
@@ -780,7 +780,8 @@ Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T
 - [x] Ring-gate candidate: menu CPU/cadence gates pass; gameplay-HUD correctness/no-regression validation complete (2/2 pairs, mean frame no regression, command CPU −7.54%, worst frame −7.99%); not an FPS improvement.
 - [ ] Ring-gate Bink and save/load validation remains pending before any default promotion.
 - [ ] Query gate rejected (cadence/command-CPU regression).
-- [ ] Active work-queue/runtime-lock CPU path measured and optimized only after task/lock attribution.
+- [x] Work-queue/runtime-lock path attributed: the every-wait `0x400088CC` kick, not the mutex, is the cost; no-kick improves gameplay-HUD 13.5% mean frame / 23.3% command CPU but remains pending Bink/save-load and confirmation.
+- [ ] Confirm the no-kick work-queue default after Bink/save-load and a four-pair confirmation.
 - [x] Phase 0 baseline, device/patch provenance, performance/image verdict layer, no-fragment-stage inventory, and descriptor/upload counters captured.
 - [ ] Any observed no-fragment color pipeline is fixed and validated before async compilation.
 - [ ] Phase 1 scheduling/UI/audio/pacing changes validated or rejected with evidence.
