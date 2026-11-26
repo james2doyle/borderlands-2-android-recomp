@@ -184,3 +184,26 @@ cmake --build tools/rexglue-sdk-android/out/build/linux-amd64 \
 ```
 
 Rebuild `librexruntime.so`, `librexgpu-xenos.so`, `libmain.so`, and the APK after applying it.
+
+## Phase 1 command-thread wait (13, apply after 12)
+
+`13-command-processor-wait.patch` synchronizes command-processor callbacks, signals the work event on every platform, and adds init-only `gpu_command_wait_untimed` / `gpu_command_wait_spin_count` controls. Defaults preserve the existing timed/spinning path; treatment uses an untimed event wait from the first idle iteration. Header-only queue, wake-predicate, and wait-policy tests run in `tests/perf_policy_tests.cpp`.
+
+```sh
+sdk=${REXSDK_DIR:-tools/rexglue-sdk-android}
+patch --dry-run --forward --fuzz=0 -d "$sdk" -p1 \
+  < android/patches/13-command-processor-wait.patch
+patch --forward --fuzz=0 -d "$sdk" -p1 \
+  < android/patches/13-command-processor-wait.patch
+```
+
+Offline checks:
+
+```sh
+bash tools/run_perf_policy_tests.sh --benchmark
+CXX=clang++ SANITIZE=thread bash tools/run_perf_policy_tests.sh
+cmake --build tools/rexglue-sdk-android/out/build/linux-amd64 \
+  --target rexgpu-xenos --config Release -j2
+```
+
+Rebuild `librexruntime.so`, `librexgpu-xenos.so`, `libmain.so`, and the APK after applying it.

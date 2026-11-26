@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <rex/core/performance_baseline.h>
+#include <rex/graphics/command_processor_work.h>
 #include <rex/graphics/pipeline/shader/published_value.h>
 #include <rex/graphics/vulkan/cache_file.h>
 #include <rex/graphics/vulkan/pipeline_admission.h>
@@ -288,6 +289,92 @@ void TestBaselineSampleCap() {
   CHECK(samples.back() == 19.0);
 }
 
+void TestCommandProcessorCallbackQueue() {
+  rex::graphics::CommandProcessorCallbackQueue queue;
+  CHECK(queue.Empty());
+  int value = 0;
+  queue.Push([&value]() { value = 1; });
+  queue.Push([&value]() { value = value * 10 + 2; });
+  CHECK(!queue.Empty());
+  auto first = queue.Pop();
+  CHECK(static_cast<bool>(first));
+  if (first) {
+    first();
+  }
+  auto second = queue.Pop();
+  CHECK(static_cast<bool>(second));
+  if (second) {
+    second();
+  }
+  CHECK(value == 12);
+  CHECK(queue.Empty());
+  CHECK(!static_cast<bool>(queue.Pop()));
+}
+
+void TestConcurrentCommandProcessorCallbacks() {
+  rex::graphics::CommandProcessorCallbackQueue queue;
+  constexpr int kCallbackCount = 20000;
+  std::atomic<int> sum{0};
+  std::thread producer([&queue, &sum]() {
+    for (int i = 0; i < kCallbackCount; ++i) {
+      queue.Push([&sum, i]() { sum.fetch_add(i, std::memory_order_relaxed); });
+    }
+  });
+  std::thread consumer([&queue]() {
+    for (int i = 0; i < kCallbackCount; ++i) {
+      while (true) {
+        auto callback = queue.Pop();
+        if (callback) {
+          callback();
+          break;
+        }
+        std::this_thread::yield();
+      }
+    }
+  });
+  producer.join();
+  consumer.join();
+  CHECK(queue.Empty());
+  CHECK(sum.load(std::memory_order_relaxed) == kCallbackCount * (kCallbackCount - 1) / 2);
+}
+
+void TestCommandProcessorWaitPolicy() {
+  const rex::graphics::CommandProcessorWaitPolicy defaults;
+  CHECK(!defaults.untimed);
+  CHECK(defaults.spin_count == 500);
+  CHECK(!defaults.ShouldBlock(0));
+  CHECK(!defaults.ShouldBlock(500));
+  CHECK(defaults.ShouldBlock(501));
+  CHECK(defaults.ShouldYield());
+  CHECK(defaults.WaitTimeout() == std::chrono::milliseconds(5));
+
+  const rex::graphics::CommandProcessorWaitPolicy treatment{true, 0};
+  CHECK(treatment.untimed);
+  CHECK(treatment.ShouldBlock(0));
+  CHECK(!treatment.ShouldYield());
+  CHECK(treatment.WaitTimeout() == std::chrono::milliseconds::max());
+
+  const rex::graphics::CommandProcessorWaitPolicy custom{false, 2};
+  CHECK(!custom.ShouldBlock(2));
+  CHECK(custom.ShouldBlock(3));
+
+  const rex::graphics::CommandProcessorWaitPolicy wait_first{false, 0};
+  CHECK(!wait_first.ShouldBlock(0));
+  CHECK(wait_first.ShouldBlock(1));
+  CHECK(wait_first.ShouldYield());
+  CHECK(wait_first.WaitTimeout() == std::chrono::milliseconds(5));
+}
+
+void TestCommandProcessorWorkPredicate() {
+  using rex::graphics::HasCommandProcessorWork;
+  using rex::graphics::kCommandProcessorInvalidWriteIndex;
+  CHECK(!HasCommandProcessorWork(true, false, 7, 7));
+  CHECK(HasCommandProcessorWork(true, false, 8, 7));
+  CHECK(HasCommandProcessorWork(true, true, 7, 7));
+  CHECK(HasCommandProcessorWork(false, false, 7, 7));
+  CHECK(!HasCommandProcessorWork(true, false, kCommandProcessorInvalidWriteIndex, 7));
+}
+
 void BenchmarkCacheRecords() {
   constexpr size_t kRecordCount = 200000;
   std::vector<TestRecord> records;
@@ -419,6 +506,10 @@ int main(int argc, char** argv) {
   TestConcurrentPublication();
   TestBaselineSampleSummaries();
   TestBaselineSampleCap();
+  TestCommandProcessorCallbackQueue();
+  TestConcurrentCommandProcessorCallbacks();
+  TestCommandProcessorWaitPolicy();
+  TestCommandProcessorWorkPredicate();
 
   std::filesystem::remove_all(directory, ec);
   std::printf("%d passed, %d failed\n", g_passed, g_failed);

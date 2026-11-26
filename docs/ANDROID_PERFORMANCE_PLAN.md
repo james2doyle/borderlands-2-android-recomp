@@ -1,18 +1,58 @@
 # Android Borderlands 2 Performance Improvement Plan
 
-- **Status:** Phase 0 baseline and instrumentation complete; optimization phases have not started.
-- **Date:** 2026-11-25
+- **Status:** Phase 0 complete; the 2026-11-26 MAIN MENU profile identifies generated guest/runtime CPU as the primary current bottleneck. Phase 1.2 remains default-off after a rejected ABBA and an inconclusive reliability smoke.
+- **Date:** 2026-11-26
 - **Target:** Android arm64 Borderlands 2 on the local ReXGlue 0.10.0 Android fork.
 - **Reference device:** `30c1f958` (`M2102K1AC` / `mars`, Adreno 660, Mesa Turnip `git-b00479181d`). Campaigns use whichever device is currently connected, but its serial, model, GPU, and driver identity must be recorded and must not change within a campaign.
+
+## 0. Measured performance profile — current priority
+
+The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used the installed APK SHA-256 `a8a3b541393b380df04feac5ddaeafe04d7e6ef2ed7df0556623edf193b432cb`, left `gpu_command_wait_untimed` and `perf_baseline` default-off, verified MAIN MENU before and after capture, and restored the device TOML byte-for-byte. Full evidence is in [VALIDATION.md](VALIDATION.md#2026-11-26-android-main-menu-system-profile).
+
+| Area | Measured result | Planning consequence |
+|---|---|---|
+| App CPU | 76.12 CPU-seconds in 30 seconds, or 253.74% of one core | The menu is CPU-bound; generated guest/runtime work is the first optimization target. |
+| Hot threads | TIDs 13132 and 13099 ran 29.77 s (99.2%) and 28.11 s (93.7%); a third thread ran 7.39 s (24.6%) | Resolve the two saturated guest-code paths before adding more scheduling experiments. |
+| Callstacks | One hot thread is dominated by `libmain.so` guest functions; the other by pthread mutex lock/unlock plus ReXGlue global-critical-region/XObject paths | Separate generated-game cost from runtime lock/object overhead; the mutex-heavy thread is running, not idle-blocked. |
+| System CPU | 52.67% non-idle across eight cores | Device-wide headroom exists, but the app already consumes about 2.54 cores. |
+| Menu cadence | 11.67 FPS, 85.8 ms mean frame time, 155.2 ms worst window | CPU reductions must improve or preserve cadence and worst-window behavior. |
+| Command processor | 21.0 ms CPU/frame, about 0.25 core at the measured cadence | Phase 1.2 command-thread waiting is secondary, not the primary menu bottleneck. |
+| Memory | PSS 2,063,351 → 2,035,567 KiB at +19.8 s; RSS +8.9 MiB by +30.1 s; native heap flat at 373.4 MiB; 65 threads throughout | The footprint is high but stable; no 30-second leak is evidenced. |
+| GPU memory | Perfetto counter constant at 1,246,208,000 bytes; later dumpsys value +8.5 MiB over the longer raw capture | Treat GPU memory as a guardrail, not the current optimization lead. |
+| Thermal/stability | Battery 27–28 C, CPU zones up to 83 C, Thermal Status 0; no missing-function, device-loss, fatal, or ring-overflow marker | No immediate stability failure, but sustained-load thermal behavior remains a gate. |
+
+### Priority order
+
+1. **Attribute and reduce the saturated guest/runtime CPU paths.** Map the hot `libmain.so` addresses to generated functions, compare their callers and per-thread samples, and determine whether the lock-heavy path is guest kernel/object traffic, ReXGlue runtime contention, or a busy-wait policy. Preserve ordered fences, guest synchronization, and image correctness.
+2. **Elevate generated-code and build work.** Phase 5.1 register localization and Phase 5.4 semantic-interposition/ThinLTO experiments are now higher priority than additional command-thread wait tuning. Each remains an isolated, default-preserving experiment with hook and correctness gates.
+3. **Measure the same hotspots at gameplay-HUD and during Bink.** MAIN MENU proves the current CPU ceiling but does not authorize a gameplay optimization. Capture matched CPU, frame, image, audio, and thermal evidence before changing generated code or runtime locks.
+4. **Keep caches focused on boot and first-use cost.** Phase 2 remains the boot/pipeline priority, but a warm cache cannot fix the measured steady-state guest CPU saturation by itself.
+5. **Retain memory and thermal guardrails.** Reject changes that grow PSS/GPU allocation, thread count, or sustained skin temperature materially; do not trade stability for a small CPU win.
+
+### Immediate work items
+
+- [ ] Resolve the hot `libmain.so` addresses (`0x82E61E18`, `0x82E67CD8`, `0x82E68B08`, `0x82E6F1B8`, and `0x82E6EEF8`) to generated functions and callers using the matching APK/XEX/codegen identity.
+- [ ] Attribute the mutex-heavy thread's global-critical-region/XObject traffic to a specific guest or runtime path before changing lock policy.
+- [ ] Capture matched gameplay-HUD and Bink CPU profiles with `tools/profile_menu.sh` extended to those verified poses, or an equivalent state-driven harness.
+- [ ] Screen Phase 5.1 register localization and Phase 5.4 build/link variants against the measured per-thread CPU baseline, one variable at a time.
+
+### Measured-profile acceptance
+
+- Reproduce the 30-second MAIN MENU profile after each candidate change with the same APK/driver/config identity and `tools/profile_menu.sh`.
+- Require a paired reduction in app CPU and the two saturated threads, with no material frame-time, worst-window, image, audio, or stability regression.
+- Recheck gameplay-HUD and Bink before promotion; a menu-only CPU win is not a gameplay win.
+- Keep `gpu_command_wait_untimed` default-off unless a new campaign independently passes all Phase 1.2 gates.
+
+Trace caveats: the valid analysis window is the first 30.000 seconds. The initial collector overran while catching up slow samples; the repo tool now skips missed slots and has a regression test. Perfetto reported 26 ftrace setup errors because the device lacks the atrace HAL, and three unwind errors left some frames unknown. Profiler overhead means the FPS numbers characterize a profiled menu, not an unperturbed baseline.
 
 ## 1. Goal
 
 Reduce the costs that are still visible in the current port:
 
-1. Warm-boot pipeline preload.
-2. First-use shader and pipeline stalls.
-3. Turnip/KGSL submission and fence serialization.
-4. GPU command-thread and generated-game CPU overhead.
+1. Generated guest-code and ReXGlue runtime CPU overhead, led by the two saturated MAIN MENU threads.
+2. GPU command-thread, Turnip/KGSL submission, and fence serialization.
+3. Warm-boot pipeline preload and first-use shader/pipeline stalls.
+4. Descriptor, constant-upload, texture, and memory-pressure overhead.
 5. Audio-device and streaming-resource stalls.
 
 The plan must not regress the stabilized menu/EDRAM path, Bink playback, save/load, input, or Android stability. It is a runtime and renderer optimization plan, not a custom-renderer rewrite, 60 FPS unlock, resolution-scaling project, or Mali port.
@@ -44,6 +84,7 @@ As of 2026-11-24, FF13 patches `0035`, `0041`, `0048`, `0065`, `0069`, `0071`, `
 
 | Area | Current evidence | Consequence |
 |---|---|---|
+| MAIN MENU CPU | 2.54 cores app CPU; two guest/runtime threads at 99.2% and 93.7%; see [VALIDATION.md](VALIDATION.md#2026-11-26-android-main-menu-system-profile) | This is the primary current bottleneck and drives the priority order above. |
 | Pipeline preload | 1,000 stored pipelines take 16.78–16.84 s with six workers; see [VALIDATION.md](VALIDATION.md#2026-11-25-mars-phase-0-baseline-instrumentation) | Warm boot is expensive. |
 | Driver pipeline cache | Guest pipelines call `vkCreateGraphicsPipelines(..., VK_NULL_HANDLE, ...)` at `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:3789` | Every launch rebuilds driver pipeline state. |
 | Stored shader translation | Serial loop at `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:770` | Startup translation does not use available CPU workers. |
@@ -87,6 +128,13 @@ python3 -B tools/ab_test.py --self-test
 python3 -B tools/test_ab_perf_verdicts.py
 python3 -B tools/run_log.py --self-test
 python3 -B tools/verify_run.sh --self-test
+python3 -B tools/test_menu_profile.py
+python3 -B tools/test_menu_trace.py
+
+# Validate tracing without booting, then capture a fresh MAIN MENU profile.
+python3 -B tools/menu_profile.py preflight --serial 30c1f958
+ADB_SERIAL=30c1f958 TRACE_PROCESSOR=/path/to/trace_processor \
+  tools/profile_menu.sh /tmp/menu-profile 30
 
 # Regenerate only when manifest/codegen inputs changed.
 android/codegen_goty.sh
@@ -134,9 +182,11 @@ Use fresh output directories for every device campaign. `android/run_test.sh` fo
 
 A repeatable baseline exists, with device, hash, patch-stack, and config identity recorded. Performance and cross-arm image verdicts are available, and the no-fragment-stage inventory and descriptor/upload counters are captured before CPU-recording or shader-safety work. If BL2 emits no-fragment color pipelines, validate the Turnip empty-fragment fix before Phase 2 async compilation. No optimization phase starts before this baseline is captured.
 
-**Status:** Phase 0 baseline instrumentation is complete. No runtime experiment CVAR was promoted and no gameplay FPS improvement is claimed. Save/load remains unvalidated and is still a correctness gate before accepting optimization phases.
+**Status:** Phase 0 baseline instrumentation is complete. The 2026-11-26 MAIN MENU system profile now supplies the steady-state CPU/memory/thermal baseline in Section 0. No runtime experiment CVAR was promoted and no gameplay FPS improvement is claimed. Save/load remains unvalidated and is still a correctness gate before accepting optimization phases.
 
 ## 6. Phase 1 — Low-risk scheduling, UI, and audio wins
+
+Measured priority: secondary to the saturated guest/runtime CPU paths in Section 0. The command processor accounts for about 0.25 core at the measured menu cadence, so do not keep retrying Phase 1.2 merely because it is easy to isolate. Revisit command-thread waiting only after the hot guest/runtime work is reduced or a new profile shows command-thread off-CPU time is material.
 
 ### 1.1 Disable zero-timeout fence polling — FF13 0085
 
@@ -150,16 +200,16 @@ Upstream reference: FF13 measured 42.1 → 33.3 ms/frame in a heavy Turnip scene
 
 ### 1.2 Untimed GPU command-thread wait — FF13 0065
 
-- [ ] Signal `write_ptr_index_event_` from `CallInThread` on all platforms.
-- [ ] Add `gpu_command_wait_untimed` and `gpu_command_wait_spin_count` with defaults that preserve the current timed/spinning path; enable untimed waiting and zero spin only in the treatment arm.
-- [ ] Verify write-pointer updates, shutdown, and queued callbacks all wake the worker.
+- [x] Signal `write_ptr_index_event_` from `CallInThread` on all platforms.
+- [x] Add `gpu_command_wait_untimed` and `gpu_command_wait_spin_count` with defaults that preserve the current timed/spinning path; enable untimed waiting and zero spin only in the treatment arm.
+- [x] Verify write-pointer updates, shutdown, and queued callbacks all wake the worker. Offline queue/wake-predicate tests, host builds, and control/treatment device smokes pass. The performance ABBA was rejected and the CVAR remains default-off.
 
 Targets:
 
 - `tools/rexglue-sdk-android/src/graphics/command_processor.cpp:261`
 - `tools/rexglue-sdk-android/src/graphics/command_processor.cpp:308`
 
-Expected result: lower command-thread CPU and wakeup count; no material frame-time regression.
+Expected result: lower command-thread CPU and wakeup count; no material frame-time regression. The 2026-11-26 menu profile measured 21.0 ms command CPU/frame but about 2.54 cores total app CPU, so this is a secondary experiment until the guest/runtime hotspots are addressed.
 
 ### 1.3 Idle-dialog repaint suppression — FF13 0035
 
@@ -244,7 +294,7 @@ GTA V found an Adreno/Plume path where `vkWaitForFences(UINT64_MAX)` returned `V
 
 ## 7. Phase 2 — Persistent caches and non-blocking compilation
 
-This is the highest-value phase. Implement the caches before enabling broad async compilation so cold-cache behavior remains measurable. If Phase 0 found no-fragment color pipelines, validate the Turnip empty-fragment fix before enabling the async paths in 2.4–2.6.
+This remains the highest-value boot/cache phase, but it is not the first response to the measured steady-state menu CPU bottleneck. Implement the caches before enabling broad async compilation so cold-cache behavior remains measurable. If Phase 0 found no-fragment color pipelines, validate the Turnip empty-fragment fix before enabling the async paths in 2.4–2.6.
 
 ### 2.1 Persistent translated-SPIR-V cache — HellsGate pattern
 
@@ -439,6 +489,8 @@ Liberty traced HDR garbage to a Turnip pipeline with no fragment shader and adde
 
 ## 10. Phase 5 — Generated-code and build optimizations
 
+Measured priority: elevated. The MAIN MENU profile shows two guest/runtime threads saturating about two cores, so register localization, semantic interposition, and build/link work should be evaluated before more command-thread wait tuning. Start with per-thread CPU and callstack attribution; do not assume every `libmain.so` hotspot is generated guest code until the address-to-function mapping is verified.
+
 ### 5.1 Local non-volatile registers
 
 - [ ] Add `non_volatile_as_local = true` under `[entrypoint]` in `borderlands_goty_manifest.toml`.
@@ -615,6 +667,7 @@ BioShock measured 22 → 46 FPS after aligning a 540p Adreno 710 target, but tha
 
 | Change | Primary metric | Correctness gate |
 |---|---|---|
+| Guest/runtime CPU attribution and reduction | Per-thread CPU, app cores, hot callstacks, generated-code CPU | No guest synchronization, hook, image, audio, or stability regression |
 | Fence polling off | Frame-time p50/p99, GPU busy time, command-thread off-CPU | No resolve/presentation artifacts |
 | Untimed command wait | Command-thread CPU, wakeups | No lost wakeup or shutdown hang |
 | UI idle/FIFO | UI-thread CPU, cadence, thermals | No input latency or menu flicker |
@@ -652,7 +705,9 @@ Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T
 
 ## 17. Completion checklist
 
-- [ ] Phase 0 baseline, device/patch provenance, performance/image verdict layer, no-fragment-stage inventory, and descriptor/upload counters captured.
+- [x] 30-second MAIN MENU CPU/memory/GPU/thermal profile captured with repo tooling and recorded in `docs/VALIDATION.md`.
+- [ ] Saturated guest/runtime CPU paths attributed and reduced with paired menu, gameplay-HUD, and Bink evidence.
+- [x] Phase 0 baseline, device/patch provenance, performance/image verdict layer, no-fragment-stage inventory, and descriptor/upload counters captured.
 - [ ] Any observed no-fragment color pipeline is fixed and validated before async compilation.
 - [ ] Phase 1 scheduling/UI/audio/pacing changes validated or rejected with evidence.
 - [ ] Persistent translated-SPIR-V cache implemented and validated.

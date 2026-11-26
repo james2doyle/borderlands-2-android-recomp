@@ -12,6 +12,34 @@ reused evidence is rejected rather than treated as current.
 - `reach_menu.sh` - cold boot toward MAIN MENU using `title_watch.py`; captures boot/menu
   candidates and live-filtered diagnostics. Usage: `tools/reach_menu.sh [outdir]`. Inspect the
   final image for MAIN MENU text; a screenshot or watcher exit alone is not acceptance.
+- `menu_profile.py preflight` - validates ADB, the device TOML, and the exact Perfetto CPU/
+  native-heap/GPU/scheduler configuration with a one-second trace. It never boots or stops the
+  app. Run this before a device capture: `python3 -B tools/menu_profile.py preflight --serial
+  <serial>`.
+- `menu_profile.py capture` - profiles an already-running MAIN MENU. It requires two matching
+  menu classifications, records memory/CPU/GPU/thermal telemetry and a Perfetto trace, then
+  force-stops the app and restores the original TOML byte-for-byte. Usage:
+  `python3 -B tools/menu_profile.py capture --serial <serial> --duration 30 --out <fresh-dir>`.
+  The CVARs are not changed; `gpu_command_wait_untimed` and `perf_baseline` remain at their
+  device defaults. Raw traces and run evidence stay in the output directory.
+- `summarize_menu_profile.py` - turns a capture into `menu_profile_summary.json` and
+  `menu_profile_summary.md`, including memory growth, GPU allocation, per-thread CPU, thermal,
+  FPS/command-CPU windows, cleanup state, and screened stability findings. Usage:
+  `python3 -B tools/summarize_menu_profile.py <capture-dir>`.
+- `profile_menu.sh` - one-command cold boot, verified capture, and summary. Usage:
+  `ADB_SERIAL=<serial> tools/profile_menu.sh <fresh-out-dir> [duration-seconds]`. It uses the
+  same no-input-after-menu `reach_menu.sh` flow; `menu_profile.py capture` still requires two
+  matching MAIN MENU classifications before tracing.
+- `summarize_menu_trace.py` - runs scoped Trace Processor SQL for app/system CPU, hot threads,
+  leaf callstacks, native-heap dumps, GPU-memory counters, and trace stats. Usage:
+  `TRACE_PROCESSOR=/path/to/trace_processor python3 -B tools/summarize_menu_trace.py
+  <capture-dir>`. `profile_menu.sh` invokes it automatically when `TRACE_PROCESSOR` or a
+  `trace_processor` executable is available.
+- `test_menu_profile.py` / `test_menu_trace.py` - offline parser, CPU-delta, synthetic-report,
+  fake-ADB preflight, fake-device capture-lifecycle, and trace-query tests. The preflight test
+  proves no boot/force-stop command is issued. Run with
+  `TMPDIR=/tmp/opencode python3 -B tools/test_menu_profile.py -v` and
+  `TMPDIR=/tmp/opencode python3 -B tools/test_menu_trace.py -v`.
 - `title_watch.py` - sends sustained START only on the verified title signature: the current
   warm/yellow center logo or the legacy cyan fallback, both with a dark outer ring. It rechecks
   before a second press and never intentionally confirms NEW GAME. Usage:

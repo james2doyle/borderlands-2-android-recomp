@@ -68,7 +68,7 @@ adb exec-out screencap -p > "$OUT/rm_boot.png"
 python3 -B "$ROOT/tools/title_watch.py" --out "$OUT/watch" --max-seconds 45 \
     --no-exit > "$OUT/watch.log" 2>&1 || true
 check_alive "after title_watch"
-PRESSES=$(grep -c 'held START' "$OUT/watch.log" 2>/dev/null || true)
+PRESSES=$(grep -c 'press #' "$OUT/watch.log" 2>/dev/null || true)
 echo "== title_watch START holds: ${PRESSES:-0} =="
 if [ "${PRESSES:-0}" -eq 0 ]; then
     echo "title_watch did not see the title card (see $OUT/watch.log)" >&2
