@@ -207,3 +207,21 @@ cmake --build tools/rexglue-sdk-android/out/build/linux-amd64 \
 ```
 
 Rebuild `librexruntime.so`, `librexgpu-xenos.so`, `libmain.so`, and the APK after applying it.
+
+## Phase 2.1 persistent SPIR-V cache (15, apply after 14)
+
+`15-vulkan-spirv-cache.patch` adds the `.vkspv` persistent translated-SPIR-V cache to the Vulkan pipeline cache. It reads the cache after `.xsh`/`.vk.xpso` and before the translation loop, restores each hit's binding layout, and skips `TranslateAnalyzedShader`. Misses are appended to the same cache; the writer rewrites the 56-byte header in place after each batch so the next launch sees the final record count, payload size, and file hash. The file must be opened non-append (`r+b`); append mode sends every header write to EOF and leaves the initial header at offset zero. Corrupt or fingerprint-mismatched caches are quarantined next to the original (`.vkspv.bad`, `.vkspv.bad.N`), and the run falls back to the translator. A repo-side `src/spirv_cache_format.h` supplies the on-disk format and the caller fingerprint; the SDK build includes it through the translator header path.
+
+The cache key is `(ucode_hash, modification_hash)`. The fingerprint covers `Modification::kVersion`, the translator feature set, MSAA/EDRAM path, render scale, and render-eighths; a mismatch starts a new file rather than reinterpreting old entries. Perf counters `spirv_cache_hits`, `spirv_cache_misses`, and `spirv_cache_writes` appear in the `[perf-baseline]` line.
+
+Offline checks:
+
+```sh
+bash tools/run_src_tests.sh
+cmake --build tools/rexglue-sdk-android/out/build/linux-amd64 \
+  --target rexgpu-xenos --config Release -j2
+```
+
+The 4657 offline assertions cover the format round-trip, record/file hashes, binding-vector serialization, caps, fingerprint rejection, and quarantine-path metadata. The host build must succeed before the Android build.
+
+Rebuild `librexgpu-xenos.so`, `libmain.so`, and the APK after applying it. Then run the fresh-cache vs warm-cache screen in `docs/VALIDATION.md` before promoting the patch. The 2026-11-27 screen loaded 1001 records (40,879,628 bytes) in 123.705 ms and moved the title card from 36.3 s cold to 35.2 s warm; the 17.0 s stored-pipeline preload was unchanged (17.09 s vs 16.99 s), so the cache saves the translation portion, not the pipeline-creation cost. It is a safe incremental cache, not a standalone startup win.

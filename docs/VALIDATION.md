@@ -4970,3 +4970,137 @@ Build log `/tmp/opencode/build-thinlto.log`; section table
 `/tmp/opencode/thinlto-evidence/sections.txt`; gameplay runs under
 `/tmp/opencode/thinlto-{T,C}-gameplay/`. The device is left on `2ea51dc1…`,
 app stopped, TOML `b8dbce0b…`, Save0002 `209253af…`.
+
+### 2026-11-27: ARM target tuning screen — no reproducible menu CPU win
+
+**Status (2026-11-27): screened; not promoted.** Added an opt-in
+`BL_ARM_MARCH` path that applies `-march=armv8.2-a+dotprod+fp16+rcpc` to the
+`borderlands_recomp` object library only; the 59k-entry registry, runtime, and
+`main` glue stay on the baseline `armv8.2-a`. The device reports
+`asimddp` (dotprod), `asimdhp`/`fphp` (fp16), and `lrcpc`, but no `lse`, so the
+plan's `+lse` term is not runnable on `30c1f958`.
+
+**Measurement.** Four interleaved 30 s MAIN MENU captures (T1/C1/T2/C2) used
+the same `bl_workqueue_kick=false` override, device data, and save tree. All
+reached MAIN MENU with zero fatal/device-loss markers and clean cleanup. The
+treatment `libmain.so` (`ba8c0264…`) has a 1,052-byte smaller `.text` (0.0015%)
+than the same-source control (`e89a01cc…`); the APK is the same size.
+
+| Run | Build | Cold boot | App CPU | Menu FPS | Mean frame | Worst window | Command CPU | PSS | GPU | Threads | Battery | Fatal |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| T1 | Treatment | 49.2 s | 159.7% | 11.80 | 84.8 ms | 156.9 ms | 19.62 ms | 1.98 GiB | 1193.7 MiB | 64 | 29 C | 0 |
+| C1 | Control | 54.2 s | 161.6% | 11.80 | 84.7 ms | 100.9 ms | 19.80 ms | 1.97 GiB | 1185.2 MiB | 66 | 32 C | 0 |
+| T2 | Treatment | 54.4 s | 163.0% | 11.75 | 85.1 ms | 149.6 ms | 19.90 ms | 1.97 GiB | 1186.6 MiB | 65 | 33 C | 0 |
+| C2 | Control | 52.3 s | 167.4% | 10.85 | 92.5 ms | 178.0 ms | 23.83 ms | 1.97 GiB | 1191.9 MiB | 65 | 34 C | 0 |
+
+The clean first pair was `-1.16% CPU / 0.00% FPS / +0.20% mean frame /
++55.5% worst window / -0.93% command CPU`. The second pair's control is an
+outlier (`C2` 167.4% CPU / 10.85 FPS / 23.83 ms command / 34 C, vs `C1`
+161.6% / 11.80 / 19.80 ms / 32 C), so its `-2.65% CPU / +8.29% FPS / -16.5%
+command CPU` deltas are dominated by that control anomaly, not a clean arm
+effect; `T2` is also slightly worse than `T1` on CPU. The treatment
+disassembly contains no `udot`/`vdot` dot-product operations, and the CPU delta
+is within run/thermal noise. No gameplay-HUD gate was run because the screen is
+null and no gameplay claim is made; the validated APK `2ea51dc1…` remains the
+default.
+
+**Verdict.** The target feature set does not produce a measurable generated-code
+CPU or cadence win on this device. The optional ISA extensions do not explain
+the small `.text` change, and the CPU delta is within run/thermal noise. Not
+promoted. The build option is opt-in and defaults off.
+
+**Evidence / device state.** `/tmp/opencode/arm-T1/`,
+`arm-C1/`, `arm-T2/`, `arm-C2/` each contain `cold/cold_boot.json`,
+`menu_profile.perfetto-trace`, `menu_profile_summary.json`, and the capture
+result. Treatment APK
+`/tmp/opencode/arm-evidence/borderlands-arm-treatment.apk`; control APK
+`/tmp/opencode/arm-evidence/borderlands-arm-control.apk`; build logs
+`/tmp/opencode/arm-build-treatment.log`,
+`/tmp/opencode/arm-build-control.log`; section table
+`/tmp/opencode/arm-evidence/arm-sections.txt`. The device is left on
+`2ea51dc1…`, app stopped, TOML `b8dbce0b…`, Save0002 `209253af…`.
+
+### 2026-11-27: Zero-timeout fence polling screen — inconclusive on MAIN MENU
+
+**Status (2026-11-27): screened; no reproducible menu win, not promoted.** Added
+`vulkan_fence_poll` (default `true`) to
+`src/graphics/vulkan/command_processor.cpp`; `false` replaces the zero-timeout
+`vkWaitForFences(..., 0)` with a blocking wait on the first unavailable fence.
+The treatment and control are the same fence APK; the control explicitly sets
+`vulkan_fence_poll=true`, the treatment `false`. Six interleaved 30 s MAIN MENU
+captures (T1/C1b/T2/C2b/T3/C3) all reached MAIN MENU with zero fatal markers and
+clean TOML restoration. The initial control pair used already-running-app mode
+and had no FPS samples; C1b/C2b use the same cold-boot override lifecycle as the
+treatment.
+
+| Run | CVAR | Cold boot | App CPU | Menu FPS | Mean frame | Worst window | Command CPU | PSS | GPU | Threads | Battery | Fatal |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| T1 | false | 49.5 s | 161.7% | 11.78 | 84.9 ms | 140.8 ms | 19.72 ms | 1.97 GiB | 1185.0 MiB | 64 | 32 C | 0 |
+| C1b | true | 59.2 s | 166.9% | 10.88 | 92.0 ms | 192.7 ms | 23.75 ms | 1.97 GiB | 1184.9 MiB | 66 | 35 C | 0 |
+| T2 | false | 55.8 s | 167.6% | 10.80 | 92.5 ms | 147.5 ms | 23.52 ms | 1.97 GiB | 1185.1 MiB | 65 | 34 C | 0 |
+| C2b | true | 59.0 s | 166.5% | 10.85 | 92.5 ms | 185.3 ms | 23.73 ms | 1.97 GiB | 1185.2 MiB | 64 | 36 C | 0 |
+| T3 | false | 49.4 s | 161.8% | 11.70 | 85.6 ms | 144.7 ms | 20.15 ms | 1.97 GiB | 1189.0 MiB | 66 | 29 C | 0 |
+| C3 | true | 52.9 s | 163.0% | 11.77 | 85.0 ms | 162.3 ms | 19.98 ms | 1.97 GiB | 1185.0 MiB | 66 | 31 C | 0 |
+
+The clean first pair was `-3.09% CPU / +8.27% FPS / -7.70% mean frame /
+-26.93% worst window / -16.98% command CPU`. The control `C1b` was a warm
+outlier (`35 C` vs `32 C`); the second pair was neutral
+(`+0.61% CPU / -0.46% FPS / -0.91% command CPU`) and the third pair was neutral
+(`-0.72% CPU / -0.57% FPS / +0.83% command CPU`). The FF13 heavy-scene result
+is not reproduced on MAIN MENU, and the first-pair win did not replicate. No
+gameplay gate was run because the screen did not show a consistent win. The CVAR
+remains default `true`.
+
+**Gameplay-HUD follow-up (2026-11-27).** A 4-pair ABBA `gameplay-hud` screen
+(`/tmp/opencode/fence-gameplay-screen-2/`) ran 8 runs of 300 s with the same
+`vulkan_fence_poll` override. Seven runs were valid; pair 4 treatment failed at
+`class_select` with a navigation error (`NEW GAME highlight not observed`), so
+its FPS windows were not collected. The three valid pairs were neutral to
+slightly treatment-favorable in pair 2 only; pair 2's control was worse than
+pair 1 (thermal/run drift), and pair 3 was neutral.
+
+| Pair | Control frame / command | Treatment frame / command |
+| ---: | --- | --- |
+| 1 | 84.0 / 20.9 ms; 82.6 / 21.1 ms | 83.7 / 21.0 ms; 82.8 / 20.9 ms |
+| 2 | 94.1 / 26.1 ms; 91.3 / 25.3 ms | 83.9 / 21.0 ms; 83.4 / 21.3 ms |
+| 3 | 92.6 / 25.8 ms; 91.5 / 25.8 ms | 92.0 / 25.8 ms; 92.6 / 25.7 ms |
+
+Pair 2's control was degraded across pairs 2-3, so its ~10% frame advantage is
+not a clean arm effect. The performance verdict is inconclusive, and the screen
+is rejected because of the infrastructure failure. The valid data does not show
+a consistent fence-poll win.
+
+**Verdict.** The fence-poll screen shows no reproducible menu win across three
+pairs; the menu and the valid gameplay pairs do not reproduce the FF13
+command-CPU gain. Not promoted. The patch is
+`android/patches/14-vulkan-fence-poll.patch`; the CVAR stays default true.
+
+**Evidence / device state.** `/tmp/opencode/fence-T1/`,
+`fence-C1b/`, `fence-T2/`, `fence-C2b/`, `fence-T3/`, `fence-C3/` each contain
+`cold/cold_boot.json`, `menu_profile.perfetto-trace`,
+`menu_profile_summary.json`, and the capture result. Build
+`/tmp/opencode/fence-build-plugin.log`,
+`/tmp/opencode/fence-build-apk.log`; APK
+`/tmp/opencode/fence-evidence/borderlands-fence.apk`; plugin
+`/tmp/opencode/fence-evidence/librexgpu-xenos-fence.so`; patch
+`android/patches/14-vulkan-fence-poll.patch`. The device is left on
+`2ea51dc1…`, app stopped, TOML `b8dbce0b…`, Save0002 `209253af…`.
+
+### 2026-11-27: Phase 2.1 persistent SPIR-V cache — cold vs warm startup
+
+**Status (2026-11-27): implemented and screen-checked; cache works but is not a standalone startup win; not promoted as the default APK.** The cache is the `.vkspv` format (`src/spirv_cache_format.h`) plus the SDK integration in `android/patches/15-vulkan-spirv-cache.patch`. It is keyed by `(ucode_hash, modification_hash)`, fingerprinted by `GetCacheFingerprintString()`, loaded after `.xsh`/`.vk.xpso`, and written through the storage writer. The 56-byte header is rewritten in place after each append batch (the file must be opened `r+b`, not `a+b`); a corrupt or fingerprint-mismatched cache is quarantined and the run falls back to the translator.
+
+**Cold vs warm.** The cold run started with no `.vkspv`; the warm run used the same file. The cold run created 1001 records (40,879,628 bytes) and reached the title card at 36.3 s. The warm run loaded 1001 records in 123.705 ms and reached the title card at 35.2 s. The stored-pipeline preload was unchanged (17.09 s cold vs 16.99 s warm), so the cache saves the translation portion (~1.1 s, 3%), not the 17 s pipeline-creation cost. The menu metrics are neutral; the worst-window outlier is one 173.1 ms window at 32 C, not a consistent regression.
+
+| Arm | APK | `.vkspv` records | Cache load | Title card | App CPU | Menu FPS | Mean frame | Worst window | Command CPU | PSS | GPU | Threads | Battery | Fatal |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cold | `1aaf1695…` | 0 → 1001 | n/a | 36.3 s | 161.8% | 11.75 | 85.02 ms | 141.1 ms | 19.97 ms | 2035.7 → 2038.6 MiB (+2.9) | 1188.7 → 1187.1 MiB (−1.6) | 64 | 31 C | 0 |
+| Warm | `1aaf1695…` | 1001 | 123.7 ms | 35.2 s | 161.8% | 11.72 | 85.45 ms | 173.1 ms | 20.03 ms | 2033.1 → 2026.8 MiB (−6.2) | 1185.0 → 1189.0 MiB (+4.0) | 65 | 32 C | 0 |
+
+The cold run's `[pipeline-pressure]` line is `stored_pipelines=1007 created=1007 threads=6 elapsed_ms=17089.70`; the warm run is `... elapsed_ms=16986.20`. The warm log also records `VulkanPipelineCache: Loaded 1001 SPIR-V cache records (40879628 bytes, fingerprint AE8FEC135E76BF4D) ... in 123.705 ms`. Both runs reached `main_menu` before and after capture; the menu classifier states are `main_menu` in `menu_before_profile.png`, `menu_check_00.png`, and `menu_after_profile.png`.
+
+**Verdict.** The cache is correct and cheap to load; it removes the repeated guest-shader translation on a warm launch. It does not meet the Phase 2 startup acceptance by itself: the 17 s stored-pipeline preload is driver pipeline creation, which 2.2–2.4 address. The patch is retained; the default APK is the validated `2ea51dc1…` build.
+
+**Gameplay-HUD follow-up (2026-11-27).** The same cache APK (`1aaf1695…`) ran `TARGET=gameplay-hud` (`/tmp/opencode/cache-screen/gameplay/`). It reached title → main menu → NEW GAME → class select → confirm character → blue Windshear intro → gameplay HUD; `run_result.json` status `passed` with the `gameplay_hud` milestone success and `[borderlands][state] hud_ready hud=4254EE50 movie=41EC0000 pawn=443D7620 player=41EF9960 hp=10.0`. The HUD evidence is `gameplay_hud.png` (also `gp_3s.png`/`gp_8s.png`); the classifier recorded `gp_15s.png` identical to the final HUD frame, which is a frozen last sample, not a cache failure — the `hud_ready` marker and the 3 s/8 s captures are the evidence. No `MISSING_FUNC`, `FATAL`, or `VK_ERROR_DEVICE_LOST`; the cache loaded 1001 records and the run restored TOML `b8dbce0b…`. The cache did not alter the HUD path.
+
+**Evidence / device state.** Cold/warm captures `/tmp/opencode/cache-screen/cold3/` and `warm3/` (each with `menu_profile.perfetto-trace`, `menu_profile_summary.json`, `title_watch.log`, `logcat.txt`); gameplay `/tmp/opencode/cache-screen/gameplay/` (`run_result.json`, `gameplay_hud.png`, `gp_3s.png`, `gp_8s.png`, `logs/borderlands_261.log`). The valid cache is `/sdcard/Android/data/com.borderlands.recomp/files/home/borderlands/cache/shaders/shareable/5454087C.vkspv` (1001 records, 40,879,628-byte payload, SHA-256 `3f76da4fb5fbb694fcd61be228606045b0518e381434b9311e2c33bc5b2d0930`). Build `1aaf1695…`; patch `android/patches/15-vulkan-spirv-cache.patch`. The device is left on `2ea51dc1…`, app stopped, TOML `b8dbce0b…`, Save0002 `209253af…`.

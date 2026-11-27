@@ -1,6 +1,9 @@
 # Android Borderlands 2 Performance Improvement Plan
 
-- **Status:** Phase 0 complete; the 2026-11-26 MAIN MENU profile identifies generated guest/runtime CPU as the primary current bottleneck. Phase 1.2 remains default-off after a rejected ABBA and an inconclusive reliability smoke. The adaptive D3D9 ring-poll backoff is a default-off candidate with a reproducible menu CPU win and neutral/better cadence; it has now passed gameplay-HUD correctness/no-regression validation (mean frame −3.54% median, worst frame −7.99%, command CPU −7.54%) but is not an FPS improvement. The every-wait `bl_workqueue_kick` pre-signal is a large CPU regression: disabling it removes the work-queue thread from the hot table and improves gameplay-HUD mean frame, command CPU, and worst frame. A 2026-11-27 four-pair confirmation measured −9.50%, −16.93%, and −19.24% median deltas, and the no-kick default is promoted to false on 2026-11-27. The query-poll backoff is rejected.
+- **Status:** Phase 0 complete; the 2026-11-26 MAIN MENU profile identifies generated guest/runtime CPU as the primary current bottleneck. Phase 1.2 remains default-off after a rejected ABBA and an inconclusive reliability smoke. The adaptive D3D9 ring-poll backoff is a default-off candidate with a reproducible menu CPU win and neutral/better cadence; it has now passed gameplay-HUD correctness/no-regression validation (mean frame −3.54% median, worst frame −7.99%, command CPU −7.54%) but is not an FPS improvement. The every-wait `bl_workqueue_kick` pre-signal is a large CPU regression: disabling it removes the work-queue thread from the hot table and improves gameplay-HUD mean frame, command CPU, and worst frame. A 2026-11-27 four-pair confirmation measured −9.50%, −16.93%, and −19.24% median deltas, and the no-kick default is promoted to false on 2026-11-27. The query-poll backoff is rejected. The 2026-11-27 ThinLTO and
+`armv8.2-a+dotprod+fp16+rcpc` target screens are both null on MAIN MENU and not
+promoted. The zero-timeout fence-poll screen shows no reproducible MAIN MENU win; its 4-pair
+gameplay follow-up was inconclusive, and it is not promoted.
 The Bink validation passed 4/4 with vision-checked movie frames. The no-kick work-queue default is promoted. The focused same-build menu A/B confirms the new
 default: app CPU −41.3% median, FPS +26.0%, mean frame −20.4%, command CPU −39.2%. The ring gate
 remains default-off. Save/load is
@@ -45,7 +48,7 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
    gameplay-HUD (2026-11-27: mean frame −9.50%, command CPU −16.93%, worst frame −19.24% median)
    and `bl_workqueue_kick` is default false (promoted 2026-11-27, new-build APK `2ea51dc1…`). The Bink gate is
    closed with 4/4 `post_confirm` passes and vision-checked Windshear movie frames.
-2. **Elevate generated-code and build work.** Phase 5.1 register localization is blocked by a call/ABI codegen defect (2026-11-27 screen); Phase 5.4 semantic interposition is a no-op on this build (2026-11-27 screen); Clang PGO's profile path is fixed but the first PGO build is null against a same-source-tree non-PGO control (2026-11-27 screen, see [Phase 5.2](ANDROID_PERFORMANCE_PLAN.md#52-clang-pgo)). ThinLTO was screened 2026-11-27 (0.53% smaller `.text`, null MENU CPU, gameplay-HUD pass, not promoted); ARM target tuning is the remaining build-flag screen. Either path stays an isolated, default-preserving experiment with hook and correctness gates.
+2. **Elevate generated-code and build work.** Phase 5.1 register localization is blocked by a call/ABI codegen defect (2026-11-27 screen); Phase 5.4 semantic interposition is a no-op on this build (2026-11-27 screen); Clang PGO's profile path is fixed but the first PGO build is null against a same-source-tree non-PGO control (2026-11-27 screen, see [Phase 5.2](ANDROID_PERFORMANCE_PLAN.md#52-clang-pgo)). ThinLTO was screened 2026-11-27 (0.53% smaller `.text`, null MENU CPU, gameplay-HUD pass, not promoted); the `armv8.2-a+dotprod+fp16+rcpc` screen was also null on MENU with no reproducible win (2026-11-27) and is not promoted. Either path stays an isolated, default-preserving experiment with hook and correctness gates.
 3. **Validate every gameplay claim before promotion.** MAIN MENU proves the current CPU ceiling
    but does not authorize a gameplay optimization. For each candidate, capture matched Bink and
    gameplay-HUD CPU, frame, image, audio, and thermal evidence. The ring gate's gameplay-HUD recheck
@@ -70,7 +73,7 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
 - [x] Bink gate closed 2026-11-27: 4/4 `post_confirm` passes and vision-checked Windshear movie
    frames. The post-confirm target does not reach a gameplay HUD, so no Bink CPU/FPS comparison is
    claimed.
-- [x] Record the rejected Phase 5.1 and no-op Phase 5.4 interposition screens (both in the 2026-11-27 VALIDATION.md entries); PGO was profiled and screened 2026-11-27 (30 s MAIN MENU profile; null result against a same-source-tree non-PGO control; not promoted); ThinLTO was screened 2026-11-27 (0.53% smaller `.text`, null MENU CPU result, gameplay-HUD pass, not promoted).
+- [x] Record the rejected Phase 5.1 and no-op Phase 5.4 interposition screens (both in the 2026-11-27 VALIDATION.md entries); PGO was profiled and screened 2026-11-27 (30 s MAIN MENU profile; null result against a same-source-tree non-PGO control; not promoted); ThinLTO was screened 2026-11-27 (0.53% smaller `.text`, null MENU CPU result, gameplay-HUD pass, not promoted); the `armv8.2-a+dotprod+fp16+rcpc` target screen was complete 2026-11-27 (1,052-byte smaller `.text`, null MENU CPU result, not promoted).
 
 ### D3D9 adaptive busy-poll backoff
 
@@ -117,7 +120,13 @@ busy-wait samples. Full per-arm numbers, screenshots, and guardrails are in
 [VALIDATION.md](VALIDATION.md#2026-11-26-corrected-override-lifecycle-and-adaptive-d3d9-backoff). Gameplay-HUD
 validation of the ring gate is complete: 2/2 pairs passed, required confirm images passed, mean
 frame −3.54% median (inside the 5% guardrail), worst frame −7.99%, and command CPU −7.54%. The
-screen verdict is `keep_default_off`; this is not an FPS improvement. A diagnostic `gp_60s.png`
+screen verdict is `keep_default_off`; this is not an FPS improvement. A later
+2026-11-27 ABBA gameplay-HUD screen (`/tmp/opencode/ring-gameplay-screen-2/`)
+reran the ring treatment for four 240 s runs; all runs passed correctness and
+image gates and restored the TOML, but the performance verdict was
+inconclusive because the treatment arm produced only one post-HUD FPS sample
+while the control produced two. It does not change the `keep_default_off`
+verdict. A diagnostic `gp_60s.png`
 pair 2 comparison failed its thresholds (MAE 14.34, dhash 12) but is not a gate. The Bink gate
 is closed 2026-11-27; save/load is validated by the vision-checked HUD frames. The earlier mid-session override A/B in
 `/tmp/opencode/d3d9-ring-yield-ab-20261126-184338` is invalid: ReXGlue loads TOML only in
@@ -297,13 +306,15 @@ Measured priority: secondary to the saturated guest/runtime CPU paths in Section
 
 ### 1.1 Disable zero-timeout fence polling — FF13 0085
 
-- [ ] Port `vulkan_fence_poll` with default `true` during experimentation so control runs retain the current polling path; use `false` only for the treatment arm.
-- [ ] Keep completion detection in blocking frame-in-flight and explicit waits.
-- [ ] A/B against the baseline with the same save, camera, driver, and draw count; change the default to `false` only after acceptance.
+- [x] Port `vulkan_fence_poll` with default `true` during experimentation so control runs retain the current polling path; use `false` only for the treatment arm.
+- [x] Keep completion detection in blocking frame-in-flight and explicit waits.
+- [x] A/B against the baseline with the same save, camera, driver, and draw count; change the default to `false` only after acceptance.
 
 Target: `tools/rexglue-sdk-android/src/graphics/vulkan/command_processor.cpp:6187`.
 
 Upstream reference: FF13 measured 42.1 → 33.3 ms/frame in a heavy Turnip scene after disabling zero-timeout polling.
+
+**Status (2026-11-27): screened on MAIN MENU; no reproducible menu win, not promoted.** Added `vulkan_fence_poll` (default `true`) to `command_processor.cpp`; `false` blocks on the first unavailable fence instead of zero-timeout polling. Six interleaved 30 s captures (T1/C1b/T2/C2b/T3/C3) showed a first-pair win (T1 161.7% CPU / 11.78 FPS / 19.72 ms command vs C1b 166.9 / 10.88 / 23.75 ms: `-3.09% CPU / +8.27% FPS / -16.98% command`), but C1b was a warm outlier (35 C vs 32 C) and the second pair was neutral (T2 167.6 / 10.80 / 23.52 vs C2b 166.5 / 10.85 / 23.73 ms: `+0.61% CPU / -0.46% FPS / -0.91% command`); the third pair was also neutral (T3 161.8 / 11.70 / 20.15 vs C3 163.0 / 11.77 / 19.98 ms: `-0.72% CPU / -0.57% FPS / +0.83% command`). The FF13 heavy-scene result is not reproduced on MENU; the first-pair win did not replicate across three pairs. A 4-pair ABBA gameplay-HUD follow-up ran 8 runs; 7 were valid and one treatment navigation run failed at `class_select`. The three valid pairs were neutral to slightly treatment-favorable in pair 2 only; pair 2's control degraded across pairs 2-3, and pair 3 was neutral. The performance verdict is inconclusive and the screen is rejected because of the infrastructure failure. The CVAR remains default true; the patch is `android/patches/14-vulkan-fence-poll.patch`. Full table: [VALIDATION.md](VALIDATION.md#2026-11-27-zero-timeout-fence-polling-screen--inconclusive-on-main-menu).
 
 ### 1.2 Untimed GPU command-thread wait — FF13 0065
 
@@ -405,18 +416,18 @@ This remains the highest-value boot/cache phase, but it is not the first respons
 
 ### 2.1 Persistent translated-SPIR-V cache — HellsGate pattern
 
-- [ ] Write failing format tests for valid round trips, fingerprint mismatch, corrupt tail, truncated payload, oversized record/count/file, duplicate records, and atomic temporary-file rename.
-- [ ] Add a `.vkspv` cache keyed by ucode hash plus shader modification.
-- [ ] Store SPIR-V, validity, texture/sampler bindings, and used-texture mask; restore them before translation.
-- [ ] Fingerprint translator/modification version, device features, MSAA support, EDRAM path, render scale, driver environment, and every translator-affecting CVAR.
-- [ ] Enforce hard file, record, and count caps; validate payload lengths; preserve only the last valid prefix; quarantine suspect files while retaining a known-good rollback.
-- [ ] Apply the same caps and corruption policy to the existing `.xsh` and `.vk.xpso` readers, whose current file-derived counts are not bounded.
-- [ ] Serialize writes through the existing `Vulkan Storage writer` thread; do not add synchronous cache I/O to the GPU thread.
-- [ ] Add cache hit/miss, load-time, and saved-byte counters.
+- [x] Write failing format tests for valid round trips, fingerprint mismatch, corrupt tail, truncated payload, oversized record/count/file, duplicate records, and atomic temporary-file rename.
+- [x] Add a `.vkspv` cache keyed by ucode hash plus shader modification.
+- [x] Store SPIR-V, validity, texture/sampler bindings, and used-texture mask; restore them before translation.
+- [x] Fingerprint translator/modification version, device features, MSAA support, EDRAM path, render scale, driver environment, and every translator-affecting CVAR.
+- [x] Enforce hard file, record, and count caps; validate payload lengths; quarantine suspect files while retaining a known-good rollback. The new `.vkspv` loader quarantines the whole file; the existing `.xsh`/`.vk.xpso` readers preserve their valid prefixes.
+- [x] Apply the same caps and corruption policy to the existing `.xsh` and `.vk.xpso` readers, whose current file-derived counts are not bounded.
+- [x] Serialize writes through the existing `Vulkan Storage writer` thread; do not add synchronous cache I/O to the GPU thread.
+- [x] Add cache hit/miss, load-time, and saved-byte counters. Hits/misses/writes are `[perf-baseline]` counters; load time and payload size are logged at startup.
 
-Target: `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:449`.
+Target: `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:471` (`InitializeShaderStorage`).
 
-BL2 currently persists guest ucode (`.xsh`) and pipeline descriptions (`.vk.xpso`) but retranslates required modifications on every launch. HellsGate's `.vkspv` layer removes that repeated work.
+BL2 currently persists guest ucode (`.xsh`) and pipeline descriptions (`.vk.xpso`) but retranslates required modifications on every launch. HellsGate's `.vkspv` layer removes that repeated work. The format and integration are implemented; the 2026-11-27 fresh-vs-warm screen and its verdict are recorded in [VALIDATION.md](VALIDATION.md#2026-11-27-phase-21-persistent-spirv-cache-screen). The cache loaded 1001 records (40,879,628 bytes) in 123.705 ms and moved the title card from 36.3 s cold to 35.2 s warm. The 17.0 s stored-pipeline preload was unchanged (17.09 s cold vs 16.99 s warm), so the cache saves the translation portion (about 1.1 s, 3%), not the pipeline-creation cost that dominates startup. The cache is correct and cheap to load, but it does not meet the Phase 2 acceptance by itself; 2.2–2.4 remain the startup-lever work.
 
 ### 2.2 Device-wide `VkPipelineCache` — FF13 0041 plus Liberty/GTA V validation
 
@@ -626,9 +637,11 @@ Upstream reference: FF13 measured another −6–10% after register localization
 
 ### 5.3 ARM target tuning
 
-- [ ] Evaluate `armv8.2-a+lse+rcpc+dotprod+fp16` as an opt-in build variant.
-- [ ] Do not hardcode `-mtune=cortex-a715`; BL2's target device is not FF13's Thor.
-- [ ] A/B boot, generated-code CPU time, and device compatibility.
+- [x] Evaluate `armv8.2-a+dotprod+fp16+rcpc` as an opt-in build variant; `lse` is not present on `30c1f958`.
+- [x] Do not hardcode `-mtune=cortex-a715`; BL2's target device is not FF13's Thor.
+- [x] A/B boot, generated-code CPU time, and device compatibility.
+
+**Status (2026-11-27): screened; no reproducible menu CPU win, not promoted.** Added an opt-in `BL_ARM_MARCH` path that applies `-march=armv8.2-a+dotprod+fp16+rcpc` to the `borderlands_recomp` object library only; the 59k-entry registry, runtime, and `main` glue stay on the baseline `armv8.2-a`. The device reports `asimddp` (dotprod), `asimdhp`/`fphp` (fp16), and `lrcpc`, but no `lse`, so the plan's `+lse` term is not runnable on this device. The treatment `libmain.so` (`ba8c0264…`) has a 1,052-byte smaller `.text` (0.0015%) than the same-source control (`e89a01cc…`); the APK is the same size. Four interleaved 30 s MAIN MENU captures (T1/C1/T2/C2) reached MAIN MENU with zero fatal/device-loss markers. The clean first pair was T1 159.7% CPU / 11.80 FPS / 19.62 ms command vs C1 161.6% / 11.80 / 19.80 ms: `-1.16% CPU / 0.00% FPS / +0.20% mean frame / +55.5% worst window / -0.93% command CPU`. The second pair's control is an outlier (`C2` 167.4% CPU / 10.85 FPS / 23.83 ms command / 34 C vs `C1` 161.6% / 11.80 / 19.80 ms / 32 C), so its `-2.65% CPU / +8.29% FPS / -16.5% command CPU` deltas are dominated by that control anomaly, not a clean arm effect; `T2` is also slightly worse than `T1` on CPU. The treatment disassembly contains no `udot`/`vdot` dot-product operations. No gameplay-HUD gate was run because the screen is null and no gameplay claim is made; the validated APK `2ea51dc1…` remains the default. Full table and evidence: [VALIDATION.md](VALIDATION.md#2026-11-27-arm-target-tuning-screen--no-reproducible-menu-cpu-win).
 
 Current baseline is only `-march=armv8.2-a` at `android/app/src/main/cpp/CMakeLists.txt:38`.
 

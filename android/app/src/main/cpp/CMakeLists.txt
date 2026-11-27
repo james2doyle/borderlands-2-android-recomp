@@ -37,6 +37,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Same ABI baseline as the reference Android ports: LSE atomics, native ELF TLS
 # and 16 KB pages (Android 15+).
+# Optional game-only arch override for the ARM target screen. Empty keeps the
+# baseline armv8.2-a for the recompiled game; the runtime and registry targets
+# stay on the baseline so the A/B measures the generated game code only.
+set(BL_ARM_MARCH "" CACHE STRING
+    "Optional -march override for the recompiled game; empty keeps armv8.2-a")
 set(REXGLUE_ANDROID_MARCH "armv8.2-a" CACHE STRING "" FORCE)
 string(APPEND CMAKE_C_FLAGS " -march=armv8.2-a -fno-emulated-tls")
 string(APPEND CMAKE_CXX_FLAGS " -march=armv8.2-a -fno-emulated-tls")
@@ -118,6 +123,9 @@ target_precompile_headers(borderlands_recomp PRIVATE
 # The generated guest code is very large; debug tables are not worth the APK
 # size or the link time on a bring-up build.
 target_compile_options(borderlands_recomp PRIVATE -g0 ${BL_RECOMP_FLAGS})
+if(BL_ARM_MARCH)
+    target_compile_options(borderlands_recomp PRIVATE -march=${BL_ARM_MARCH})
+endif()
 if(BL_PGO OR BL_PGO_PROFILE)
     target_compile_options(borderlands_recomp PRIVATE ${BL_PGO_COMPILE_FLAGS})
 endif()

@@ -1,0 +1,667 @@
+--- a/include/rex/graphics/vulkan/pipeline_cache.h
++++ b/include/rex/graphics/vulkan/pipeline_cache.h
+@@ -19,6 +19,7 @@
+ #include <filesystem>
+ #include <functional>
+ #include <memory>
++#include <map>
+ #include <mutex>
+ #include <queue>
+ #include <set>
+@@ -451,18 +452,34 @@
+   uint32_t shader_storage_index_ = 0;
+   bool shader_storage_file_flush_needed_ = false;
+ 
++  // Persistent translated-SPIR-V cache (.vkspv), loaded after .xsh/.vk.xpso
++  // and used to skip translation on warm starts.
++  std::mutex spirv_cache_mutex_;
++  FILE* spirv_cache_file_ = nullptr;
++  bool spirv_cache_header_written_ = false;
++  uint64_t spirv_cache_fingerprint_ = 0;
++  uint64_t spirv_cache_record_count_ = 0;
++  uint64_t spirv_cache_payload_bytes_ = 0;
++  uint64_t spirv_cache_file_hash_ = 0;
++  std::map<std::pair<uint64_t, uint64_t>, borderlands::spirv_cache::Entry> spirv_cache_;
++
+   // Pipeline storage output stream, for preload in the next emulator runs.
+   FILE* pipeline_storage_file_ = nullptr;
+   bool pipeline_storage_file_flush_needed_ = false;
+ 
+   // Thread for asynchronous writing to the storage streams.
+   void StorageWriteThread();
++  void WriteSpirvCacheEntries(std::deque<borderlands::spirv_cache::Entry>& entries);
++  void StoreSpirvCacheRecord(SpirvShader& shader,
++                             const VulkanShader::VulkanTranslation& translation);
++  void SetupShaderBindingLayout(VulkanShader& shader);
+   std::mutex storage_write_request_lock_;
+   std::condition_variable storage_write_request_cond_;
+   // Storage thread input is protected with storage_write_request_lock_, and the
+   // thread is notified about its change via storage_write_request_cond_.
+   std::deque<const Shader*> storage_write_shader_queue_;
+   std::deque<PipelineStoredDescription> storage_write_pipeline_queue_;
++  std::deque<borderlands::spirv_cache::Entry> storage_write_spirv_queue_;
+   bool storage_write_flush_shaders_ = false;
+   bool storage_write_flush_pipelines_ = false;
+   bool storage_write_thread_shutdown_ = false;
+--- a/src/graphics/vulkan/pipeline_cache.cpp
++++ b/src/graphics/vulkan/pipeline_cache.cpp
+@@ -16,9 +16,11 @@
+ #include <cstdint>
+ #include <cstring>
+ #include <memory>
++#include <optional>
+ #include <set>
+ #include <string>
+ #include <string_view>
++#include <type_traits>
+ #include <utility>
+ #include <vector>
+ 
+@@ -763,6 +765,86 @@
+            shader_storage_file_);
+   }
+ 
++  // Persistent translated-SPIR-V cache. It is read after the shaders are
++  // loaded (the keys are ucode hashes) and before any translation, so a warm
++  // start can skip the translator entirely.
++  const auto spirv_cache_file_path =
++      shader_storage_shareable_root / fmt::format("{:08X}.vkspv", title_id);
++  const std::string spirv_cache_fingerprint_string =
++      shader_translator_->GetCacheFingerprintString();
++  spirv_cache_fingerprint_ =
++      XXH3_64bits(spirv_cache_fingerprint_string.data(), spirv_cache_fingerprint_string.size());
++  std::error_code spirv_cache_exists_ec;
++  const bool spirv_cache_exists =
++      std::filesystem::exists(spirv_cache_file_path, spirv_cache_exists_ec) &&
++      !spirv_cache_exists_ec;
++  // "r+b" (not "a+b"): the writer rewrites the 56-byte header in place after
++  // appending records. Append mode would send every header write to EOF.
++  spirv_cache_file_ = rex::filesystem::OpenFile(
++      spirv_cache_file_path, spirv_cache_exists ? "r+b" : "w+b");
++  if (spirv_cache_file_) {
++    rex::filesystem::Seek(spirv_cache_file_, 0, SEEK_SET);
++    const auto spirv_cache_load_start = std::chrono::steady_clock::now();
++    auto reset_spirv_cache = [&]() {
++      fclose(spirv_cache_file_);
++      spirv_cache_file_ = nullptr;
++      auto quarantined = QuarantineFile(spirv_cache_file_path);
++      if (!quarantined.empty()) {
++        REXGPU_WARN("VulkanPipelineCache: Quarantined invalid SPIR-V cache: {}",
++                    rex::path_to_utf8(quarantined));
++      }
++      spirv_cache_file_ = rex::filesystem::OpenFile(spirv_cache_file_path, "w+b");
++      if (spirv_cache_file_) {
++        rex::filesystem::Seek(spirv_cache_file_, 0, SEEK_END);
++      }
++    };
++    if (REXCVAR_GET(vulkan_pipeline_cache_bounds)) {
++      std::error_code ec;
++      const uintmax_t spirv_cache_size = std::filesystem::file_size(spirv_cache_file_path, ec);
++      if (ec || spirv_cache_size > borderlands::spirv_cache::kMaxFileBytes) {
++        REXGPU_WARN("VulkanPipelineCache: SPIR-V cache exceeds hard file limit or is unreadable");
++        reset_spirv_cache();
++      }
++    }
++    if (spirv_cache_file_) {
++      CacheFileLimits spirv_cache_limits;
++      spirv_cache_limits.max_record_bytes = borderlands::spirv_cache::kMaxRecordBytes;
++      CacheFileError spirv_cache_error = CacheFileError::kNone;
++      const std::optional<std::vector<uint8_t>> spirv_cache_bytes =
++          ReadBoundedFile(spirv_cache_file_path, spirv_cache_limits, spirv_cache_error);
++      if (!spirv_cache_bytes) {
++        REXGPU_WARN("VulkanPipelineCache: Failed to read SPIR-V cache ({})",
++                    static_cast<int>(spirv_cache_error));
++        reset_spirv_cache();
++      } else if (!spirv_cache_bytes->empty()) {
++        auto spirv_cache_loaded =
++            borderlands::spirv_cache::Deserialize(*spirv_cache_bytes, spirv_cache_fingerprint_);
++        if (spirv_cache_loaded.status != borderlands::spirv_cache::Status::kOk) {
++          REXGPU_WARN("VulkanPipelineCache: Quarantining invalid SPIR-V cache: {}",
++                      borderlands::spirv_cache::ToString(spirv_cache_loaded.status));
++          reset_spirv_cache();
++        } else {
++          for (borderlands::spirv_cache::Entry& entry : spirv_cache_loaded.entries) {
++            spirv_cache_.emplace(
++                std::make_pair(entry.ucode_hash, entry.modification_hash), std::move(entry));
++          }
++          spirv_cache_header_written_ = true;
++          spirv_cache_record_count_ = spirv_cache_loaded.header.record_count;
++          spirv_cache_payload_bytes_ = spirv_cache_loaded.header.payload_bytes;
++          spirv_cache_file_hash_ = spirv_cache_loaded.header.file_hash;
++          REXGPU_INFO(
++              "VulkanPipelineCache: Loaded {} SPIR-V cache records ({} bytes, fingerprint "
++              "{:016X}) from {} in {:.3f} ms",
++              spirv_cache_.size(), spirv_cache_payload_bytes_, spirv_cache_fingerprint_,
++              rex::path_to_utf8(spirv_cache_file_path),
++              std::chrono::duration<double, std::milli>(
++                  std::chrono::steady_clock::now() - spirv_cache_load_start)
++                  .count());
++        }
++      }
++    }
++  }
++
+   // Translate shader modifications needed for stored pipelines.
+   rex::core::GetPerformanceBaseline().Set(
+       rex::core::PerformanceMetric::kShaderTranslationsNeeded,
+@@ -948,6 +1030,17 @@
+   }
+   storage_write_shader_queue_.clear();
+   storage_write_pipeline_queue_.clear();
++  storage_write_spirv_queue_.clear();
++
++  if (spirv_cache_file_) {
++    fclose(spirv_cache_file_);
++    spirv_cache_file_ = nullptr;
++  }
++  spirv_cache_.clear();
++  spirv_cache_header_written_ = false;
++  spirv_cache_record_count_ = 0;
++  spirv_cache_payload_bytes_ = 0;
++  spirv_cache_file_hash_ = borderlands::spirv_cache::kHashOffset;
+ 
+   if (pipeline_storage_file_) {
+     fclose(pipeline_storage_file_);
+@@ -1503,74 +1596,224 @@
+ 
+ bool VulkanPipelineCache::TranslateAnalyzedShader(SpirvShaderTranslator& translator,
+                                                   VulkanShader::VulkanTranslation& translation) {
+-  rex::core::GetPerformanceBaseline().Add(rex::core::PerformanceMetric::kShaderTranslations);
+   VulkanShader& shader = static_cast<VulkanShader&>(translation.shader());
+ 
+-  // Perform translation.
+-  // If this fails the shader will be marked as invalid and ignored later.
+-  if (!translator.TranslateAnalyzedShader(translation)) {
+-    REXGPU_ERROR("Shader {:016X} translation failed; marking as ignored", shader.ucode_data_hash());
+-    return false;
+-  }
+-  if (translation.GetOrCreateShaderModule() == VK_NULL_HANDLE) {
+-    return false;
+-  }
++  if (!translation.is_translated()) {
++    const auto key = std::make_pair(shader.ucode_data_hash(), translation.modification());
++    bool cache_entry = false;
++    bool cache_hit = false;
++    {
++      std::lock_guard<std::mutex> cache_lock(spirv_cache_mutex_);
++      const auto cache_it = spirv_cache_.find(key);
++      if (cache_it != spirv_cache_.end()) {
++        cache_entry = true;
++        if (cache_it->second.valid &&
++            translator.UseCachedSpirv(shader, translation, cache_it->second)) {
++          cache_hit = true;
++        }
++      }
++    }
++    if (cache_hit && translation.GetOrCreateShaderModule() != VK_NULL_HANDLE) {
++      SetupShaderBindingLayout(shader);
++      translation.MarkBackendReady();
++      rex::core::GetPerformanceBaseline().Add(
++          rex::core::PerformanceMetric::kShaderSpirvCacheHits);
++      return true;
++    }
++    if (cache_entry) {
++      // The cached translation did not compile or was invalid. Drop it so the
++      // next attempt translates the shader instead of retrying the bad entry.
++      std::lock_guard<std::mutex> cache_lock(spirv_cache_mutex_);
++      spirv_cache_.erase(key);
++      translation.ClearInvalid();
++    }
++    rex::core::GetPerformanceBaseline().Add(
++        rex::core::PerformanceMetric::kShaderSpirvCacheMisses);
+ 
+-  // TODO(Triang3l): Log that the shader has been successfully translated in
+-  // common code.
++    // Perform translation.
++    // If this fails the shader will be marked as invalid and ignored later.
++    rex::core::GetPerformanceBaseline().Add(rex::core::PerformanceMetric::kShaderTranslations);
++    if (!translator.TranslateAnalyzedShader(translation)) {
++      REXGPU_ERROR("Shader {:016X} translation failed; marking as ignored",
++                  shader.ucode_data_hash());
++      return false;
++    }
++    if (translation.GetOrCreateShaderModule() == VK_NULL_HANDLE) {
++      return false;
++    }
++  }
+ 
+   // Set up the texture binding layout.
++  SetupShaderBindingLayout(shader);
++
++  translation.MarkBackendReady();
++  StoreSpirvCacheRecord(shader, translation);
++  return true;
++}
++
++void VulkanPipelineCache::SetupShaderBindingLayout(VulkanShader& shader) {
+   std::lock_guard<std::mutex> layout_lock(layouts_mutex_);
+-  if (shader.EnterBindingLayoutUserUIDSetup()) {
+-    // Obtain the unique IDs of the binding layout if there are any texture
+-    // bindings, for invalidation in the command processor.
+-    size_t texture_binding_layout_uid = kLayoutUIDEmpty;
+-    const std::vector<VulkanShader::TextureBinding>& texture_bindings =
+-        shader.GetTextureBindingsAfterTranslation();
+-    size_t texture_binding_count = texture_bindings.size();
+-    if (texture_binding_count) {
+-      size_t texture_binding_layout_bytes =
+-          texture_binding_count * sizeof(*texture_bindings.data());
+-      uint64_t texture_binding_layout_hash =
+-          XXH3_64bits(texture_bindings.data(), texture_binding_layout_bytes);
+-      auto found_range = texture_binding_layout_map_.equal_range(texture_binding_layout_hash);
+-      for (auto it = found_range.first; it != found_range.second; ++it) {
+-        if (it->second.vector_span_length == texture_binding_count &&
+-            !std::memcmp(texture_binding_layouts_.data() + it->second.vector_span_offset,
+-                         texture_bindings.data(), texture_binding_layout_bytes)) {
+-          texture_binding_layout_uid = it->second.uid;
+-          break;
+-        }
++  if (!shader.EnterBindingLayoutUserUIDSetup()) {
++    return;
++  }
++
++  // Obtain the unique IDs of the binding layout if there are any texture
++  // bindings, for invalidation in the command processor.
++  size_t texture_binding_layout_uid = kLayoutUIDEmpty;
++  const std::vector<VulkanShader::TextureBinding>& texture_bindings =
++      shader.GetTextureBindingsAfterTranslation();
++  size_t texture_binding_count = texture_bindings.size();
++  if (texture_binding_count) {
++    size_t texture_binding_layout_bytes = texture_binding_count * sizeof(*texture_bindings.data());
++    uint64_t texture_binding_layout_hash =
++        XXH3_64bits(texture_bindings.data(), texture_binding_layout_bytes);
++    auto found_range = texture_binding_layout_map_.equal_range(texture_binding_layout_hash);
++    for (auto it = found_range.first; it != found_range.second; ++it) {
++      if (it->second.vector_span_length == texture_binding_count &&
++          !std::memcmp(texture_binding_layouts_.data() + it->second.vector_span_offset,
++                       texture_bindings.data(), texture_binding_layout_bytes)) {
++        texture_binding_layout_uid = it->second.uid;
++        break;
+       }
+-      if (texture_binding_layout_uid == kLayoutUIDEmpty) {
+-        static_assert(kLayoutUIDEmpty == 0,
+-                      "Layout UID is size + 1 because it's assumed that 0 is the UID for "
+-                      "an empty layout");
+-        texture_binding_layout_uid = texture_binding_layout_map_.size() + 1;
+-        LayoutUID new_uid;
+-        new_uid.uid = texture_binding_layout_uid;
+-        new_uid.vector_span_offset = texture_binding_layouts_.size();
+-        new_uid.vector_span_length = texture_binding_count;
+-        texture_binding_layouts_.resize(new_uid.vector_span_offset + texture_binding_count);
+-        std::memcpy(texture_binding_layouts_.data() + new_uid.vector_span_offset,
+-                    texture_bindings.data(), texture_binding_layout_bytes);
+-        texture_binding_layout_map_.emplace(texture_binding_layout_hash, new_uid);
+-      }
+-    }
+-    shader.SetTextureBindingLayoutUserUID(texture_binding_layout_uid);
+-
+-    // Use the sampler count for samplers because it's the only thing that must
+-    // be the same for layouts to be compatible in this case
+-    // (instruction-specified parameters are used as overrides for creating
+-    // actual samplers).
+-    static_assert(kLayoutUIDEmpty == 0,
+-                  "Empty layout UID is assumed to be 0 because for bindful samplers, the "
+-                  "UID is their count");
+-    shader.SetSamplerBindingLayoutUserUID(shader.GetSamplerBindingsAfterTranslation().size());
++    }
++    if (texture_binding_layout_uid == kLayoutUIDEmpty) {
++      static_assert(kLayoutUIDEmpty == 0,
++                    "Layout UID is size + 1 because it's assumed that 0 is the UID for "
++                    "an empty layout");
++      texture_binding_layout_uid = texture_binding_layout_map_.size() + 1;
++      LayoutUID new_uid;
++      new_uid.uid = texture_binding_layout_uid;
++      new_uid.vector_span_offset = texture_binding_layouts_.size();
++      new_uid.vector_span_length = texture_binding_count;
++      texture_binding_layouts_.resize(new_uid.vector_span_offset + texture_binding_count);
++      std::memcpy(texture_binding_layouts_.data() + new_uid.vector_span_offset,
++                  texture_bindings.data(), texture_binding_layout_bytes);
++      texture_binding_layout_map_.emplace(texture_binding_layout_hash, new_uid);
++    }
++  }
++  shader.SetTextureBindingLayoutUserUID(texture_binding_layout_uid);
++
++  // Use the sampler count for samplers because it's the only thing that must
++  // be the same for layouts to be compatible in this case
++  // (instruction-specified parameters are used as overrides for creating
++  // actual samplers).
++  static_assert(kLayoutUIDEmpty == 0,
++                "Empty layout UID is assumed to be 0 because for bindful samplers, the "
++                "UID is their count");
++  shader.SetSamplerBindingLayoutUserUID(shader.GetSamplerBindingsAfterTranslation().size());
++}
++
++void VulkanPipelineCache::StoreSpirvCacheRecord(
++    SpirvShader& shader, const VulkanShader::VulkanTranslation& translation) {
++  if (!spirv_cache_file_ || shader.ucode_data_hash() == 0) {
++    return;
++  }
++  const auto& binary = translation.translated_binary();
++  if (binary.empty() || binary.size() % sizeof(uint32_t) != 0 ||
++      binary.size() > borderlands::spirv_cache::kMaxRecordBytes -
++                           borderlands::spirv_cache::kRecordBytes) {
++    return;
+   }
++  const auto& texture_bindings = shader.GetTextureBindingsAfterTranslation();
++  const auto& sampler_bindings = shader.GetSamplerBindingsAfterTranslation();
+ 
+-  translation.MarkBackendReady();
+-  return true;
++  borderlands::spirv_cache::Entry entry;
++  entry.ucode_hash = shader.ucode_data_hash();
++  entry.modification_hash = translation.modification();
++  entry.valid = true;
++  entry.binding_mask = shader.GetUsedTextureMaskAfterTranslation();
++  entry.spirv.resize(binary.size() / sizeof(uint32_t));
++  std::memcpy(entry.spirv.data(), binary.data(), binary.size());
++  entry.texture_bindings.resize(
++      texture_bindings.size() * sizeof(std::decay_t<decltype(texture_bindings)>::value_type));
++  if (!entry.texture_bindings.empty()) {
++    std::memcpy(entry.texture_bindings.data(), texture_bindings.data(),
++                entry.texture_bindings.size());
++  }
++  entry.sampler_bindings.resize(
++      sampler_bindings.size() * sizeof(std::decay_t<decltype(sampler_bindings)>::value_type));
++  if (!entry.sampler_bindings.empty()) {
++    std::memcpy(entry.sampler_bindings.data(), sampler_bindings.data(),
++                entry.sampler_bindings.size());
++  }
++
++  {
++    std::lock_guard<std::mutex> cache_lock(spirv_cache_mutex_);
++    const auto key = std::make_pair(entry.ucode_hash, entry.modification_hash);
++    if (spirv_cache_.find(key) != spirv_cache_.end()) {
++      return;
++    }
++    spirv_cache_.emplace(key, entry);
++  }
++  {
++    std::lock_guard<std::mutex> lock(storage_write_request_lock_);
++    storage_write_spirv_queue_.push_back(std::move(entry));
++  }
++  rex::core::GetPerformanceBaseline().Add(rex::core::PerformanceMetric::kShaderSpirvCacheWrites);
++}
++
++void VulkanPipelineCache::WriteSpirvCacheEntries(
++    std::deque<borderlands::spirv_cache::Entry>& entries) {
++  if (entries.empty() || !spirv_cache_file_) {
++    return;
++  }
++  assert_not_null(spirv_cache_file_);
++
++  if (!spirv_cache_header_written_) {
++    borderlands::spirv_cache::Header header;
++    header.fingerprint = spirv_cache_fingerprint_;
++    header.record_count = spirv_cache_record_count_;
++    header.payload_bytes = spirv_cache_payload_bytes_;
++    header.file_hash = spirv_cache_file_hash_;
++    const std::vector<uint8_t> header_bytes =
++        borderlands::spirv_cache::PackHeaderWithHash(header);
++    rex::filesystem::Seek(spirv_cache_file_, 0, SEEK_SET);
++    if (fwrite(header_bytes.data(), 1, header_bytes.size(), spirv_cache_file_) !=
++        header_bytes.size()) {
++      REXGPU_ERROR("VulkanPipelineCache: Failed to write SPIR-V cache header");
++      return;
++    }
++    spirv_cache_header_written_ = true;
++  }
++
++  uint64_t record_hash = 0;
++  rex::filesystem::Seek(spirv_cache_file_, 0, SEEK_END);
++  while (!entries.empty()) {
++    const borderlands::spirv_cache::Entry entry = std::move(entries.front());
++    entries.pop_front();
++    const std::vector<uint8_t> record = borderlands::spirv_cache::PackRecord(entry, &record_hash);
++    if (fwrite(record.data(), 1, record.size(), spirv_cache_file_) != record.size()) {
++      REXGPU_ERROR("VulkanPipelineCache: Failed to write SPIR-V cache record");
++      return;
++    }
++    ++spirv_cache_record_count_;
++    spirv_cache_payload_bytes_ += record.size();
++    uint64_t hash = spirv_cache_file_hash_;
++    for (uint8_t byte : record) {
++      hash ^= byte;
++      hash *= 0x100000001b3ull;
++    }
++    spirv_cache_file_hash_ = hash;
++  }
++
++  // Update the header in place. The header hash covers the first 46 bytes,
++  // so the fields can be rewritten without invalidating the file.
++  borderlands::spirv_cache::Header header;
++  header.fingerprint = spirv_cache_fingerprint_;
++  header.record_count = spirv_cache_record_count_;
++  header.payload_bytes = spirv_cache_payload_bytes_;
++  header.file_hash = spirv_cache_file_hash_;
++  const std::vector<uint8_t> header_bytes =
++        borderlands::spirv_cache::PackHeaderWithHash(header);
++  rex::filesystem::Seek(spirv_cache_file_, 0, SEEK_SET);
++  if (fwrite(header_bytes.data(), 1, header_bytes.size(), spirv_cache_file_) !=
++      header_bytes.size()) {
++    REXGPU_ERROR("VulkanPipelineCache: Failed to update SPIR-V cache header");
++    return;
++  }
++  if (fflush(spirv_cache_file_) != 0) {
++    REXGPU_ERROR("VulkanPipelineCache: Failed to flush SPIR-V cache");
++  }
+ }
+ 
+ void VulkanPipelineCache::WritePipelineRenderTargetDescription(
+@@ -4028,6 +4271,8 @@
+     const Shader* shader = nullptr;
+     PipelineStoredDescription pipeline_description;
+     bool write_pipeline = false;
++    std::deque<borderlands::spirv_cache::Entry> spirv_entries;
++    bool write_spirv = false;
+     {
+       std::unique_lock<std::mutex> lock(storage_write_request_lock_);
+       if (storage_write_thread_shutdown_) {
+@@ -4049,7 +4294,12 @@
+         storage_write_flush_pipelines_ = false;
+         flush_pipelines = true;
+       }
+-      if (!shader && !write_pipeline) {
++      if (!storage_write_spirv_queue_.empty()) {
++        spirv_entries = std::move(storage_write_spirv_queue_);
++        storage_write_spirv_queue_.clear();
++        write_spirv = true;
++      }
++      if (!shader && !write_pipeline && !write_spirv) {
+         storage_write_request_cond_.wait(lock);
+         continue;
+       }
+@@ -4076,6 +4326,10 @@
+       assert_not_null(pipeline_storage_file_);
+       fwrite(&pipeline_description, sizeof(pipeline_description), 1, pipeline_storage_file_);
+     }
++
++    if (write_spirv) {
++      WriteSpirvCacheEntries(spirv_entries);
++    }
+   }
+ }
+ 
+--- a/include/rex/graphics/pipeline/shader/shader.h
++++ b/include/rex/graphics/pipeline/shader/shader.h
+@@ -819,6 +819,11 @@
+     std::pair<std::filesystem::path, std::filesystem::path> Dump(
+         const std::filesystem::path& base_path, const char* path_prefix) const;
+ 
++   public:
++    // Clears the failure flag after a cached module failed to compile so the
++    // translator can publish a replacement for the same translation object.
++    void ClearInvalid() { invalid_.store(false, std::memory_order_release); }
++
+    protected:
+     Translation(Shader& shader, uint64_t modification)
+         : shader_(shader), modification_(modification) {}
+@@ -826,9 +831,20 @@
+     // If there was some failure during preparation on the implementation side.
+     void MakeInvalid() { invalid_.store(true, std::memory_order_release); }
+ 
++    // Publish a pre-translated binary from the persistent SPIR-V cache as a
++    // complete translation. The caller must still create the VkShaderModule and
++    // restore the binding-layout state.
++    void PublishCachedTranslation(std::vector<uint8_t> binary) {
++      Data data;
++      data.valid = true;
++      data.binary = std::move(binary);
++      PublishTranslation(std::move(data));
++    }
++
+    private:
+     friend class Shader;
+     friend class ShaderTranslator;
++    friend class SpirvShaderTranslator;
+ 
+     struct Data {
+       bool valid = false;
+--- a/include/rex/graphics/pipeline/shader/spirv_translator.h
++++ b/include/rex/graphics/pipeline/shader/spirv_translator.h
+@@ -22,8 +22,12 @@
+ #include <rex/graphics/xenos.h>
+ #include <rex/ui/vulkan/device.h>
+ 
++#include "../../../../../../../src/spirv_cache_format.h"
++
+ namespace rex::graphics {
+ 
++class SpirvShader;
++
+ class SpirvShaderTranslator : public ShaderTranslator {
+  public:
+   union Modification {
+@@ -435,6 +439,16 @@
+     return GetSharedMemoryStorageBufferCountLog2(features_.max_storage_buffer_range);
+   }
+ 
++  // Hash over every translator setting that can change generated SPIR-V. The
++  // pipeline cache uses this as the .vkspv fingerprint; bump
++  // Modification::kVersion when the translator output changes.
++  std::string GetCacheFingerprintString() const;
++
++  // Publishes pre-translated SPIR-V and restores the binding vectors. The
++  // caller must still create the VkShaderModule and pipeline bindings.
++  bool UseCachedSpirv(SpirvShader& shader, Shader::Translation& translation,
++                      const borderlands::spirv_cache::Entry& entry);
++
+   // Creates a special fragment shader without color outputs - this resets the
+   // state of the translator.
+   std::vector<uint8_t> CreateDepthOnlyFragmentShader(
+--- a/src/graphics/pipeline/shader/spirv_translator.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator.cpp
+@@ -12,6 +12,7 @@
+ #include <algorithm>
+ #include <cstddef>
+ #include <cstdint>
++#include <cstring>
+ #include <memory>
+ #include <string>
+ #include <utility>
+@@ -72,6 +73,62 @@
+   }
+ }
+ 
++std::string SpirvShaderTranslator::GetCacheFingerprintString() const {
++  return fmt::format(
++      "vkspv:v1;mod={};spirv={};ssbo={};full_index={};vertex_atomics={};fragment_atomics={};"
++      "clip={};cull={};swizzle={};signed_zero={};denorm={};rte={};interlock={};demote={};"
++      "sample_rate={};native_with_attachments={};native_no_attachments={};fsi={};"
++      "draw={}/{};eighths={}/{}",
++      Modification::kVersion, features_.spirv_version, features_.max_storage_buffer_range,
++      features_.full_draw_index_uint32, features_.vertex_pipeline_stores_and_atomics,
++      features_.fragment_stores_and_atomics, features_.clip_distance, features_.cull_distance,
++      features_.image_view_format_swizzle, features_.signed_zero_inf_nan_preserve_float32,
++      features_.denorm_flush_to_zero_float32, features_.rounding_mode_rte_float32,
++      features_.fragment_shader_sample_interlock, features_.demote_to_helper_invocation,
++      features_.sample_rate_shading, native_2x_msaa_with_attachments_,
++      native_2x_msaa_no_attachments_, edram_fragment_shader_interlock_, draw_resolution_scale_x_,
++      draw_resolution_scale_y_, render_eighths_x_, render_eighths_y_);
++}
++
++bool SpirvShaderTranslator::UseCachedSpirv(SpirvShader& shader, Shader::Translation& translation,
++                                           const borderlands::spirv_cache::Entry& entry) {
++  if (!entry.valid || entry.spirv.size() < 2 || entry.spirv[0] != 0x07230203u ||
++      entry.spirv[1] < 0x00010000u || entry.spirv[1] > 0x00010500u ||
++      (entry.spirv[1] & 0xFFFFu) % 0x100u != 0) {
++    return false;
++  }
++  if (entry.texture_bindings.size() % sizeof(SpirvShader::TextureBinding) != 0 ||
++      entry.sampler_bindings.size() % sizeof(SpirvShader::SamplerBinding) != 0) {
++    return false;
++  }
++  const size_t texture_count = entry.texture_bindings.size() / sizeof(SpirvShader::TextureBinding);
++  const size_t sampler_count =
++      entry.sampler_bindings.size() / sizeof(SpirvShader::SamplerBinding);
++  if (texture_count) {
++    shader.texture_bindings_.assign(
++        reinterpret_cast<const SpirvShader::TextureBinding*>(entry.texture_bindings.data()),
++        reinterpret_cast<const SpirvShader::TextureBinding*>(entry.texture_bindings.data()) +
++            texture_count);
++  } else {
++    shader.texture_bindings_.clear();
++  }
++  if (sampler_count) {
++    shader.sampler_bindings_.assign(
++        reinterpret_cast<const SpirvShader::SamplerBinding*>(entry.sampler_bindings.data()),
++        reinterpret_cast<const SpirvShader::SamplerBinding*>(entry.sampler_bindings.data()) +
++            sampler_count);
++  } else {
++    shader.sampler_bindings_.clear();
++  }
++  shader.used_texture_mask_ = static_cast<uint32_t>(entry.binding_mask);
++  shader.bindings_setup_entered_.test_and_set(std::memory_order_relaxed);
++
++  std::vector<uint8_t> binary(entry.spirv.size() * sizeof(uint32_t));
++  std::memcpy(binary.data(), entry.spirv.data(), binary.size());
++  translation.PublishCachedTranslation(std::move(binary));
++  return translation.is_valid();
++}
++
+ uint64_t SpirvShaderTranslator::GetDefaultVertexShaderModification(
+     uint32_t dynamic_addressable_register_count,
+     Shader::HostVertexShaderType host_vertex_shader_type) const {
+--- a/include/rex/core/performance_baseline.h
++++ b/include/rex/core/performance_baseline.h
+@@ -69,6 +69,9 @@
+   kShaderStorageRecordsLoaded,
+   kPipelineStorageRecordsLoaded,
+   kShaderTranslationsNeeded,
++  kShaderSpirvCacheHits,
++  kShaderSpirvCacheMisses,
++  kShaderSpirvCacheWrites,
+   kInputEvents,
+   kCount,
+ };
+--- a/src/core/performance_baseline.cpp
++++ b/src/core/performance_baseline.cpp
+@@ -158,6 +158,9 @@
+   const uint64_t shader_storage_loaded = exchange(PerformanceMetric::kShaderStorageRecordsLoaded);
+   const uint64_t pipeline_storage_loaded = exchange(PerformanceMetric::kPipelineStorageRecordsLoaded);
+   const uint64_t shader_translations_needed = exchange(PerformanceMetric::kShaderTranslationsNeeded);
++  const uint64_t spirv_cache_hits = exchange(PerformanceMetric::kShaderSpirvCacheHits);
++  const uint64_t spirv_cache_misses = exchange(PerformanceMetric::kShaderSpirvCacheMisses);
++  const uint64_t spirv_cache_writes = exchange(PerformanceMetric::kShaderSpirvCacheWrites);
+   const uint64_t input_events = exchange(PerformanceMetric::kInputEvents);
+   const double one_percent_low_fps =
+       frame_summary.p99 > 0.0 ? 1000.0 / frame_summary.p99 : 0.0;
+@@ -171,7 +174,8 @@
+       "pipeline_creates_sync={} pipeline_creates_async={} shader_translations={} "
+       "shader_translations_gpu={} shader_module_creates={} no_fragment_color_pipelines={} "
+       "texture_evictions={} texture_evicted_bytes={} shader_storage_records_loaded={} "
+-      "pipeline_storage_records_loaded={} shader_translations_needed={} input_events={} "
++      "pipeline_storage_records_loaded={} shader_translations_needed={} "
++      "spirv_cache_hits={} spirv_cache_misses={} spirv_cache_writes={} input_events={} "
+       "input_to_present_p50_ms={:.3f} input_to_present_p99_ms={:.3f} "
+       "input_to_present_max_ms={:.3f}",
+       REXCVAR_GET(perf_baseline_interval_s), frames, vblanks, presents,
+@@ -181,8 +185,8 @@
+       pipeline_creates, pipeline_creates_sync, pipeline_creates_async,
+       shader_translations, shader_translations_gpu, shader_module_creates, no_fragment_color,
+       texture_evictions, texture_evicted_bytes, shader_storage_loaded, pipeline_storage_loaded,
+-      shader_translations_needed, input_events, input_summary.p50, input_summary.p99,
+-      input_summary.max);
++      shader_translations_needed, spirv_cache_hits, spirv_cache_misses, spirv_cache_writes,
++      input_events, input_summary.p50, input_summary.p99, input_summary.max);
+ }
+ 
+ PerformanceBaseline& GetPerformanceBaseline() {

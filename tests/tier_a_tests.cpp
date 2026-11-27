@@ -10,6 +10,8 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <optional>
 #include <string>
@@ -22,6 +24,7 @@
 #include "guest_address.h"
 #include "guest_strings.h"
 #include "hook_predicates.h"
+#include "spirv_cache_format.h"
 
 namespace {
 
@@ -33,6 +36,10 @@ std::string ShowVal(bool value) { return value ? "true" : "false"; }
 std::string ShowVal(std::string_view value) { return "'" + std::string(value) + "'"; }
 
 std::string ShowVal(const char* value) { return ShowVal(std::string_view(value)); }
+
+std::string ShowVal(borderlands::spirv_cache::Status status) {
+  return borderlands::spirv_cache::ToString(status);
+}
 
 std::string ShowVal(borderlands::D3D9PollAction action) {
   switch (action) {
@@ -426,6 +433,139 @@ void TestSyncSkipFrameTarget() {
   CHECK_EQ(SyncSkipFrameTarget(kMarker, 9480u, 0xFFFFFFFEu), std::optional<uint32_t>{});
 }
 
+// ---------------------------------------------------------------------------
+// Persistent translated-SPIR-V cache format (Phase 2.1)
+// ---------------------------------------------------------------------------
+
+void TestSpirvCacheFormat() {
+  using borderlands::spirv_cache::Deserialize;
+  using borderlands::spirv_cache::DeserializeResult;
+  using borderlands::spirv_cache::Entry;
+  using borderlands::spirv_cache::Load;
+  using borderlands::spirv_cache::Save;
+  using borderlands::spirv_cache::Serialize;
+  using borderlands::spirv_cache::Status;
+  using borderlands::spirv_cache::kMaxFileBytes;
+  using borderlands::spirv_cache::kMaxRecords;
+
+  constexpr uint64_t kFingerprint = 0x5A5A1234ULL;
+  auto MakeEntry = [](uint64_t ucode, uint64_t modification, bool valid) {
+    Entry entry;
+    entry.ucode_hash = ucode;
+    entry.modification_hash = modification;
+    entry.binding_mask = valid ? 3u : 0u;
+    entry.valid = valid;
+    entry.spirv = {0x07230203u, 0x00010000u, 0x00010000u};
+    entry.texture_bindings = {0x00, 0x00, 0x00, 0x00};
+    entry.sampler_bindings = {0x00, 0x00, 0x00, 0x00};
+    return entry;
+  };
+
+  std::vector<Entry> entries = {MakeEntry(0x1111, 0x2222, true),
+                                MakeEntry(0x3333, 0x4444, false)};
+  Status status = Status::kOk;
+  std::vector<uint8_t> bytes = Serialize(entries, kFingerprint, &status);
+  CHECK(status == Status::kOk);
+  CHECK(!bytes.empty());
+  CHECK_EQ(bytes.size() % 4, 0u);
+
+  DeserializeResult result = Deserialize(bytes, kFingerprint);
+  CHECK(result.status == Status::kOk);
+  CHECK_EQ(result.entries.size(), entries.size());
+  CHECK_EQ(result.entries[0].ucode_hash, entries[0].ucode_hash);
+  CHECK_EQ(result.entries[0].modification_hash, entries[0].modification_hash);
+  CHECK_EQ(result.entries[0].binding_mask, entries[0].binding_mask);
+  CHECK_EQ(result.entries[0].valid, entries[0].valid);
+  CHECK(result.entries[0].spirv == entries[0].spirv);
+  CHECK(result.entries[0].texture_bindings == entries[0].texture_bindings);
+  CHECK(result.entries[0].sampler_bindings == entries[0].sampler_bindings);
+  CHECK_EQ(result.entries[1].ucode_hash, entries[1].ucode_hash);
+  CHECK_EQ(result.entries[1].modification_hash, entries[1].modification_hash);
+  CHECK_EQ(result.entries[1].binding_mask, entries[1].binding_mask);
+  CHECK_EQ(result.entries[1].valid, entries[1].valid);
+  CHECK(result.entries[1].spirv == entries[1].spirv);
+  CHECK(result.entries[1].texture_bindings == entries[1].texture_bindings);
+  CHECK(result.entries[1].sampler_bindings == entries[1].sampler_bindings);
+  CHECK_EQ(result.entries.size(), 2u);
+  CHECK_EQ(result.header.record_count, entries.size());
+  CHECK_EQ(result.header.payload_bytes, bytes.size() - borderlands::spirv_cache::kHeaderBytes);
+  CHECK_EQ(result.header.fingerprint, kFingerprint);
+
+  Status fingerprint_status = Deserialize(bytes, 0x5A5A9999ULL).status;
+  CHECK(fingerprint_status == Status::kFingerprintMismatch);
+
+  std::vector<uint8_t> corrupt = bytes;
+  corrupt[110] ^= 0x01;
+  CHECK(Deserialize(corrupt, kFingerprint).status == Status::kCorruptRecord);
+
+  std::vector<uint8_t> truncated = bytes;
+  truncated.resize(20);
+  CHECK(Deserialize(truncated, kFingerprint).status == Status::kTruncated);
+
+  std::vector<Entry> duplicates = {MakeEntry(1, 1, true), MakeEntry(1, 1, false)};
+  Status duplicate_status = Status::kOk;
+  Serialize(duplicates, kFingerprint, &duplicate_status);
+  CHECK(duplicate_status == Status::kDuplicateRecord);
+
+  Entry huge = MakeEntry(0x5555, 0x6666, true);
+  huge.spirv.assign(4200000, 0x07230203);
+  Status huge_status = Status::kOk;
+  Serialize({huge}, kFingerprint, &huge_status);
+  CHECK(huge_status == Status::kTooLargeRecord);
+
+  std::vector<Entry> many(kMaxRecords + 1);
+  Status many_status = Status::kOk;
+  Serialize(many, kFingerprint, &many_status);
+  CHECK(many_status == Status::kTooManyRecords);
+
+  auto dir = std::filesystem::temp_directory_path() / "bl2-spirv-cache-test";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+
+  auto big = dir / "big.spirv";
+  {
+    std::ofstream create(big, std::ios::binary | std::ios::trunc);
+  }
+  std::filesystem::resize_file(big, kMaxFileBytes + 1);
+  std::vector<Entry> loaded;
+  std::string error;
+  Status load_status = Load(big, kFingerprint, &loaded, &error);
+  CHECK(load_status == Status::kTooLargeFile);
+
+  auto path = dir / "cache.spirv";
+  {
+    std::ofstream old(path, std::ios::binary | std::ios::trunc);
+    old.write("old", 3);
+  }
+
+  Entry oversized = MakeEntry(0x7777, 0x8888, true);
+  oversized.spirv.assign(4200000, 0x07230203);
+  Status oversized_save = Save(path, {oversized}, kFingerprint, &error);
+  CHECK_EQ(oversized_save, Status::kTooLargeRecord);
+
+  std::ifstream check(path, std::ios::binary);
+  std::string contents((std::istreambuf_iterator<char>(check)),
+                       std::istreambuf_iterator<char>());
+  check.close();
+  CHECK(contents == "old");
+  CHECK(!std::filesystem::exists(path.string() + ".tmp"));
+
+  Status save_status = Save(path, {MakeEntry(0x9999, 0xAAAA, true)}, kFingerprint, &error);
+  CHECK_EQ(save_status, Status::kOk);
+  CHECK(!std::filesystem::exists(path.string() + ".tmp"));
+
+  std::vector<Entry> loaded_entries;
+  Status load_status2 = Load(path, kFingerprint, &loaded_entries, &error);
+  CHECK(load_status2 == Status::kOk);
+  CHECK(loaded_entries.size() == 1);
+  CHECK(loaded_entries[0].ucode_hash == 0x9999);
+
+  Status wrong_fingerprint = Load(path, 0xDEAD, &loaded_entries, &error);
+  CHECK(wrong_fingerprint == Status::kFingerprintMismatch);
+
+  std::filesystem::remove_all(dir);
+}
+
 }  // namespace
 
 int main() {
@@ -443,6 +583,7 @@ int main() {
   TestD3D9AdaptivePollBackoff();
   TestShouldClearMovieActive();
   TestSyncSkipFrameTarget();
+  TestSpirvCacheFormat();
 
   std::printf("%d passed, %d failed\n", g_passed, g_failed);
   return g_failed == 0 ? 0 : 1;
