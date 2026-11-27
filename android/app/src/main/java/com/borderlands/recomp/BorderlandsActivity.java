@@ -52,8 +52,12 @@ public final class BorderlandsActivity extends SDLActivity
     private static final String TURNIP_ZIP = "Turnip-Rutabaga-v3.zip";
     private static final String TURNIP_LIB = "libvulkan_freedreno.so";
 
+    public static native void pgoChdir(String path);
+
     private File gameRoot;
     private File turnipDir;
+    private File pgoDir;
+    private String pgoProfilePath;
     // Legacy A/START path (key events + adb hotspots). The full touch pad in
     // TouchControlsView drives the same native state; this mask is merged into it.
     private volatile int touchButtons;
@@ -71,11 +75,71 @@ public final class BorderlandsActivity extends SDLActivity
     private static native void rex_sdl_note_input_event();
 
     @Override
+    public void loadLibraries() {
+        super.loadLibraries();
+        // libmain.so is now loaded, so pgoChdir can resolve. Move the process
+        // cwd to app storage before the first instrumented call; the compiler-rt
+        // runtime falls back to a relative default profile file when its
+        // environment is not parsed.
+        if (pgoProfilePath != null
+            && (pgoDir.isDirectory() || pgoDir.mkdirs())) {
+            pgoChdir(pgoDir.getAbsolutePath());
+        }
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         File base = getExternalFilesDir(null);
         if (base == null) {
             base = getFilesDir();
         }
+        String profilePath = null;
+        File profilePathFile = new File(base, "home/pgo/profile_path");
+        if (profilePathFile.isFile()) {
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(
+                        new java.io.FileInputStream(profilePathFile),
+                        java.nio.charset.StandardCharsets.UTF_8))) {
+                String path = reader.readLine();
+                if (path != null && !path.isEmpty()) {
+                    profilePath = path;
+                }
+            } catch (Exception exc) {
+                Log.w(TAG, "Could not read PGO profile path", exc);
+            }
+        }
+        if (profilePath != null) {
+            try {
+                Os.setenv("LLVM_PROFILE_FILE", profilePath, true);
+                Log.i(TAG, "PGO profile file: " + profilePath);
+            } catch (Exception exc) {
+                Log.w(TAG, "Could not set PGO profile file", exc);
+            }
+        }
+        if (profilePath == null) {
+            Bundle extras = getIntent() == null ? null : getIntent().getExtras();
+            if (extras != null) {
+                Object profileValue = extras.get("pgo_profile_path");
+                if (profileValue instanceof String) {
+                    profilePath = (String) profileValue;
+                } else if (profileValue instanceof String[]) {
+                    String[] values = (String[]) profileValue;
+                    if (values.length > 0) {
+                        profilePath = values[0];
+                    }
+                }
+            }
+            if (profilePath != null) {
+                try {
+                    Os.setenv("LLVM_PROFILE_FILE", profilePath, true);
+                    Log.i(TAG, "PGO profile file: " + profilePath);
+                } catch (Exception exc) {
+                    Log.w(TAG, "Could not set PGO profile file", exc);
+                }
+            }
+        }
+        pgoDir = new File(base, "pgo");
+        pgoProfilePath = profilePath;
         gameRoot = new File(base, "game");
         File home = new File(base, "home");
         if (!home.exists() && !home.mkdirs()) {

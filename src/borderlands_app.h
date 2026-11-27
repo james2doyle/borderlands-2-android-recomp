@@ -9,12 +9,23 @@
 #include "hook_registry.h"
 #include "thread_affinity.h"
 
+#if defined(BL_PGO)
+namespace borderlands {
+namespace pgo {
+void StartProfileWriter();
+}  // namespace pgo
+}  // namespace borderlands
+#endif
+
 class BorderlandsApp : public rex::ReXApp {
  public:
   using rex::ReXApp::ReXApp;
 
   static std::unique_ptr<rex::ui::WindowedApp> Create(
       rex::ui::WindowedAppContext& ctx) {
+#if defined(BL_PGO)
+  borderlands::pgo::StartProfileWriter();
+#endif
     return std::unique_ptr<BorderlandsApp>(new BorderlandsApp(ctx, "borderlands",
         PPCImageConfig));
   }

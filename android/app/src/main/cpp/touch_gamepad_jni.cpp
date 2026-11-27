@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <jni.h>
 #include <mutex>
+#include <unistd.h>
 #include <rex/core/performance_baseline.h>
 #include <rex/input/sdl/sdl_input_driver.h>
 #include <rex/logging.h>
@@ -100,6 +101,17 @@ Java_com_borderlands_recomp_BorderlandsActivity_rex_1sdl_1set_1touch_1gamepad_1s
   (void)env;
   (void)clazz;
   SetTouchPad(buttons, left_x, left_y, right_x, right_y, left_trigger, right_trigger);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_borderlands_recomp_BorderlandsActivity_pgoChdir(JNIEnv* env, jclass clazz,
+                                                         jstring path) {
+  (void)clazz;
+  const char* native_path = env->GetStringUTFChars(path, nullptr);
+  if (native_path != nullptr) {
+    ::chdir(native_path);
+    env->ReleaseStringUTFChars(path, native_path);
+  }
 }
 
 extern "C" JNIEXPORT void JNICALL

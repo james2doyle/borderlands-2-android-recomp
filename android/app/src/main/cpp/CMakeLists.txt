@@ -15,6 +15,8 @@
 cmake_minimum_required(VERSION 3.25)
 project(borderlands_android LANGUAGES C CXX)
 
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+
 get_filename_component(BL_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../../.." ABSOLUTE)
 
 set(REXSDK_DIR "${BL_ROOT}/tools/rexglue-sdk-android" CACHE PATH
@@ -57,6 +59,25 @@ set(BL_RECOMP_FLAGS
     -fno-char8_t
     -ffp-contract=off)
 
+# Opt-in PGO screens: BL_PGO=ON instruments the recompiled game and the app,
+# BL_PGO_PROFILE=<file> rebuilds the same sources with the collected profile.
+# The 59k-entry registry stays at -O0 and is deliberately not instrumented:
+# profile-guided optimization cannot change an unoptimized build.
+option(BL_PGO "Instrument the recompiled game and app with Clang PGO" OFF)
+set(BL_PGO_PROFILE "" CACHE PATH
+    "Clang profile for -fprofile-instr-use (collect with BL_PGO=ON)")
+
+if(BL_PGO)
+    set(BL_PGO_COMPILE_FLAGS -fprofile-instr-generate)
+    set(BL_PGO_LINK_FLAGS -fprofile-instr-generate)
+elseif(BL_PGO_PROFILE)
+    set(BL_PGO_COMPILE_FLAGS -fprofile-instr-use=${BL_PGO_PROFILE})
+    set(BL_PGO_LINK_FLAGS "")
+else()
+    set(BL_PGO_COMPILE_FLAGS "")
+    set(BL_PGO_LINK_FLAGS "")
+endif()
+
 include("${BL_ROOT}/generated/default/sources.cmake")
 
 # The two registry tables are huge (59k entries) and are pure initialization;
@@ -85,6 +106,9 @@ target_precompile_headers(borderlands_recomp PRIVATE
 # The generated guest code is very large; debug tables are not worth the APK
 # size or the link time on a bring-up build.
 target_compile_options(borderlands_recomp PRIVATE -g0 ${BL_RECOMP_FLAGS})
+if(BL_PGO OR BL_PGO_PROFILE)
+    target_compile_options(borderlands_recomp PRIVATE ${BL_PGO_COMPILE_FLAGS})
+endif()
 
 add_library(borderlands_registry OBJECT ${BL_REGISTRY_SOURCES})
 target_include_directories(borderlands_registry PRIVATE
@@ -118,7 +142,8 @@ add_library(main SHARED
     "${BL_ROOT}/src/xex_privilege_guard.cpp"
     "${BL_ROOT}/src/crash_dump.cpp"
     "${BL_ROOT}/src/thread_affinity.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/touch_gamepad_jni.cpp")
+    "${CMAKE_CURRENT_LIST_DIR}/touch_gamepad_jni.cpp"
+    "${BL_ROOT}/src/pgo_profile.cpp")
 target_include_directories(main PRIVATE
     "${BL_ROOT}"
     "${BL_ROOT}/src"
@@ -126,6 +151,23 @@ target_include_directories(main PRIVATE
 target_link_libraries(main PRIVATE borderlands_recomp borderlands_registry
     rex::runtime)
 target_compile_options(main PRIVATE -g0 ${BL_RECOMP_FLAGS})
+if(BL_PGO)
+    target_compile_definitions(main PRIVATE BL_PGO)
+    target_link_options(main PRIVATE ${BL_PGO_LINK_FLAGS}
+                        -Wl,--wrap=__llvm_profile_initialize)
+    # The Android compiler-rt runtime has no profile constructor, so
+    # StartProfileWriter() cannot establish a filename. Rewrite getCurFilename()
+    # to return the local kProfileDefaultName string on the unstripped library
+    # before it is stripped and packaged.
+    add_custom_command(TARGET main POST_BUILD
+        COMMAND ${Python3_EXECUTABLE}
+                "${BL_ROOT}/tools/patch_profile_runtime.py"
+                "$<TARGET_FILE:main>"
+        VERBATIM)
+endif()
+if(BL_PGO OR BL_PGO_PROFILE)
+    target_compile_options(main PRIVATE ${BL_PGO_COMPILE_FLAGS})
+endif()
 # rex_app.cpp includes imgui.h and renderdoc_app.h; rexruntime links both
 # privately, so their include directories do not propagate to the game target.
 if(TARGET imgui)
