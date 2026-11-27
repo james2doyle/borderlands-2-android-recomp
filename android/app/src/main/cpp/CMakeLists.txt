@@ -78,6 +78,18 @@ else()
     set(BL_PGO_LINK_FLAGS "")
 endif()
 
+# Opt-in ThinLTO screen: LTO the recompiled game and app, keep the 59k-entry
+# registry at -O0 without LTO. The registry is pure initialization and is the
+# part of the link with the worst memory/time profile.
+option(BL_THINLTO "Build the recompiled game and app with ThinLTO" OFF)
+if(BL_THINLTO)
+    set(BL_THINLTO_COMPILE_FLAGS -flto=thin)
+    set(BL_THINLTO_LINK_FLAGS -flto=thin -Wl,--thinlto-jobs=8)
+else()
+    set(BL_THINLTO_COMPILE_FLAGS "")
+    set(BL_THINLTO_LINK_FLAGS "")
+endif()
+
 include("${BL_ROOT}/generated/default/sources.cmake")
 
 # The two registry tables are huge (59k entries) and are pure initialization;
@@ -108,6 +120,9 @@ target_precompile_headers(borderlands_recomp PRIVATE
 target_compile_options(borderlands_recomp PRIVATE -g0 ${BL_RECOMP_FLAGS})
 if(BL_PGO OR BL_PGO_PROFILE)
     target_compile_options(borderlands_recomp PRIVATE ${BL_PGO_COMPILE_FLAGS})
+endif()
+if(BL_THINLTO)
+    target_compile_options(borderlands_recomp PRIVATE ${BL_THINLTO_COMPILE_FLAGS})
 endif()
 
 add_library(borderlands_registry OBJECT ${BL_REGISTRY_SOURCES})
@@ -167,6 +182,10 @@ if(BL_PGO)
 endif()
 if(BL_PGO OR BL_PGO_PROFILE)
     target_compile_options(main PRIVATE ${BL_PGO_COMPILE_FLAGS})
+endif()
+if(BL_THINLTO)
+    target_compile_options(main PRIVATE ${BL_THINLTO_COMPILE_FLAGS})
+    target_link_options(main PRIVATE ${BL_THINLTO_LINK_FLAGS})
 endif()
 # rex_app.cpp includes imgui.h and renderdoc_app.h; rexruntime links both
 # privately, so their include directories do not propagate to the game target.
