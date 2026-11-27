@@ -255,9 +255,9 @@ start.
   gate event `0x8394D078` (`src/xam_mount_shadow.cpp`) defaults off
   (`bl_mount_presignal=false`). When enabled it fires before callback `sub_8319ED28`
   stores `message+16`, so the gate can read stale mount status. Gate-wait probes never
-  fired in any run so far; the gate is not in the current path — deprioritized until Bink
-  progresses. The `0x400088CC` work-queue kick remains enabled but is gated to the known
-  `sub_82E6F1B8` caller and an event-typed object (`bl_workqueue_kick`).
+  fired in any run so far; the gate is not in the current path — deprioritized until a boot/mount
+  progress review. The `0x400088CC` work-queue kick is gated to the known
+  `sub_82E6F1B8` caller and an event-typed object (`bl_workqueue_kick`); it is off by default after the 2026-11-27 promotion.
 - `ANDROID_NDK_HOME` must point at the versioned NDK folder
   (`$ANDROID_HOME/ndk/29.0.14206865`), not the `ndk/` root, or
   `android/build_apk.sh` fails its prerequisite check.

@@ -93,7 +93,7 @@ REXCVAR_DEFINE_BOOL(bl_mount_presignal, false, kCategory,
                     "Pre-signal mount gate event 0x8394D078 on the scheduling thread")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
-REXCVAR_DEFINE_BOOL(bl_workqueue_kick, true, kCategory,
+REXCVAR_DEFINE_BOOL(bl_workqueue_kick, false, kCategory,
                     "Kick the TID11 work-queue wait on event 0x400088CC")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
