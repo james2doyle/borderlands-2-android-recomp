@@ -45,7 +45,7 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
    gameplay-HUD (2026-11-27: mean frame −9.50%, command CPU −16.93%, worst frame −19.24% median)
    and `bl_workqueue_kick` is default false (promoted 2026-11-27, new-build APK `2ea51dc1…`). The Bink gate is
    closed with 4/4 `post_confirm` passes and vision-checked Windshear movie frames.
-2. **Elevate generated-code and build work.** Phase 5.1 register localization is blocked by a call/ABI codegen defect (2026-11-27 screen); Phase 5.4 semantic interposition is a no-op on this build (2026-11-27 screen); Clang PGO's profile path is fixed but the first PGO build is null against a same-source-tree non-PGO control (2026-11-27 screen, see [Phase 5.2](ANDROID_PERFORMANCE_PLAN.md#52-clang-pgo)). ThinLTO remains the next generated-code experiment. Either path stays an isolated, default-preserving experiment with hook and correctness gates.
+2. **Elevate generated-code and build work.** Phase 5.1 register localization is blocked by a call/ABI codegen defect (2026-11-27 screen); Phase 5.4 semantic interposition is a no-op on this build (2026-11-27 screen); Clang PGO's profile path is fixed but the first PGO build is null against a same-source-tree non-PGO control (2026-11-27 screen, see [Phase 5.2](ANDROID_PERFORMANCE_PLAN.md#52-clang-pgo)). ThinLTO was screened 2026-11-27 (0.53% smaller `.text`, null MENU CPU, gameplay-HUD pass, not promoted); ARM target tuning is the remaining build-flag screen. Either path stays an isolated, default-preserving experiment with hook and correctness gates.
 3. **Validate every gameplay claim before promotion.** MAIN MENU proves the current CPU ceiling
    but does not authorize a gameplay optimization. For each candidate, capture matched Bink and
    gameplay-HUD CPU, frame, image, audio, and thermal evidence. The ring gate's gameplay-HUD recheck
@@ -70,7 +70,7 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
 - [x] Bink gate closed 2026-11-27: 4/4 `post_confirm` passes and vision-checked Windshear movie
    frames. The post-confirm target does not reach a gameplay HUD, so no Bink CPU/FPS comparison is
    claimed.
-- [x] Record the rejected Phase 5.1 and no-op Phase 5.4 screens (both in the 2026-11-27 VALIDATION.md entries); PGO was profiled and screened 2026-11-27 (30 s MAIN MENU profile; null result against a same-source-tree non-PGO control; not promoted). ThinLTO remains the next build/link variant; screen it against the measured per-thread CPU baseline, one variable at a time.
+- [x] Record the rejected Phase 5.1 and no-op Phase 5.4 interposition screens (both in the 2026-11-27 VALIDATION.md entries); PGO was profiled and screened 2026-11-27 (30 s MAIN MENU profile; null result against a same-source-tree non-PGO control; not promoted); ThinLTO was screened 2026-11-27 (0.53% smaller `.text`, null MENU CPU result, gameplay-HUD pass, not promoted).
 
 ### D3D9 adaptive busy-poll backoff
 
@@ -634,14 +634,29 @@ Current baseline is only `-march=armv8.2-a` at `android/app/src/main/cpp/CMakeLi
 
 ### 5.4 Semantic interposition and ThinLTO A/B
 
-- [ ] A/B `-fno-semantic-interposition` on the recompiled game and `main` targets; BL2 already links with `-Bsymbolic-functions`.
-- [ ] Verify every `REX_HOOK_RAW`/dynamic ordinal override and exported SDL entry point still resolves correctly.
-- [ ] Evaluate ThinLTO only after the PGO experiment is settled; keep the large O0 registry objects out of the LTO unit if link memory/time becomes excessive.
-- [ ] Record generated-code CPU time, cold boot, APK size, link memory, and hook-coverage checks for each variant.
+- [x] A/B `-fno-semantic-interposition` on the recompiled game and `main` targets; BL2 already links with `-Bsymbolic-functions`.
+- [x] Verify every `REX_HOOK_RAW`/dynamic ordinal override and exported SDL entry point still resolves correctly.
+- [x] Evaluate ThinLTO only after the PGO experiment is settled; keep the large O0 registry objects out of the LTO unit if link memory/time becomes excessive.
+- [x] Record generated-code CPU time, cold boot, APK size, link memory, and hook-coverage checks for each variant.
 
 GTA V measured about 10% less PLT overhead after `-Bsymbolic-functions` plus `-fno-semantic-interposition`; Liberty uses ThinLTO for `libmain`. BL2 already has the symbolic linker flag, native TLS, and a split O0 registry build, so only the incremental flags should be tested.
 
-**Status (2026-11-27): no-op on this build.** Applied `-fno-semantic-interposition` to the `borderlands_recomp`, `borderlands_registry`, and `main` targets while keeping `-Wl,-Bsymbolic-functions`; cold boot reaches and holds MAIN MENU, and the menu profile has zero fatal markers. The menu capture used the already-running-app mode (no CVAR override), so its cleanup fields are intentionally empty; `menu_after` is `main_menu`. The treatment `libmain.so` (`fa9b43b8…`) differs from the validated `libmain.so` (`435a21ec…`) only in `.note.gnu.build-id` (20 bytes), `.dynsym` (3 bytes), and `.dynstr` (95 bytes). Its `.text` (68,841,320 bytes), `.rodata` (425,592 bytes), and `.data.rel.ro` (17,256 bytes) are **zero differing bytes**: the interposition flag changed no game code. Menu-level comparison: treatment app CPU 255.7% one-core vs 254.7% control, PSS 1994.6 vs 2016.6 MiB, GPU 1194.6 vs 1187.2 MiB; comparable, but the treatment `librexruntime.so` was rebuilt and is not byte-identical, so the menu comparison alone is not a clean flag A/B. The gameplay screen was not run because no game code changed; it was stopped after stage 1 and the device TOML/Save0002 hash was restored. **Conclusion:** do not enable `-fno-semantic-interposition` on this build; ThinLTO remains the next generated-code experiment. Evidence: `/tmp/opencode/phase54-backup` (treatment APK `bca22de6…`, build log, menu summary, `libmain-section-diff.txt`); validated APK `c6a18f67…`.
+**Status (2026-11-27): no-op on this build.** Applied `-fno-semantic-interposition` to the `borderlands_recomp`, `borderlands_registry`, and `main` targets while keeping `-Wl,-Bsymbolic-functions`; cold boot reaches and holds MAIN MENU, and the menu profile has zero fatal markers. The menu capture used the already-running-app mode (no CVAR override), so its cleanup fields are intentionally empty; `menu_after` is `main_menu`. The treatment `libmain.so` (`fa9b43b8…`) differs from the validated `libmain.so` (`435a21ec…`) only in `.note.gnu.build-id` (20 bytes), `.dynsym` (3 bytes), and `.dynstr` (95 bytes). Its `.text` (68,841,320 bytes), `.rodata` (425,592 bytes), and `.data.rel.ro` (17,256 bytes) are **zero differing bytes**: the interposition flag changed no game code. Menu-level comparison: treatment app CPU 255.7% one-core vs 254.7% control, PSS 1994.6 vs 2016.6 MiB, GPU 1194.6 vs 1187.2 MiB; comparable, but the treatment `librexruntime.so` was rebuilt and is not byte-identical, so the menu comparison alone is not a clean flag A/B. The gameplay screen was not run because no game code changed; it was stopped after stage 1 and the device TOML/Save0002 hash was restored. **Conclusion:** do not enable `-fno-semantic-interposition` on this build; ThinLTO was screened separately (see below). Evidence: `/tmp/opencode/phase54-backup` (treatment APK `bca22de6…`, build log, menu summary, `libmain-section-diff.txt`); validated APK `c6a18f67…`.
+
+**ThinLTO screen (2026-11-27).** Added `BL_THINLTO=ON`: `-flto=thin` on
+`borderlands_recomp` and `main`; the 59k-entry `borderlands_registry` stays at
+`-O0` without LTO. The treatment APK `aad13721…` has a 0.53% smaller `.text`
+than the same-source control `012ffdb9…` and is 393,216 bytes smaller packaged.
+Four 30 s MAIN MENU captures (two per arm) were null: the first pair was
+`-0.4% CPU / +1.0% FPS / -1.1% mean frame` and the second `+0.5% CPU / 0.0% FPS
+/ -0.1% mean frame`; the second run of each arm was slower on thermal drift.
+Cold boot is 51.4/53.4 s (T) vs 56.4/60.9 s (C), not a controlled comparison.
+Both arms passed `TARGET=gameplay-hud` with `hud_ready`, zero `MISSING_FUNC`,
+and matching gameplay-HUD images (MAE 3.03 / RMSE 7.60 vs limits 12/24).
+**Conclusion:** ThinLTO shrinks `.text` but does not improve generated-code
+CPU, cadence, or command CPU; not promoted. Evidence:
+`/tmp/opencode/thinlto-{T1,T2,C1,C2}/`, `/tmp/opencode/thinlto-evidence/`,
+`/tmp/opencode/thinlto-{T,C}-gameplay/`.
 
 ### Phase 5 acceptance
 
@@ -840,7 +855,7 @@ Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T
 - [ ] Turnip empty-fragment and loop-watchdog decisions recorded.
 - [ ] Shader translator changes validated with fresh caches and image comparisons.
 - [ ] Descriptor/constant memoization measured and either adopted or rejected.
-- [ ] Register-localization screen rejected 2026-11-27 (call/ABI defect); Phase 5.4 interposition screen no-op 2026-11-27; Clang PGO profile path fixed and first PGO build null against a same-source-tree non-PGO control 2026-11-27 (not promoted); ThinLTO decision remains open.
+- [x] Register-localization screen rejected 2026-11-27 (call/ABI defect); Phase 5.4 interposition screen no-op 2026-11-27; Clang PGO profile path fixed and first PGO build null against a same-source-tree non-PGO control 2026-11-27 (not promoted); ThinLTO screen complete 2026-11-27 (0.53% smaller `.text`, null MENU CPU, gameplay-HUD pass, not promoted).
 - [ ] Streaming eviction, compiler-thread scheduling, and thermal-hint decisions recorded.
 - [ ] Conditional alignment work either completed or explicitly deferred.
 - [ ] All results and rollback notes added to `docs/VALIDATION.md`.

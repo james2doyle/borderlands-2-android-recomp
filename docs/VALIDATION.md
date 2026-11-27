@@ -4563,7 +4563,7 @@ were reverted. Evidence: `/tmp/opencode/phase51-backup`
 
 **Result: no game-code change.** The treatment `libmain.so` (`fa9b43b8…`) differs from the validated `libmain.so` (`435a21ec…`) only in `.note.gnu.build-id` (20 bytes), `.dynsym` (3 bytes), and `.dynstr` (95 bytes). `.text` (68,841,320 bytes), `.rodata` (425,592 bytes), and `.data.rel.ro` (17,256 bytes) are byte-identical (0 differing bytes). Cold boot reaches MAIN MENU with zero fatal markers. The treatment menu run's app CPU 255.7% one-core, PSS 1994.6 MiB, and GPU 1194.6 MiB are comparable to the validated control (254.7%, 2016.6 MiB, 1187.2 MiB), but the treatment `librexruntime.so` was rebuilt and is not byte-identical, so the menu comparison alone is not a clean flag A/B. The gameplay screen was stopped after stage 1 because the flag changed no game code; the device TOML and Save0002 hash were restored.
 
-**Conclusion.** Phase 5.4 interposition is rejected as a no-op for this build; do not enable it. ThinLTO remains the next generated-code experiment. Evidence: `/tmp/opencode/phase54-backup` (`borderlands-interposition.apk` `bca22de6…`, `build-interposition.log`, menu summary, `libmain-section-diff.txt`); validated APK `c6a18f67…`.
+**Conclusion.** Phase 5.4 interposition is rejected as a no-op for this build; do not enable it. ThinLTO was screened separately on 2026-11-27 (see the Phase 5.4 screen below). Evidence: `/tmp/opencode/phase54-backup` (`borderlands-interposition.apk` `bca22de6…`, `build-interposition.log`, menu summary, `libmain-section-diff.txt`); validated APK `c6a18f67…`.
 
 **Bink/save-load gate (2026-11-26).** The four 2026-11-26 gameplay-HUD runs each pass `post_confirm`
 (`blue_windshear_intro`, a Bink movie), and the logs show `MegaIntro.bik`, `moviestart`/`moviestop`,
@@ -4798,8 +4798,9 @@ device TOML `b8dbce0b…` and Save0002 `209253af…` were not changed by the scr
 A later attempt used the default relative filename
 (`default_%m_%p.profraw`) in the app PGO cwd and a `--wrap`-forced runtime
 init; both still produced no `.profraw`, confirming the runtime filename path
-is not usable on this toolchain. Next: resolve the runtime/toolchain issue or
-move to ThinLTO.
+is not usable on this toolchain. Next: resolve the runtime/toolchain issue;
+ThinLTO was screened separately on 2026-11-27 (see the Phase 5.4 screen
+below).
 
 **Evidence / device state.** `build/pgo-evidence-20261127/` holds the build
 log, `device-toml.before.toml`, `device-toml.after.toml` (both
@@ -4908,3 +4909,64 @@ trace, and `menu_after_profile.png`. The same-source-tree non-PGO control APK
 remains `/tmp/opencode/pgo-backup-20261127T062000Z/borderlands-validated-2ea51dc1.apk`.
 The device is left on `2ea51dc1…`, app stopped, TOML and Save0002 hashes
 unchanged.
+
+### 2026-11-27: Phase 5.4 ThinLTO screen — no measurable menu CPU win
+
+**Status (2026-11-27): screen complete; not promoted.** Added an opt-in
+`BL_THINLTO` CMake path that applies `-flto=thin` to the `borderlands_recomp`
+and `main` targets and leaves the 59k-entry `borderlands_registry` target at
+`-O0` without LTO, per the plan's link-memory gate. The treatment APK
+`aad13721…` packages a `libmain.so` whose `.text` is 368,188 bytes (0.53%)
+smaller than the same-source non-PGO control `012ffdb9…`; the APK is
+106,919,063 vs 107,312,279 bytes. The control is the current source tree, not
+the validated `2ea51dc1…`.
+
+**Measurement.** Four 30 s MAIN MENU captures on device `30c1f958`, two per
+arm, using the same no-op `bl_workqueue_kick=false` override, the same device
+data, and the validated save tree. All runs reached MAIN MENU with zero
+fatal/device-loss markers. The second run of each arm is slower than the first
+(battery 34-35 C in the repeats), which is run/thermal drift, not an arm
+difference.
+
+| Run | Build | App CPU | Menu FPS | Mean frame | Worst window | Command CPU | PSS | GPU | Threads | Fatal |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| T1 | ThinLTO | 160.2% | 11.82 | 84.6 ms | 148.5 ms | 19.83 ms | 1.9 GiB | 1188.1 MiB | 65 | 0 |
+| T2 | ThinLTO | 167.4% | 10.93 | 91.7 ms | 144.8 ms | 23.13 ms | 1.9 GiB | 1185.1 MiB | 66 | 0 |
+| C1 | Control | 160.8% | 11.70 | 85.5 ms | 101.2 ms | 19.90 ms | 2.0 GiB | 1185.1 MiB | 66 | 0 |
+| C2 | Control | 166.6% | 10.93 | 91.8 ms | 160.7 ms | 23.45 ms | 2.0 GiB | 1191.6 MiB | 65 | 0 |
+
+Paired deltas (T-C): first run `-0.4% CPU / +1.0% FPS / -1.1% mean frame /
++46.7% worst window / -0.4% command CPU`; second run `+0.5% CPU / 0.0% FPS /
+-0.1% mean frame / -9.9% worst window / -1.4% command CPU`. The two runs of
+each arm differ by more than the arm difference, so the screen is null on
+MAIN MENU. The worst window is the noisiest metric (101-161 ms across all four
+runs). Cold boot (force-stop, launch, title watcher to MAIN MENU) is 51.4/53.4 s
+for ThinLTO and 56.4/60.9 s for control; the mean is 52.4 vs 58.7 s, but the
+two controls were not run under the same cache/thermal sequence and the
+difference is not a controlled cold-boot measurement. No cold-boot promotion is
+claimed.
+
+**Gameplay gate.** Both arms passed `TARGET=gameplay-hud`: the treatment and
+control each reached `title -> main_menu -> class_select -> confirm_character ->
+post_confirm -> gameplay_hud`, with `hud_ready` observed, zero
+`MISSING_FUNC`, and the pre-run TOML restored byte-for-byte. The two
+`gameplay_hud.png` frames differ by MAE 3.03 / RMSE 7.60 (MAE/RMSE limits
+12/24), so the gameplay-HUD image gate passes. The treatment result is
+`/tmp/opencode/thinlto-T-gameplay/`; the control result is
+`/tmp/opencode/thinlto-C-gameplay/`.
+
+**Verdict.** ThinLTO shrinks the recompiled game's `.text` by 0.53% but does
+not improve generated-code CPU time, menu cadence, or command CPU; the result is
+within run-to-run and thermal noise. It is not promoted. The validated APK
+`2ea51dc1…` remains the default. The build option is opt-in and defaults off.
+
+**Evidence / device state.** `/tmp/opencode/thinlto-T1/`,
+`thinlto-T2/`, `thinlto-C1/`, `thinlto-C2/` each contain `cold/cold_boot.json`,
+`menu_profile.perfetto-trace`, `menu_profile_summary.json`, and the capture
+result. Treatment APK
+`/tmp/opencode/thinlto-evidence/borderlands-thinlto-aad13721….apk`; control APK
+`/tmp/opencode/pgo-control-20261127/borderlands-control-nonpgo-012ffdb9….apk`.
+Build log `/tmp/opencode/build-thinlto.log`; section table
+`/tmp/opencode/thinlto-evidence/sections.txt`; gameplay runs under
+`/tmp/opencode/thinlto-{T,C}-gameplay/`. The device is left on `2ea51dc1…`,
+app stopped, TOML `b8dbce0b…`, Save0002 `209253af…`.
