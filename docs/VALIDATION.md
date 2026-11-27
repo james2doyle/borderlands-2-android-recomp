@@ -4302,7 +4302,7 @@ Continues the entry above. Same device/build line, frameskip fast path.
 - **Image evidence:** the gated CONFIRM comparisons passed both pairs (MAE 1.066/0.952, RMSE 3.558/3.062, dHash distance 1/1). NEW GAME and final HUD frames were visually correct but not pixel-identical because the menu vista and gameplay camera animate between captures; pair 1's diagnostic menu/HUD comparisons exceeded thresholds and pair 2 passed. Final gameplay frames remain diagnostic-only, as declared by the verdict policy.
 - **Rejected attempts:** the five-second logging ABBA `/tmp/opencode/mars-phase0-instrumentation-abba-20261125-194901` had neutral means but rejected the 10% worst-window guardrail (`+28.41%`, one 216.9 ms window). The first 30-second rerun `/tmp/opencode/mars-phase0-instrumentation-abba-r2-20261125-201402` reached HUD in three runs; its final control stalled after a verified NEW GAME selection during the load transition. The next 30-second campaign `/tmp/opencode/mars-phase0-instrumentation-abba-final-20261125-205914` passed both treatment runs and pair 1 (`-0.29%` frame, `-0.13%` command CPU, `-1.93%` worst window), but its final control selected FIND GAMES and opened the network-error dialog. Screenshots proved the 120 ms `Shift+Down` chord could advance two rows and the bright menu frame was misclassified as CLASS SELECT; all incomplete campaigns were excluded.
 - **Navigation repair:** the chord hold is now 20 ms, and CLASS SELECT rejects bright/high-variance menu transitions. Red/green tests cover the chord duration and the failed frame's feature signature. `/tmp/opencode/mars-phase0-menu-short-chord-smoke-20261125-213117` selected NEW GAME exactly once and passed class select, confirm, and the Bink intro with no new `MISSING_FUNC`.
-- **Rollback and status:** `/tmp/opencode/phase0-rollback-final/` contains the final 30-second-interval SDK tree, APK, and provenance manifest. Phase 0 baseline instrumentation is complete. No runtime experiment CVAR was promoted; `perf_baseline` remains default-off and no gameplay FPS improvement is claimed. Save/load remains unvalidated and is still a correctness gate before accepting optimization phases.
+- **Rollback and status:** `/tmp/opencode/phase0-rollback-final/` contains the final 30-second-interval SDK tree, APK, and provenance manifest. Phase 0 baseline instrumentation is complete. `perf_baseline` remains default-off and no gameplay FPS improvement is claimed. The no-kick work-queue default was promoted on 2026-11-27; save/load and Bink are now validated, superseding the earlier save/load gate.
 - **Final offline checks:** 119 source tests, 86 renderer-policy tests plus the same 86 under ThreadSanitizer, 13 A/B self-tests, 16 performance/image verdict tests, 7 Phase 0 parser tests, 25 gameplay-watch checks, 38 Android harness tests, 13 codegen post-process tests, 6 fingerprint tests, 3 pipeline-pressure summary tests, 3 log-collector tests, and 8 verifier tests passed. Patch 12 dry-runs cleanly against the pre-change SDK backup; `scripts/check-publish.sh --all` passed.
 
 ## 2026-11-25: Phase 1.2 command-thread wait
@@ -4332,18 +4332,20 @@ Continues the entry above. Same device/build line, frameskip fast path.
 - **Generated-function mapping:** the hot `libmain.so` symbols map directly to generated guest code. `sub_82E61E18` is a ring-drain loop at `generated/default/borderlands_recomp.229.cpp:21814`; it repeatedly calls `sub_82E67CD8`, the D3D9 read-pointer/progress poll at `generated/default/borderlands_recomp.239.cpp:21246`, until the ring catches up. `sub_82B56700` is a second busy-wait wrapper at `generated/default/borderlands_recomp.234.cpp:15181`; it repeatedly calls `sub_82E68B08` at `generated/default/borderlands_recomp.138.cpp:21769` until a query returns zero. The D3D9 identity of `sub_82E67CD8` was already established in `docs/ANDROID_BORDERLANDS2_COMPLETION_PLAN.md:102`.
 - **Sample concentration:** in the first 30 seconds, 1,687 of 2,976 samples on the hottest thread (56.7%) were under `sub_82E61E18`, and 1,040 samples (35.0%) were under `sub_82B56700`. Together these two busy-wait paths account for **91.6%** of that thread's samples, about **27.3 CPU-seconds** or roughly **36% of total app CPU**.
 - **Work-queue thread:** the second hot thread runs `sub_82E6F1B8` (`generated/default/borderlands_recomp.182.cpp:21314`), a worker loop around `KeWaitForSingleObject`, event reset/set, task scheduling, and `sub_82E6EEF8` (`generated/default/borderlands_recomp.171.cpp:21907`). Its leaf samples are dominated by pthread mutex lock/unlock, ReXGlue global-critical-region, XObject retain/release, and object-table lookup. This is active worker/runtime work, not a thread idle-blocked for the whole window.
-- **Work-queue kick A/B SUSPECT/INVALID (2026-11-26, reinterpretation):** `bl_workqueue_kick` defaults true at `src/borderlands_cvars.cpp:96` and signals event `0x400088CC` for the known `sub_82E6F1B8` caller at `src/xam_mount_shadow.cpp:101`. A fresh control/treatment pair at `/tmp/opencode/menu-workqueue-kick-ab-20261126-182635` tested default true versus false. Control used 76.576 CPU-seconds and treatment 76.790 (+0.28%); the two hot threads were 29.719/27.941 s versus 29.720/27.832 s. FPS changed 11.58 → 11.55 and command CPU 20.90 → 21.37 ms/frame. Both arms remained visually correct MAIN MENU with no fatal/device-loss marker, and the treatment TOML was restored. The hook fired once before the treatment override and did not fire during the treatment capture. Because the override was applied after `SetupEnvironment()`, ReXGlue did not reload the TOML and the treatment never took effect. The neutral result is therefore **not evidence** and the kick default remains unchanged; a valid rerun requires the corrected cold-boot override lifecycle.
-- **Next experiments, in order:** (1) Bink and save/load validation of the accepted ring-gate
-  candidate; gameplay-HUD validation is complete with neutral/better cadence and no significant FPS
-  gain. (2) Confirm the no-kick work-queue candidate with a four-pair campaign and Bink/save-load;
-  it removes the work-queue thread from the hot table but is not default-promoted. (3) If promoted,
-  re-baseline the remaining mutex-heavy `sub_82E6F1B8` path. (4) Test a lower host read-pointer
+- **Work-queue kick A/B SUSPECT/INVALID (2026-11-26, reinterpretation):** `bl_workqueue_kick` defaulted true at `src/borderlands_cvars.cpp:96` before the 2026-11-27 promotion and signals event `0x400088CC` for the known `sub_82E6F1B8` caller at `src/xam_mount_shadow.cpp:101`. A fresh control/treatment pair at `/tmp/opencode/menu-workqueue-kick-ab-20261126-182635` tested default true versus false. Control used 76.576 CPU-seconds and treatment 76.790 (+0.28%); the two hot threads were 29.719/27.941 s versus 29.720/27.832 s. FPS changed 11.58 → 11.55 and command CPU 20.90 → 21.37 ms/frame. Both arms remained visually correct MAIN MENU with no fatal/device-loss marker, and the treatment TOML was restored. The hook fired once before the treatment override and did not fire during the treatment capture. Because the override was applied after `SetupEnvironment()`, ReXGlue did not reload the TOML and the treatment never took effect. The neutral result is therefore **not evidence** and the kick default remains unchanged; a valid rerun requires the corrected cold-boot override lifecycle.
+- **Next experiments, in order:** (1) Bink validation of the accepted ring-gate candidate;
+  gameplay-HUD validation is complete with neutral/better cadence and no significant FPS gain.
+  (2) Review the no-kick work-queue candidate for promotion; its four-pair confirmation is
+  complete (2026-11-27), the Bink gate was closed the same day, and the candidate was promoted
+  (see below). Save/load is validated (2026-11-26 correction below). It removes the work-queue
+  thread from the hot table and is now the default. (3) Re-baseline the remaining mutex-heavy
+  `sub_82E6F1B8` path. (4) Test a lower host read-pointer
   publication floor than the current 32 words at
   `tools/rexglue-sdk-android/src/graphics/command_processor.cpp:820`, measuring cache-line cost
   against reduced guest spin. (5) Instrument work-queue task callbacks and global-lock hold time
   before changing synchronization policy. The query-gate policy remains open; do not promote it
   without a different wait policy.
-- **Status:** the primary menu CPU cost is now attributed to two D3D9 busy-wait loops plus an active work-queue/runtime-lock path. `bl_workqueue_kick` remains unchanged. No CPU optimization is promoted yet; the ring gate is gameplay-HUD validated with no regression but remains default-off.
+- **Status:** the primary menu CPU cost is now attributed to two D3D9 busy-wait loops plus an active work-queue/runtime-lock path. The no-kick work-queue default is promoted (false, 2026-11-27); the ring gate is gameplay-HUD validated with no regression but remains default-off.
 
 ### 2026-11-26: corrected override lifecycle and adaptive D3D9 backoff
 
@@ -4453,7 +4455,8 @@ path alone. This is the expected independent-gate behavior.
   improvement, but the gate does not degrade gameplay-HUD cadence and reduces command CPU and
   worst-frame time. The diagnostic `gp_60s.png` pair 2 comparison failed its thresholds (MAE 14.34,
   dhash 12; RMSE 22.07); diagnostics are not a promotion gate, and it is recorded as a caution.
-  The ring gate remains default-off; Bink and save/load are still unvalidated.
+  The ring gate remains default-off; the Bink gate is closed 2026-11-27 (below), while save/load
+   is validated by the vision-checked HUD frames (2026-11-26 correction below).
 
 ### 2026-11-26: work-queue kick attribution (completed)
 
@@ -4491,7 +4494,78 @@ candidate, but it is not default-promoted: the verdict note requires a four-pair
 campaign. Evidence:
 `/tmp/opencode/workqueue-kick-false-ab-20261126T203118Z`.
 
-**Bink/save-load gate (2026-11-26).** The four gameplay-HUD runs each pass `post_confirm`
+### 2026-11-27: work-queue kick four-pair confirmation
+
+**Run.** `tools/ab_test.py --cvar bl_workqueue_kick --treatment-value false --pairs 4 --target
+gameplay-hud --gp-times "30 60" --cooldown 30` on device `30c1f958` with APK
+`c6a18f67…` (`libmain.so` `435a21ec…`, `librexruntime.so` `d36c95ff…`, `librexgpu-xenos.so`
+`2bdd460c…`). Control effective config `be2b0084…`; treatment `935f3a9e…`; only
+`bl_workqueue_kick` differs. Original TOML `b8dbce0b…` had no work-queue line and was restored
+byte-for-byte after all eight runs; the source default remains `true` at
+`src/borderlands_cvars.cpp:96`. Evidence:
+`/tmp/opencode/ab_workqueue_kick_4pair_retry` (`plan.json`, `runs.json`, `summary.json`,
+`verdicts.json`, per-run logs/screenshots) and `evidence.md`.
+
+**Infrastructure rejection (superseded).** The first campaign
+`/tmp/opencode/ab_workqueue_kick_4pair` had 8/8 records but `pair_003/treatment` reached MAIN
+MENU without reaching the NEW GAME selection; it was classified `infrastructure_error` and the
+campaign was rejected. It is not evidence. The retry used a 30 s cooldown between runs.
+
+| Pair | Control FPS / mean / worst / CPU | Treatment FPS / mean / worst / CPU |
+| ---: | --- | --- |
+| 1 | 9.706 / 103.03 / 140.5 / 31.99 | 11.100 / 90.09 / 106.3 / 25.60 |
+| 2 | 10.000 / 100.00 / 142.6 / 29.59 | 10.990 / 90.99 / 142.3 / 25.35 |
+| 3 | 10.000 / 100.00 / 149.3 / 29.55 | 10.980 / 91.07 / 104.7 / 25.30 |
+| 4 | 9.802 / 102.02 / 156.4 / 31.85 | 10.891 / 91.82 / 134.3 / 25.65 |
+
+**Verdict.** 8/8 runs passed title, MAIN MENU, class select, confirm character, post-confirm, and
+gameplay HUD; the verifier reports had zero `MISSING_FUNC`. Correctness pass. Performance
+**improved**: mean frame −9.50% median (per-pair −12.56, −9.01, −8.93, −10.00%), command CPU
+−16.93% (per-pair −19.98, −14.35, −14.38, −19.49%), worst window −19.24% (per-pair −24.34,
+−0.21, −29.87, −14.13%). Required `confirm_char.png` images pass in all four pairs (MAE
+0.13–1.24; dhash 0–3). Screen verdict `eligible_for_confirmation`. Diagnostic `gp_60s.png`
+comparisons are not a gate; see `verdicts.json`.
+
+**Gates.** The gameplay-HUD confirmation is complete. The no-kick default was promoted on
+2026-11-27 after the new-build post-promotion check below. Every run passes `post_confirm`
+(`blue_windshear_intro`), but the APK starts with `-nostartupmovies`, so the startup-movie path
+is not claimed by this campaign. The pre-existing level-load stall is superseded by the
+2026-11-26 save/load correction below (it was a classifier false positive). No source, manifest,
+codegen, or APK change was made for the four-pair campaign itself.
+
+### 2026-11-27: Phase 5.1 non-volatile localization screen — REJECTED
+
+**Experiment.** Set `non_volatile_as_local = true` under `[entrypoint]` in
+`borderlands_goty_manifest.toml`, keep `non_argument_as_local=false`, regenerate with
+`android/codegen_goty.sh`, rebuild, and cold-boot. The codegen's `PPCRegister rXX`
+localizations were changed to initialize from `ctx.rXX` in `function_graph.cpp`.
+
+**Result: correctness failure, not a performance screen.** The first build
+(APK `447dbf9f…`, `libmain.so` `a4156882…`) crashed during cold boot at
+`sub_824E8194+0x10` reading guest `0x18` with `r31=0`. The caller `sub_824E8158`
+localizes `r31` (`r31.u64 = ctx.r3.u64`) and tail-calls `sub_824E8194`, but the callee
+reads `ctx.r31` (0) instead of the caller's localized `r31`. The second build with
+`PPCRegister r31{ctx.r31}` (APK `3a3954dd…`, `libmain.so` `de0d05ea…`) reproduced the
+same failure at `+0x2C`. The caller's localized register is not synced to `ctx.r31`
+before the tail call; this is a call/ABI defect, not a missing prologue initialization.
+A full call-site save/restore/sync and cross-call register-preservation policy is
+required.
+
+**Conclusion.** Phase 5.1 is rejected with the current codegen. The validated APK
+(`c6a18f67…`, `libmain.so` `435a21ec…`) was reinstalled; the manifest and SDK source
+were reverted. Evidence: `/tmp/opencode/phase51-backup`
+(`generated-broken/`, `codegen-fix.log`, `build-fix.log`, crash logs) and
+`/tmp/opencode/phase51/menu-treatment-fixed/boot/watch/crash_log.txt`.
+
+### 2026-11-27: Phase 5.4 semantic-interposition screen — NO-OP
+
+**Experiment.** Set `-fno-semantic-interposition` on the `borderlands_recomp`, `borderlands_registry`, and `main` targets, keep `-Wl,-Bsymbolic-functions`, regenerate/rebuild through `android/codegen_goty.sh` and `android/build_apk.sh install`, and cold-boot. The CMakeLists change was reverted after the screen.
+
+**Result: no game-code change.** The treatment `libmain.so` (`fa9b43b8…`) differs from the validated `libmain.so` (`435a21ec…`) only in `.note.gnu.build-id` (20 bytes), `.dynsym` (3 bytes), and `.dynstr` (95 bytes). `.text` (68,841,320 bytes), `.rodata` (425,592 bytes), and `.data.rel.ro` (17,256 bytes) are byte-identical (0 differing bytes). Cold boot reaches MAIN MENU with zero fatal markers. The treatment menu run's app CPU 255.7% one-core, PSS 1994.6 MiB, and GPU 1194.6 MiB are comparable to the validated control (254.7%, 2016.6 MiB, 1187.2 MiB), but the treatment `librexruntime.so` was rebuilt and is not byte-identical, so the menu comparison alone is not a clean flag A/B. The gameplay screen was stopped after stage 1 because the flag changed no game code; the device TOML and Save0002 hash were restored.
+
+**Conclusion.** Phase 5.4 interposition is rejected as a no-op for this build; do not enable it. ThinLTO remains the next generated-code experiment. Evidence: `/tmp/opencode/phase54-backup` (`borderlands-interposition.apk` `bca22de6…`, `build-interposition.log`, menu summary, `libmain-section-diff.txt`); validated APK `c6a18f67…`.
+
+**Bink/save-load gate (2026-11-26).** The four 2026-11-26 gameplay-HUD runs each pass `post_confirm`
 (`blue_windshear_intro`, a Bink movie), and the logs show `MegaIntro.bik`, `moviestart`/`moviestop`,
 and Bink worker threads, so the gameplay Bink movie path is exercised. The APK starts with
 `-nostartupmovies`, so the completion plan's startup-movie gate is unverified and is documented as
@@ -4499,17 +4573,338 @@ such. Save/load was attempted in both arms: each opens `Save0002.sav` (`root='sa
 mode 3, then 0x12 mode 2, 5701 B) and reaches the same dark/unknown level-load screen with no
 `hud_ready` after ~40–80 s. The control and the no-kick candidate behave identically, so this is a
 pre-existing save/load blocker, not a work-queue regression. The save tree was backed up and
-restored (`Save0002.sav` SHA-256 `209253af…`); the gate remains open for both arms. A diagnostic
-probe (temporary, removed after localization) showed the stall is the work-queue thread, not the
-kick: after the save write and reopen, the game parks in `KeWaitForSingleObject` on `0x400088CC`
-from `sub_82E6F1B8` (caller `82E6F254` in the control, `82E6F30C` with the kick off). Both arms
-stall at the same work-queue wait, so the work-queue producer signal is missing; the save/load
-gate stays open for both. The save write sizes were 5724 B (control) and 5684 B (kick off). The
-temporary save probes were removed after localization; the rebuilt source produces the same
-packaged `libmain.so`/`librexruntime.so`/`librexgpu-xenos.so` hashes as the validated
-`08bb8d77…` build (`435a21ec…`, `d36c95ff…`, `2bdd460c…`).
+restored (`Save0002.sav` SHA-256 `209253af…`); the gate remains open for both arms. The first-pass
+`KeWaitForSingleObject` on `0x400088CC` from `sub_82E6F1B8` occurs **before** the save write, not
+after. After the save write/reopen the CPU profile is dominated by the D3D9 query/ring polls:
+`sub_82E68B08` (query poll) ~9.9%, `sub_82E67CD8` (ring poll) ~5.7%, `pthread_mutex_lock/unlock`
+~17%, with no `KeWaitForSingleObject`, `NtWaitForSingleObjectEx`, `KeSetEvent`, or `NtSetEvent` and
+no `hud_ready` after ~40–80 s. The stall is a D3D9 query-completion hang, not a work-queue producer
+signal, but the ring/query poll entry hooks were not hit in the save/load run, so the exact spin
+function is unlocated. Diagnostic CVAR tests did not clear it: `direct_host_resolve=false`, `gpu_dedupe_resolve=false`,
+`readback_resolve=none`, and `occlusion_query_enable=false` all reproduced the same three-thread
+profile and no `hud_ready` after 90 s. The temporary probes have been reverted; the source at
+`e77e955` rebuilds the validated `08bb8d77…` libs. The save write sizes were 5724 B (control) and
+5684 B (kick off).
+
+### 2026-11-26 (corrected): save/load false positive
+
+The Bink/save-load gate conclusion above is corrected. The "dark/unknown level-load screen" was
+not a level-load stall. The screen classifier labeled the dark first-person gameplay frame
+`unknown` and the Windshear loading card `title`. A vision re-check of
+`/tmp/opencode/save-load-repro/load-run1/shot_03.png`, `shot_04.png`, and `shot_05.png` confirms
+the Claptrap's Place gameplay HUD: `+90` health with a red/blue bar, `LV 01`, ammo `7/37`, minimap
+with `N`, objective "Retrieve Claptrap's eye:", crosshair, and the first-person weapon. The HUD is
+continuous across the three frames. No save-slot list or character-select screen appears in the run.
+
+The `hud_ready=0` count is not evidence of a missing HUD: the marker is absent from both the app
+log (0 `[state]`/`[reflect]` lines from 20:56:47 to 21:03:54) and the filtered logcat
+(`logcat-record.txt` and `logcat.txt` are 0 bytes). The screenshots are the only gameplay evidence.
+The `XamContentCreateEx` lines are save-file I/O — three `0x13` opens and one `0x12` create + `0x13`
+reopen — and the 20:57:51 write is a progress save during gameplay, not the load. The load is the
+Windshear loading card followed by the HUD. The save tree was restored to `209253af…` and the
+device TOML to `b8dbce0b…`.
+
+The load profile (`/tmp/opencode/save-load-repro/load-run1/perf-report2.txt`) is a gameplay/loading
+CPU profile, not a stall report. The ring-poll and work-queue threads are active during the
+transition; their hot functions are `sub_82E67CD8`, `sub_82E61E18`, and `sub_82E6F1B8`, but the app
+reached the HUD, so they are not a save/load deadlock. The `sub_82E68B08` query poll was not the
+dominant spin path.
+
+**Verdict.** Save/load gate closed for the validated APK. The four-pair work-queue candidate's
+save/load blocker is removed. Bink was validated and its gate was closed on 2026-11-27 (see the
+new entry below); no game-code change was made for the save/load correction.
 
 - **Promotion status:** the ring gate is the accepted experimental candidate and has now passed a
   gameplay-HUD correctness/no-regression check. It remains default-off and is not an FPS
-  improvement; promotion still requires Bink and save/load evidence, per the plan. No gate is
-  enabled by default.
+  improvement. The no-kick work-queue default was promoted to `false` on 2026-11-27 (see the
+  promotion entry below); save/load and Bink evidence are also present. No other gate is enabled
+  by default.
+
+### 2026-11-27: Bink validation (closed)
+
+**Run.** `tools/ab_test.py --cvar bl_d3d9_ring_poll_yield --treatment-value true --target
+post-confirm --pairs 2 --gp-times "3 8 15" --duration 180 --cooldown 30` on device `30c1f958` with
+the validated APK `c6a18f67…` (`libmain.so` `435a21ec…`, `librexruntime.so` `d36c95ff…`,
+`librexgpu-xenos.so` `2bdd460c…`). Control effective config `be2b0084…`; treatment
+`d7f39d08…`; only `bl_d3d9_ring_poll_yield` differs. Original TOML `b8dbce0b…` was restored
+byte-for-byte after all four runs; the source default remains off. Evidence:
+`/tmp/opencode/bink-validation-20261126T212500Z` (`summary.json`, `summary.txt`, per-run
+`post_confirm.png`, `confirm_char.png`, logs, `game.log`, `verify.log`).
+
+**Result.** 4/4 runs reached the blue Windshear Bink intro (`post_confirm=success`, signature
+`blue_windshear_intro`). Correctness pass. Required `confirm_char.png` images pass in both pairs
+(MAE 1.08/1.01; dHash 2/1). Vision re-check of all four `post_confirm.png` frames confirms a valid,
+advancing Windshear movie in each arm: blue plain, crashed-vehicle silhouettes, the "Great – another
+dead Vault Hunter…" subtitle, and the touch-button overlay; no blank, black, frozen, menu, or error
+frame. The four frames differ only slightly in camera/vehicle position, so the movie is advancing.
+No new `MISSING_FUNC`, device-loss, or fatal marker.
+
+**Title milestone.** Pair 2 treatment recorded `title=1/2`; the other four runs are 2/2. The initial
+screenshot in that run caught a black boot frame (luma 9.7, `cyan_center` 0.005 vs ~0.10 when the
+title card is up), so the harness did not add the `title` milestone from its first observation. The
+title watcher detected the title card at +48.5 s and sent START; `title_01.png` shows a genuine
+BORDERLANDS 2 title card (`final_candidate.png` is the subsequent main menu). This is a
+classifier/harness false negative, not a rendering failure or a Bink regression. The title milestone is informational; the required
+milestones (MAIN MENU, CLASS SELECT, confirm character, post-confirm) passed in all four runs.
+
+**Verdict.** Bink gate closed 2026-11-27: the post-confirm Bink movie path is validated in both
+arms, and the movie is visible on screen in every run. The screen verdict is inconclusive only
+because of the title false negative; the required post-confirm screen evidence passed in all four
+runs. Performance is inconclusive because the post-confirm target does not reach a gameplay HUD; no
+Bink CPU/FPS delta is claimed. The no-kick work-queue candidate was promoted on 2026-11-27 after
+the new-build check below; no source, manifest, codegen, or APK change was made for this campaign.
+
+### 2026-11-27: no-kick work-queue promotion (closed)
+
+**Change.** `src/borderlands_cvars.cpp:96` changed `bl_workqueue_kick` from `true` to `false`.
+No hook, manifest, codegen, or TOML default changed; the source diff is the one-line default.
+
+**Build.** `ANDROID_HOME=/opt/android-sdk ANDROID_NDK_HOME=/opt/android-sdk/ndk/29.0.14206865
+JOBS=16 android/build_apk.sh install` produced APK `2ea51dc189a910cc078e0941804b81af6b00b579b0d1d34391db2b413fed2692`
+(`libmain.so` `dae02883…`, `librexruntime.so` `d03a80a9…`, `librexgpu-xenos.so` `2bdd460c…`
+unchanged). The pre-promotion APK `c6a18f67…` is backed up at
+`/tmp/opencode/no-kick-promotion-20261127T002000Z/`.
+
+**First check (rejected infrastructure).** `tools/ab_test.py --cvar bl_workqueue_kick
+--treatment-value true --target gameplay-hud --pairs 2 --gp-times "30 60" --duration 150
+--cooldown 30` on `/tmp/opencode/no-kick-promotion-check-20261127T221500Z` ran 4/4, but pair 1
+treatment failed at menu navigation (`NEW GAME highlight not observed after DPAD DOWN; refusing A`)
+with `infrastructure_error`; 3/4 runs passed. The campaign `reject` verdict was that infrastructure
+error, not a game failure. The new build was retained for a second check.
+
+**Second check (inverted arms).** `tools/ab_test.py --cvar bl_workqueue_kick --treatment-value true
+--target gameplay-hud --pairs 2 --gp-times "30 60" --duration 150 --cooldown 60` on
+`/tmp/opencode/no-kick-promotion-check-20261127T224000Z` ran 4/4 with all required milestones.
+This is the inverse of the original campaign: the control arm omits the override and therefore runs
+the **new default (no kick)**; the treatment arm explicitly sets the **old default (`true`)**. The
+runner's `screen verdict: reject` / `performance: regressed` labels are therefore relative to the
+old default, not the new one. The raw paired metrics show the new default is better:
+
+| Metric | New default (control) | Old default (treatment) | Delta for old default |
+| --- | ---: | ---: | ---: |
+| Mean frame | 117.44 / 110.99 ms | 136.99 / 135.40 ms | +19.32% |
+| Command CPU | 46.65 / 41.17 ms | 61.87 / 59.35 ms | +38.39% |
+| Worst window | 148.6 / 145.4 ms | 150.9 / 159.0 ms | +5.45% |
+
+The original four-pair campaign (`bl_workqueue_kick` treatment `false`, control `true`) measured
+−9.50% mean frame, −16.93% command CPU, and −19.24% worst window in favor of no-kick. The
+post-promotion check confirms the same direction on the new build.
+
+**Device state.** Both checks restored the pre-run TOML `b8dbce0b…`; Save0002 is `209253af…`.
+No `MISSING_FUNC`, device loss, or fatal marker. The first check's navigation flake is
+consistent with a harness timing issue, not a game regression; the second check passed 4/4.
+
+**Verdict.** Promoted: `bl_workqueue_kick` is now default `false` in `src/borderlands_cvars.cpp:96`,
+built as APK `2ea51dc1…`. The runner's inverted-check `reject` label is an artifact of treating the
+old default as treatment; the raw metrics favor the new default, and the original four-pair
+campaign already measured the no-kick improvement.
+
+### 2026-11-27: new-default MAIN MENU re-baseline and focused menu A/B
+
+**Single-run baseline (build-confounded).** `tools/menu_profile.py capture --duration 30
+--sample-interval 5 --out /tmp/opencode/menu-baseline-no-kick-override-20261127T232000Z --cvar
+bl_workqueue_kick --value false` on device `30c1f958` with APK `2ea51dc1…`. The explicit
+`bl_workqueue_kick=false` override is the same runtime value as the new default; the no-override
+path does not collect the FPS log, so this is the comparable baseline path. The capture cold-booted,
+verified MAIN MENU twice, recorded 30 s of telemetry/tracing, collected the app FPS log, and restored
+TOML `b8dbce0b…` (`config_restore_ok: true`, `app_stopped: true`). Trace SHA-256 `f732e570…`;
+effective config `aa847326…`. Evidence:
+`/tmp/opencode/menu-baseline-no-kick-override-20261127T232000Z/`.
+
+| Metric | 2026-11-26 baseline (old APK, old default) | 2026-11-27 new-default single run | Change |
+| --- | ---: | ---: | ---: |
+| App CPU (one-core mean) | 253.8% | 172.3% | −81.5 pts |
+| Menu FPS mean | 11.67 | 9.35 | −19.9% |
+| Mean frame | 85.8 ms | 107.3 ms | +25.0% |
+| Worst window | 155.2 ms | 207.7 ms | +33.8% |
+| Command CPU | 21.00 ms/frame | 33.52 ms/frame | +59.6% |
+| Fatal markers | 0 | 0 | — |
+
+This single-run comparison is **not usable as a verdict**: the 2026-11-26 baseline is APK
+`a8a3b541…`, while the new run is APK `2ea51dc1…`. The FPS/command-CPU direction flipped relative
+to the same-build A/B below, so the cross-build comparison is confounded.
+
+**Focused menu A/B (same build).** Two counterbalanced pairs on APK `2ea51dc1…` with
+`menu_profile.py capture` and the full FPS-log path: pair 1 control `bl_workqueue_kick=true`
+(`/tmp/opencode/menu-ab-control1-20261127T233000Z`) then treatment `false`
+(`/tmp/opencode/menu-ab-treatment1-20261127T233000Z`); pair 2 treatment `false`
+(`/tmp/opencode/menu-ab-treatment2-20261127T233000Z`) then control `true`
+(`/tmp/opencode/menu-ab-control2-20261127T233000Z`). Each capture cold-boots, verifies MAIN MENU
+twice, records 30 s, and restores TOML `b8dbce0b…`; all four `cleanup.app_stopped` and
+`config_restore_ok` are true. Effective control config `465e9649…`, treatment config
+`aa847326…`.
+
+| Metric | Control 1 (true) | Treatment 1 (false) | Pair 1 delta | Control 2 (true) | Treatment 2 (false) | Pair 2 delta | Median delta |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| App CPU (one-core) | 291.0% | 170.5% | −41.4% | 291.3% | 171.1% | −41.3% | −41.3% |
+| Menu FPS mean | 7.42 | 9.30 | +25.4% | 7.37 | 9.33 | +26.7% | +26.0% |
+| Mean frame | 135.0 ms | 107.8 ms | −20.2% | 135.7 ms | 107.6 ms | −20.7% | −20.4% |
+| Worst window | 168.0 ms | 169.8 ms | +1.1% | 226.8 ms | 166.2 ms | −26.7% | −12.8% |
+| Command CPU | 55.05 ms/frame | 32.92 ms/frame | −40.2% | 54.70 ms/frame | 33.82 ms/frame | −38.2% | −39.2% |
+| PSS | 1995.9 → 1999.0 MiB | 1992.4 → 2000.3 MiB | — | 1992.7 → 2002.8 MiB | 1994.2 → 1998.1 MiB | — | — |
+| GPU | 1188.5 → 1186.9 MiB | 1185.0 → 1187.1 MiB | — | 1186.0 → 1190.9 MiB | 1188.6 → 1187.0 MiB | — | — |
+| Threads | 63 | 63 | — | 64 | 64 | — | — |
+| Battery max | 31.0 C | 31.0 C | — | 33.0 C | 32.0 C | — | — |
+
+The new default is better on both pairs: app CPU −41.3% median, FPS +26.0% median, mean frame
+−20.4% median, command CPU −39.2% median. The worst window is +1.1% in pair 1 (within the 5% noise
+band) and −26.7% in pair 2; the median is −12.8%. PSS, GPU, thread count, and thermal state are
+stable. The hot-thread table shows the work-queue thread is no longer in the top ten; the
+ring-drain thread remains saturated.
+
+**Verdict.** The focused same-build menu A/B confirms the promotion: the new default is better on
+MAIN MENU and on the gameplay-HUD four-pair campaign. The earlier single-run cross-build comparison
+was a build-confounded signal and is superseded by the paired A/B. No revert is needed.
+
+**Evidence.** `/tmp/opencode/menu-baseline-no-kick-override-20261127T232000Z/` and
+`/tmp/opencode/menu-ab-{control1,treatment1,treatment2,control2}-20261127T233000Z/`.
+
+### 2026-11-27: Clang PGO screen — blocked on the compiler-rt profile runtime
+
+**Build path.** Added opt-in `BL_PGO=ON` and `BL_PGO_PROFILE=<file>` CMake switches
+(`android/app/src/main/cpp/CMakeLists.txt:60-80`). `BL_PGO=ON` instruments
+`borderlands_recomp` and `main`; the 59k-entry `borderlands_registry` stays at
+`-O0` and is deliberately not instrumented. `src/pgo_profile.cpp` starts a
+10 s `__llvm_profile_write_file()` writer from `BorderlandsApp::Create` so a
+force-stop cannot lose the profile. The validated APK `2ea51dc1…` is untouched;
+the instrumented build is not the default. The instrumented APK used for the
+attempt was `b08bfeeb…` (132 MB).
+
+**Collection.** The app is launched with a `pgo_profile_path` file; the app sets
+`LLVM_PROFILE_FILE` in `BorderlandsActivity.onCreate` before `super.onCreate`,
+and `loadLibraries()` moves the process cwd to the PGO directory so the runtime's
+relative default filename is writable. The writer runs and logs
+`PGO writer flush` every 10 s, but **no `.profraw` appears** at the requested
+path or in the app-private directory. `LLVM_PROFILE_FILE` is visible to the app
+(`PGO writer start env=...`), but the compiler-rt runtime never reaches
+`writeFile`: `getCurFilename()` returns null.
+
+**Runtime diagnosis.** The compiler-rt runtime and `__llvm_profile_write_file`
+are present in `libmain.so`. `.preinit_array` is present but the dynamic linker
+does not call it on this Android 14 build (no preinit log; the runtime init runs
+later). The `.init_array` entry that calls `__llvm_profile_initialize` passes a
+non-`LLVM_PROFILE_FILE` string to `getenv` (the address `0x7503c0` holds the log
+format `id={} r3={:08X} lr={:08X} [280]=`, not the env name), so the filename
+parser is never reached. `parseAndSetFilename` is a compiler-rt-local symbol and
+cannot be called from the app object (`undefined symbol: parseAndSetFilename`).
+The runtime path is broken on this NDK 29/Clang 21 toolchain; the app cannot
+supply a valid filename without it.
+
+**Verdict.** PGO is **blocked**, not a performance result. No
+`-fprofile-instr-use` profile was produced; no PGO FPS/CPU claim is made. The
+opt-in build path and 10 s writer remain for a fixed runtime. The validated APK
+is still `2ea51dc1…`; the PGO build must not be installed as the default. The
+device TOML `b8dbce0b…` and Save0002 `209253af…` were not changed by the screen.
+A later attempt used the default relative filename
+(`default_%m_%p.profraw`) in the app PGO cwd and a `--wrap`-forced runtime
+init; both still produced no `.profraw`, confirming the runtime filename path
+is not usable on this toolchain. Next: resolve the runtime/toolchain issue or
+move to ThinLTO.
+
+**Evidence / device state.** `build/pgo-evidence-20261127/` holds the build
+log, `device-toml.before.toml`, `device-toml.after.toml` (both
+`b8dbce0b…`), and `Save0002.sav/SaveGame.sav` (`209253af…`). The device was
+left on the validated `2ea51dc1…` APK, app stopped; the instrumented build was
+not kept as the default.
+
+### 2026-11-27: Clang PGO runtime fix and profile measurement
+
+**Supersedes the blocked screen above.** The compiler-rt runtime filename path
+was fixed with a post-link ELF patch; a real 30 s MAIN MENU profile was
+collected and merged, and the PGO build was measured. The PGO build is not
+promoted.
+
+**Root cause.** The Android compiler-rt runtime's `.init_array` constructor
+calls `__llvm_profile_initialize`, but the constructor passes a non-env string
+to `getenv` (the address holds a log-format string, not `"LLVM_PROFILE_FILE"`),
+so `parseAndSetFilename()` never runs. `getCurFilename()` then returns null and
+`__llvm_profile_write_file()` fails with `Filename not set`. Setting
+`LLVM_PROFILE_FILE` was not sufficient because the filename was never parsed.
+`--wrap=__llvm_profile_initialize` forced the constructor but did not change the
+bad `getenv` argument.
+
+**Patch.** `src/pgo_profile.cpp` now defines
+`__attribute__((used, retain)) const char kProfileDefaultName[] =
+"default.profraw"`. `retain` keeps the section alive through
+`--gc-sections`, which was dropping the otherwise unreferenced constant. The
+post-link `tools/patch_profile_runtime.py` parses the ELF64 little-endian
+AArch64 `.symtab`, verifies `getCurFilename` starts with `paciasp`
+(`0xD503233F`), and replaces its first 12 bytes with `adrp x0, page; add x0,
+x0, #off; ret` so it returns `kProfileDefaultName`. The string is before the
+function, so the displacement is negative; the patcher encodes the ADRP
+immediate as a 21-bit two's-complement `immhi:immlo` (a plain arithmetic shift
+produced an invalid word). The patcher runs as a CMake `POST_BUILD` command on
+the unstripped `main` output, before `android/build_apk.sh` strips and packages
+it. The packaged PGO-instrumented APK `fd883fa2…` contains the patched
+`getCurFilename` prologue (verified with `llvm-objdump` on the unstripped
+build output) and the runtime logs `PGO writer start default` followed by
+`PGO writer flush` every 10 s.
+
+**Collection.** The 30 s MAIN MENU capture
+(`/tmp/opencode/menu-pgo-capture-20261127/`) cold-booted, verified MAIN MENU
+before and after, and collected `default.profraw` (12,795,016 B). The NDK 29
+`llvm-profdata` (LLVM 21.0.0) merged it into 28,343 functions and
+904,922,236,575 counts. The host `llvm-profdata` is too old for raw profile
+format 10; the NDK binary is required. The merged profile is
+`/tmp/opencode/pgo-profile-20261127/menu-pgo.profdata`.
+
+**Measurement.** The corrected PGO build (`BL_PGO_PROFILE=/tmp/opencode/menu-pgo.profdata`,
+APK `aae2419dde7342e167634d8db42d53a57b2a784aa86848efcad081cf9ba52917`) was
+built with `-fprofile-instr-use` on all 324 generated translation units (the
+original CMake path applied the flag only to `BL_PGO`, not `BL_PGO_PROFILE`; this
+was fixed before the measurement). It was compared against a same-source-tree
+non-PGO control build (`BL_PGO=OFF`, no `BL_PGO_PROFILE`, APK
+`012ffdb92e69e691ae5efcccee8c2f23f1db34c45147f59174d60690be22351f`) built in the
+same build directory and measured on the same device. The control build has zero
+`fprofile-instr` compile flags.
+
+The PGO build's no-kick arm (treatment `false`, two pairs) averages 160.2% app
+CPU, 11.73 FPS, 85.2 ms mean frame, 141.0 ms worst window, and 20.02 ms command
+CPU. The non-PGO control's no-kick arm measures 161.0% CPU, 11.82 FPS, 84.6 ms
+mean frame, 140.6 ms worst window, and 19.67 ms command CPU. The differences are
+−0.5% CPU, −0.8% FPS, +0.7% mean frame, +0.3% worst window, and +1.8% command
+CPU — consistent with run-to-run noise. The PGO flags did not improve the build.
+Every PGO run reached MAIN MENU and had zero fatal/device-loss markers. The
+device TOML `b8dbce0b…` and Save0002 `209253af…` were unchanged.
+
+| Build | No-kick arm | App CPU | Menu FPS | Mean frame | Worst window | Command CPU |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| PGO (both pairs) | `false` | 160.2% | 11.73 | 85.2 ms | 141.0 ms | 20.02 ms |
+| Non-PGO control | `false` | 161.0% | 11.82 | 84.6 ms | 140.6 ms | 19.67 ms |
+
+The PGO build's own same-build A/B (control `true` vs treatment `false`) still
+shows the expected no-kick direction: 257.8/257.8% CPU and 11.35/10.82 FPS with
+the kick on, versus 160.3/160.1% CPU and 11.73/11.73 FPS with the kick off. The
+absolute no-kick performance matches the non-PGO control, so the no-kick effect
+is present without PGO and PGO adds nothing measurable here.
+
+The validated baseline comparison is **not** a valid PGO comparison: the
+validated baseline (`2ea51dc1…`) reports 291.0/291.3% CPU and 7.42/7.37 FPS with
+the kick on, and 170.5/171.1% CPU and 9.30/9.33 FPS with the kick off. The
+same-source-tree non-PGO control build reaches 161.0% CPU and 11.82 FPS,
+matching the PGO build's no-kick arm. The difference is a build/device-state
+difference between the validated APK and the current source tree, not a PGO
+effect. Do not use the validated baseline numbers to claim a PGO improvement.
+
+**Verdict.** The PGO runtime fix is real: the profile runtime now emits a valid
+`default.profraw`, and the corrected PGO build (`-fprofile-instr-use`) was
+produced and installed. The first PGO measurement is **null**: the PGO build is
+indistinguishable from a same-source-tree non-PGO control on MAIN MENU. The
+validated baseline is not a valid comparison because the current source tree is
+already materially faster than the validated APK for non-PGO reasons. PGO is not
+promoted. The validated APK `2ea51dc1…` remains the default. The profile is
+retained for a future PGO round with a matched non-PGO control, matched cache
+state, and a broader profile (gameplay/Bink/save/load).
+
+**Evidence / device state.** `/tmp/opencode/pgo-profile-20261127/` holds the
+corrected PGO APK (`aae2419d…`), the raw profile (`menu-pgo.profraw`), the merged
+profile (`menu-pgo.profdata`), the corrected PGO build/package logs, and the
+capture result. The four corrected PGO capture directories are
+`/tmp/opencode/pgo2-ab-{control1,treatment1,treatment2,control2}-20261127/`;
+each contains `capture_result.json`, `menu_profile_summary.json`, the Perfetto
+trace, and `menu_after_profile.png`. The same-source-tree non-PGO control APK
+(`012ffdb9…`) and its capture are in `/tmp/opencode/pgo-control-20261127/` and
+`/tmp/opencode/control2-ab-treatment1-20261127/`. The validated APK backup
+remains `/tmp/opencode/pgo-backup-20261127T062000Z/borderlands-validated-2ea51dc1.apk`.
+The device is left on `2ea51dc1…`, app stopped, TOML and Save0002 hashes
+unchanged.

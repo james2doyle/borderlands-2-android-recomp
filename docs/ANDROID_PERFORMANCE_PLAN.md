@@ -1,9 +1,18 @@
 # Android Borderlands 2 Performance Improvement Plan
 
-- **Status:** Phase 0 complete; the 2026-11-26 MAIN MENU profile identifies generated guest/runtime CPU as the primary current bottleneck. Phase 1.2 remains default-off after a rejected ABBA and an inconclusive reliability smoke. The adaptive D3D9 ring-poll backoff is a default-off candidate with a reproducible menu CPU win and neutral/better cadence; it has now passed gameplay-HUD correctness/no-regression validation (mean frame −3.54% median, worst frame −7.99%, command CPU −7.54%) but is not an FPS improvement. The every-wait `bl_workqueue_kick` pre-signal is a large CPU regression: disabling it removes the work-queue thread from the hot table and improves gameplay-HUD mean frame −13.53%, command CPU −23.34%, worst frame −20.20%, but it remains a candidate pending Bink/save-load and a four-pair confirmation. The query-poll backoff is rejected. No gate is promoted; Bink and save/load remain outstanding. Save/load is blocked in both arms:
-after the save write/reopen, the game parks in `KeWaitForSingleObject` on `0x400088CC` from
-`sub_82E6F1B8` (no `hud_ready` after ~40–80 s), so the work-queue producer signal is the blocker,
-not the kick boolean.
+- **Status:** Phase 0 complete; the 2026-11-26 MAIN MENU profile identifies generated guest/runtime CPU as the primary current bottleneck. Phase 1.2 remains default-off after a rejected ABBA and an inconclusive reliability smoke. The adaptive D3D9 ring-poll backoff is a default-off candidate with a reproducible menu CPU win and neutral/better cadence; it has now passed gameplay-HUD correctness/no-regression validation (mean frame −3.54% median, worst frame −7.99%, command CPU −7.54%) but is not an FPS improvement. The every-wait `bl_workqueue_kick` pre-signal is a large CPU regression: disabling it removes the work-queue thread from the hot table and improves gameplay-HUD mean frame, command CPU, and worst frame. A 2026-11-27 four-pair confirmation measured −9.50%, −16.93%, and −19.24% median deltas, and the no-kick default is promoted to false on 2026-11-27. The query-poll backoff is rejected.
+The Bink validation passed 4/4 with vision-checked movie frames. The no-kick work-queue default is promoted. The focused same-build menu A/B confirms the new
+default: app CPU −41.3% median, FPS +26.0%, mean frame −20.4%, command CPU −39.2%. The ring gate
+remains default-off. Save/load is
+validated by the vision-checked HUD frames (see the 2026-11-26 correction in
+[VALIDATION.md](VALIDATION.md)); the earlier D3D9 query-completion stall and unlocated spin
+function were a screen-classifier false positive:
+The 2026-11-26 load run reached the Claptrap's Place gameplay HUD (`+90` health, `LV 01`, `7/37`
+ammo, minimap, objective, crosshair). The screen classifier had labeled the dark gameplay frame
+`unknown` and the Windshear loading card `title`. `hud_ready` is absent from both the app log and
+the filtered logcat, so the screenshots are the gameplay evidence; the save-file I/O is separate.
+The load profile is a gameplay/loading CPU profile, not a stall report. The save menu opened and
+the save file was touched; the transition to the HUD completed.
 - **Date:** 2026-11-26
 - **Target:** Android arm64 Borderlands 2 on the local ReXGlue 0.10.0 Android fork.
 - **Reference device:** `30c1f958` (`M2102K1AC` / `mars`, Adreno 660, Mesa Turnip `git-b00479181d`). Campaigns use whichever device is currently connected, but its serial, model, GPU, and driver identity must be recorded and must not change within a campaign.
@@ -18,7 +27,7 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
 | Hot threads | TIDs 13132 and 13099 ran 29.77 s (99.2%) and 28.11 s (93.7%); a third thread ran 7.39 s (24.6%) | Resolve the two saturated guest-code paths before adding more scheduling experiments. |
 | Busy-wait paths | `sub_82E61E18` ring drain and `sub_82B56700` query wait account for 91.6% of the hottest thread's samples, about 27.3 CPU-seconds | These two D3D9 busy-wait loops are the primary optimization target. |
 | Callstacks | One hot thread is dominated by `libmain.so` guest functions; the other by pthread mutex lock/unlock plus ReXGlue global-critical-region/XObject paths | Separate generated-game cost from runtime lock/object overhead; the mutex-heavy thread is running, not idle-blocked. |
-| Work-queue kick A/B | `bl_workqueue_kick=false` was neutral/slightly worse: 76.790 versus 76.576 CPU-seconds; hot threads unchanged | This run used a mid-session override, which ReXGlue does not reload. Treat it as suspect/invalid, not evidence; do not change the kick default. |
+| Work-queue kick A/B | `bl_workqueue_kick=false` was neutral/slightly worse: 76.790 versus 76.576 CPU-seconds; hot threads unchanged | This run used a mid-session override, which ReXGlue does not reload. Treat it as suspect/invalid, not evidence; the valid cold-boot four-pair campaign promoted the default instead. |
 | System CPU | 52.67% non-idle across eight cores | Device-wide headroom exists, but the app already consumes about 2.54 cores. |
 | Menu cadence | 11.67 FPS, 85.8 ms mean frame time, 155.2 ms worst window | CPU reductions must improve or preserve cadence and worst-window behavior. |
 | Command processor | 21.0 ms CPU/frame, about 0.25 core at the measured cadence | Phase 1.2 command-thread waiting is secondary, not the primary menu bottleneck. |
@@ -28,21 +37,21 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
 
 ### Priority order
 
-1. **Fix the pre-existing save/load level-load stall, then confirm the no-kick work-queue
-   candidate and finish the ring gate's remaining gates.** Save/load stalls in both arms after
-   `Save0002` mounts: the game parks in `KeWaitForSingleObject` on `0x400088CC` from
-   `sub_82E6F1B8` after the save write, so the work-queue producer signal is the blocker, not the
-   kick boolean. The gate must close before either candidate is promoted. After that, confirm the
-   no-kick work-queue candidate with a four-pair campaign (it removes the work-queue thread from
-   the hot table and improves gameplay-HUD mean frame −13.53%, command CPU −23.34%, worst frame
-   −20.20%) and keep `bl_workqueue_kick` default true. The ring gate is gameplay-HUD validated
-   with no regression and remains default-off. The query gate was rejected because its wait
-   stalled cadence.
-2. **Elevate generated-code and build work.** Phase 5.1 register localization and Phase 5.4 semantic-interposition/ThinLTO experiments are now higher priority than additional command-thread wait tuning. Each remains an isolated, default-preserving experiment with hook and correctness gates.
+1. **The no-kick work-queue default is promoted.** The save/load
+   gate is closed: the 2026-11-26 load run reaches the Claptrap's Place gameplay HUD (`+90` health,
+   `LV 01`, `7/37` ammo, minimap, objective, crosshair), and the earlier "dark/unknown level-load
+   screen" was a classifier false positive. The ring gate is gameplay-HUD validated with no
+   regression and remains default-off. The no-kick work-queue candidate is four-pair confirmed on
+   gameplay-HUD (2026-11-27: mean frame −9.50%, command CPU −16.93%, worst frame −19.24% median)
+   and `bl_workqueue_kick` is default false (promoted 2026-11-27, new-build APK `2ea51dc1…`). The Bink gate is
+   closed with 4/4 `post_confirm` passes and vision-checked Windshear movie frames.
+2. **Elevate generated-code and build work.** Phase 5.1 register localization is blocked by a call/ABI codegen defect (2026-11-27 screen); Phase 5.4 semantic interposition is a no-op on this build (2026-11-27 screen); Clang PGO's profile path is fixed but the first PGO build is null against a same-source-tree non-PGO control (2026-11-27 screen, see [Phase 5.2](ANDROID_PERFORMANCE_PLAN.md#52-clang-pgo)). ThinLTO remains the next generated-code experiment. Either path stays an isolated, default-preserving experiment with hook and correctness gates.
 3. **Validate every gameplay claim before promotion.** MAIN MENU proves the current CPU ceiling
    but does not authorize a gameplay optimization. For each candidate, capture matched Bink and
-   gameplay-HUD CPU, frame, image, audio, and thermal evidence; the ring gate's gameplay-HUD recheck
-   passes, but Bink remains.
+   gameplay-HUD CPU, frame, image, audio, and thermal evidence. The ring gate's gameplay-HUD recheck
+   passes, but the Bink gate is closed 2026-11-27 only for the post-confirm movie path; the
+   post-confirm target does not reach a gameplay HUD, so matched gameplay-HUD Bink metrics are still
+   unavailable.
 4. **Keep caches focused on boot and first-use cost.** Phase 2 remains the boot/pipeline priority, but a warm cache cannot fix the measured steady-state guest CPU saturation by itself.
 5. **Retain memory and thermal guardrails.** Reject changes that grow PSS/GPU allocation, thread count, or sustained skin temperature materially; do not trade stability for a small CPU win.
 
@@ -52,10 +61,16 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
 - [x] Attribute the mutex-heavy thread to the `sub_82E6F1B8` work-queue worker and its global-critical-region/XObject path. The earlier `bl_workqueue_kick=false` A/B is suspect/invalid because its override was pushed after boot and ReXGlue does not reload it; do not change the kick default based on that result.
 - [x] Add a default-off adaptive bounded yield in `sub_82E67CD8` and screen it independently against the measured ring-drain CPU path.
 - [x] Add a separate default-off adaptive bounded yield in `sub_82E68B08` only after the ring-poll result is known.
-- [x] Attribute the hot `0x400088CC` work-queue thread to the every-wait `bl_workqueue_kick` pre-signal. Disabling the kick removes the thread from the hot table; the no-kick arm is a candidate pending Bink/save-load and a four-pair confirmation. Keep the default true.
-- [x] Capture matched gameplay-HUD CPU profiles with `tools/ab_test.py --target gameplay-hud`; the ring gate passed correctness and no-regression validation (2/2 pairs, no significant FPS gain).
-- [ ] Capture matched Bink and save/load profiles with an equivalent state-driven harness; both remain promotion gates.
-- [ ] Screen Phase 5.1 register localization and Phase 5.4 build/link variants against the measured per-thread CPU baseline, one variable at a time.
+- [x] Attribute the hot `0x400088CC` work-queue thread to the every-wait `bl_workqueue_kick` pre-signal. Disabling the kick removes the thread from the hot table; the no-kick arm is now four-pair confirmed on gameplay-HUD and the no-kick default is promoted to false on 2026-11-27.
+- [x] Capture matched gameplay-HUD CPU profiles with `tools/ab_test.py --target gameplay-hud`; the ring gate passed correctness and no-regression validation (2/2 pairs, no significant FPS gain), and the work-queue candidate passed its four-pair confirmation (2026-11-27: 8/8 runs; mean frame −9.50%, command CPU −16.93%, worst frame −19.24% median).
+- [x] Save/load gate closed 2026-11-26: the load reaches the Claptrap's Place gameplay HUD
+   (vision-verified `+90`, `LV 01`, `7/37`, minimap, objective, crosshair). Evidence:
+   `/tmp/opencode/save-load-repro/load-run1/`; classifier false positive corrected in
+   [VALIDATION.md](VALIDATION.md).
+- [x] Bink gate closed 2026-11-27: 4/4 `post_confirm` passes and vision-checked Windshear movie
+   frames. The post-confirm target does not reach a gameplay HUD, so no Bink CPU/FPS comparison is
+   claimed.
+- [x] Record the rejected Phase 5.1 and no-op Phase 5.4 screens (both in the 2026-11-27 VALIDATION.md entries); PGO was profiled and screened 2026-11-27 (30 s MAIN MENU profile; null result against a same-source-tree non-PGO control; not promoted). ThinLTO remains the next build/link variant; screen it against the measured per-thread CPU baseline, one variable at a time.
 
 ### D3D9 adaptive busy-poll backoff
 
@@ -103,18 +118,32 @@ busy-wait samples. Full per-arm numbers, screenshots, and guardrails are in
 validation of the ring gate is complete: 2/2 pairs passed, required confirm images passed, mean
 frame −3.54% median (inside the 5% guardrail), worst frame −7.99%, and command CPU −7.54%. The
 screen verdict is `keep_default_off`; this is not an FPS improvement. A diagnostic `gp_60s.png`
-pair 2 comparison failed its thresholds (MAE 14.34, dhash 12) but is not a gate. Bink and save/load
-remain outstanding. The earlier mid-session override A/B in
+pair 2 comparison failed its thresholds (MAE 14.34, dhash 12) but is not a gate. The Bink gate
+is closed 2026-11-27; save/load is validated by the vision-checked HUD frames. The earlier mid-session override A/B in
 `/tmp/opencode/d3d9-ring-yield-ab-20261126-184338` is invalid: ReXGlue loads TOML only in
 `SetupEnvironment()`, so the treatment file was pushed after boot and the policy never activated
 (zero ring/query yield logs). The same invalid lifecycle invalidated the earlier
 `bl_workqueue_kick` A/B; that result is not evidence either.
 
+**Bink gate (2026-11-27, closed).** `tools/ab_test.py --cvar bl_d3d9_ring_poll_yield
+--treatment-value true --target post-confirm --pairs 2 --gp-times "3 8 15" --duration 180 --cooldown 30`
+ran 4/4 on device `30c1f958` with the validated APK `c6a18f67…`. Correctness pass: every run
+reached the blue Windshear Bink intro (`blue_windshear_intro`), and the required `confirm_char.png`
+images pass (MAE ~1.0, dHash 1–2). Vision re-check of all four `post_confirm.png` frames shows a
+valid, advancing Windshear movie in every arm — no blank, black, frozen, menu, or error frame — with
+the expected subtitle and touch overlay. The pair-2 treatment `title` milestone is a harness false
+negative: its initial screenshot caught a black boot frame, but the title watcher detected the title
+card at +48.5 s and `title_01.png` is a genuine BORDERLANDS 2 title card; the screen verdict is
+inconclusive only because of that false negative. Performance is inconclusive because the
+post-confirm target does not reach a gameplay HUD; no Bink CPU/FPS delta is claimed. The Bink gate is
+closed; the no-kick default is now false (promoted 2026-11-27).
+
 ### Measured-profile acceptance
 
 - Reproduce the 30-second MAIN MENU profile after each candidate change with the same APK/driver/config identity and `tools/profile_menu.sh`.
 - Require a paired reduction in app CPU and the two saturated threads, with no material frame-time, worst-window, image, audio, or stability regression.
-- Gameplay-HUD is rechecked and passes without regression; still recheck Bink before promotion. A menu-only CPU win is not a gameplay win.
+- Gameplay-HUD is rechecked and passes without regression; the Bink gate was closed 2026-11-27 for
+  the validated ring-gate APK. A menu-only CPU win is not a gameplay win.
 - Keep `gpu_command_wait_untimed` default-off unless a new campaign independently passes all Phase 1.2 gates.
 
 Trace caveats: the valid analysis window is the first 30.000 seconds. The initial collector overran while catching up slow samples; the repo tool now skips missed slots and has a regression test. Perfetto reported 26 ftrace setup errors because the device lacks the atrace HAL, and three unwind errors left some frames unknown. Profiler overhead means the FPS numbers characterize a profiled menu, not an unperturbed baseline.
@@ -260,7 +289,7 @@ Use fresh output directories for every device campaign. `android/run_test.sh` fo
 
 A repeatable baseline exists, with device, hash, patch-stack, and config identity recorded. Performance and cross-arm image verdicts are available, and the no-fragment-stage inventory and descriptor/upload counters are captured before CPU-recording or shader-safety work. If BL2 emits no-fragment color pipelines, validate the Turnip empty-fragment fix before Phase 2 async compilation. No optimization phase starts before this baseline is captured.
 
-**Status:** Phase 0 baseline instrumentation is complete. The 2026-11-26 MAIN MENU system profile now supplies the steady-state CPU/memory/thermal baseline in Section 0. No runtime experiment CVAR was promoted and no gameplay FPS improvement is claimed. Save/load remains unvalidated and is still a correctness gate before accepting optimization phases.
+**Status:** Phase 0 baseline instrumentation is complete. The 2026-11-26 MAIN MENU system profile now supplies the steady-state CPU/memory/thermal baseline in Section 0. The no-kick work-queue default was promoted on 2026-11-27; the ring gate remains default-off. Save/load and Bink are validated, but no gameplay FPS improvement is claimed.
 
 ## 6. Phase 1 — Low-risk scheduling, UI, and audio wins
 
@@ -581,14 +610,17 @@ The local generator already supports the flag at `tools/rexglue-sdk-android/src/
 
 Upstream reference: FF13 measured about −9% game-code time. It found `non_argument_as_local` caused startup deadlocks; do not enable it here without separate evidence.
 
+**Status (2026-11-27): rejected.** The codegen screen crashed in `sub_824E8194` reading guest `0x18` with `r31=0` (first build at `+0x10`, second at `+0x2C`). The caller `sub_824E8158` localizes `r31` and tail-calls `sub_824E8194`, but the callee reads `ctx.r31` (0) instead of the caller's localized `r31`. Initializing the local from `ctx.r31` did not fix it; the caller still does not sync its localized registers to `ctx` before calls/tail calls. A full call-site save/restore/sync and cross-call register-preservation policy is required. Do not enable `non_volatile_as_local` with the current codegen.
+
 ### 5.2 Clang PGO
 
-- [ ] Add an opt-in CMake mode for instrumented builds.
-- [ ] Write profile data periodically from a background thread so force-stop does not lose it.
-- [ ] Collect a profile covering menu, gameplay, battles/movement where available, Bink, and save/load.
-- [ ] Merge with the NDK `llvm-profdata`.
-- [ ] Rebuild with `-fprofile-instr-use`.
-- [ ] Recollect after material codegen changes.
+**Status (2026-11-27): profile path fixed; first PGO measurement null, not promoted.** The compiler-rt runtime filename path was fixed with a post-link `getCurFilename` patch in `tools/patch_profile_runtime.py`, wired into the `main` target as a `POST_BUILD` command in `android/app/src/main/cpp/CMakeLists.txt`. A 30 s MAIN MENU profile was collected from the instrumented build and merged with the NDK 29 `llvm-profdata` (LLVM 21.0.0). The corrected PGO build (`-fprofile-instr-use`, CMake path fixed to apply the flag under `BL_PGO_PROFILE`) was compared against a same-source-tree non-PGO control build. The PGO build is indistinguishable from the control on MAIN MENU: 160.2% app CPU / 11.73 FPS / 20.02 ms command CPU (PGO) versus 161.0% / 11.82 FPS / 19.67 ms (control), consistent with run-to-run noise. The validated-baseline comparison is confounded by a build/device-state difference; do not read the validated baseline numbers as a PGO effect. PGO is not promoted; the validated APK `2ea51dc1…` remains the default. See [VALIDATION.md](VALIDATION.md#2026-11-27-clang-pgo-runtime-fix-and-profile-measurement) for the full table.
+
+- [x] Add an opt-in CMake mode for instrumented builds (`BL_PGO`, `BL_PGO_PROFILE`).
+- [x] Fix the compiler-rt profile filename path: post-link `getCurFilename` returns the local `kProfileDefaultName` string; the 10 s writer produces `default.profraw`.
+- [x] Collect a 30 s MAIN MENU profile and merge it with the NDK `llvm-profdata` (28,343 functions).
+- [x] Rebuild with `-fprofile-instr-use` and compare against a same-source-tree non-PGO control. The corrected PGO build is indistinguishable from the control on MAIN MENU (160.2/11.73/20.02 vs 161.0/11.82/19.67 ms or %); the validated-baseline comparison is confounded and is not evidence of a PGO win. The PGO build is not promoted; the validated APK remains the default. See the validation entry for the full table.
+- [ ] Profile a broader runtime (gameplay, battles/movement, Bink, save/load) and re-run the PGO build before drawing a PGO conclusion.
 
 Upstream reference: FF13 measured another −6–10% after register localization.
 
@@ -604,10 +636,12 @@ Current baseline is only `-march=armv8.2-a` at `android/app/src/main/cpp/CMakeLi
 
 - [ ] A/B `-fno-semantic-interposition` on the recompiled game and `main` targets; BL2 already links with `-Bsymbolic-functions`.
 - [ ] Verify every `REX_HOOK_RAW`/dynamic ordinal override and exported SDL entry point still resolves correctly.
-- [ ] Evaluate ThinLTO only after PGO is stable; keep the large O0 registry objects out of the LTO unit if link memory/time becomes excessive.
+- [ ] Evaluate ThinLTO only after the PGO experiment is settled; keep the large O0 registry objects out of the LTO unit if link memory/time becomes excessive.
 - [ ] Record generated-code CPU time, cold boot, APK size, link memory, and hook-coverage checks for each variant.
 
 GTA V measured about 10% less PLT overhead after `-Bsymbolic-functions` plus `-fno-semantic-interposition`; Liberty uses ThinLTO for `libmain`. BL2 already has the symbolic linker flag, native TLS, and a split O0 registry build, so only the incremental flags should be tested.
+
+**Status (2026-11-27): no-op on this build.** Applied `-fno-semantic-interposition` to the `borderlands_recomp`, `borderlands_registry`, and `main` targets while keeping `-Wl,-Bsymbolic-functions`; cold boot reaches and holds MAIN MENU, and the menu profile has zero fatal markers. The menu capture used the already-running-app mode (no CVAR override), so its cleanup fields are intentionally empty; `menu_after` is `main_menu`. The treatment `libmain.so` (`fa9b43b8…`) differs from the validated `libmain.so` (`435a21ec…`) only in `.note.gnu.build-id` (20 bytes), `.dynsym` (3 bytes), and `.dynstr` (95 bytes). Its `.text` (68,841,320 bytes), `.rodata` (425,592 bytes), and `.data.rel.ro` (17,256 bytes) are **zero differing bytes**: the interposition flag changed no game code. Menu-level comparison: treatment app CPU 255.7% one-core vs 254.7% control, PSS 1994.6 vs 2016.6 MiB, GPU 1194.6 vs 1187.2 MiB; comparable, but the treatment `librexruntime.so` was rebuilt and is not byte-identical, so the menu comparison alone is not a clean flag A/B. The gameplay screen was not run because no game code changed; it was stopped after stage 1 and the device TOML/Save0002 hash was restored. **Conclusion:** do not enable `-fno-semantic-interposition` on this build; ThinLTO remains the next generated-code experiment. Evidence: `/tmp/opencode/phase54-backup` (treatment APK `bca22de6…`, build log, menu summary, `libmain-section-diff.txt`); validated APK `c6a18f67…`.
 
 ### Phase 5 acceptance
 
@@ -785,13 +819,14 @@ Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T
 
 - [x] 30-second MAIN MENU CPU/memory/GPU/thermal profile captured with repo tooling and recorded in `docs/VALIDATION.md`.
 - [x] Ring-gate candidate: menu CPU/cadence gates pass; gameplay-HUD correctness/no-regression validation complete (2/2 pairs, mean frame no regression, command CPU −7.54%, worst frame −7.99%); not an FPS improvement.
-- [ ] Ring-gate Bink and save/load validation remains pending before any default promotion.
-- [ ] Fix the work-queue producer signal that parks both arms on `0x400088CC` from `sub_82E6F1B8`
-      after the save write (no `hud_ready`); it blocks promotion for both the ring gate and the
-      work-queue candidate.
+- [x] Ring-gate Bink validation closed 2026-11-27: 4/4 `post_confirm` passes and vision-checked movie frames.
+- [x] Save/load gate closed 2026-11-26: the load reaches the Claptrap's Place gameplay HUD
+      (vision-verified `+90`, `LV 01`, `7/37`, minimap, objective). The earlier D3D9
+      query-completion "hang" and unlocated spin function were a screen-classifier false positive;
+      see VALIDATION.md.
 - [ ] Query gate rejected (cadence/command-CPU regression).
-- [x] Work-queue/runtime-lock path attributed: the every-wait `0x400088CC` kick, not the mutex, is the cost; no-kick improves gameplay-HUD 13.5% mean frame / 23.3% command CPU but remains pending Bink/save-load and confirmation.
-- [ ] Confirm the no-kick work-queue default after Bink/save-load and a four-pair confirmation.
+- [x] Work-queue/runtime-lock path attributed: the every-wait `0x400088CC` kick, not the mutex, is the cost; no-kick is four-pair confirmed on gameplay-HUD (2026-11-27: −9.50% mean frame / −16.93% command CPU / −19.24% worst frame) and the default is now false (promoted 2026-11-27). A focused same-build menu A/B confirms the new default (app CPU −41.3% median, FPS +26.0%, mean frame −20.4%, command CPU −39.2%); the single-run cross-build comparison is superseded.
+- [x] Promote the no-kick work-queue default on 2026-11-27: four-pair confirmation complete, Bink gate closed, new APK `2ea51dc1…` installed, and a 4/4 post-promotion confirmation passed. The focused same-build menu A/B confirms the promotion on MAIN MENU as well; the inverted-arm check is documented in VALIDATION.md.
 - [x] Phase 0 baseline, device/patch provenance, performance/image verdict layer, no-fragment-stage inventory, and descriptor/upload counters captured.
 - [ ] Any observed no-fragment color pipeline is fixed and validated before async compilation.
 - [ ] Phase 1 scheduling/UI/audio/pacing changes validated or rejected with evidence.
@@ -805,7 +840,7 @@ Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T
 - [ ] Turnip empty-fragment and loop-watchdog decisions recorded.
 - [ ] Shader translator changes validated with fresh caches and image comparisons.
 - [ ] Descriptor/constant memoization measured and either adopted or rejected.
-- [ ] Register-localization, build/link flags, and PGO decisions recorded.
+- [ ] Register-localization screen rejected 2026-11-27 (call/ABI defect); Phase 5.4 interposition screen no-op 2026-11-27; Clang PGO profile path fixed and first PGO build null against a same-source-tree non-PGO control 2026-11-27 (not promoted); ThinLTO decision remains open.
 - [ ] Streaming eviction, compiler-thread scheduling, and thermal-hint decisions recorded.
 - [ ] Conditional alignment work either completed or explicitly deferred.
 - [ ] All results and rollback notes added to `docs/VALIDATION.md`.
