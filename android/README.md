@@ -119,6 +119,22 @@ stock comparison, stop the app, back up and temporarily move both the ZIP and
 the private `files/drivers/turnip/libvulkan_freedreno.so`, and verify the loaded
 driver in the Vulkan log. Do not clear app data to switch drivers.
 
+**Mobile Vulkan compatibility pins.** The activity pins
+`--no-vulkan_require_geometry_shader` and
+`--no-vulkan_require_fill_mode_non_solid` on the command line. Command line
+outranks `borderlands.toml` (`kCommandLine` > `kConfig`); these flags are
+`kInitOnly`, and this app performs no runtime override. Many mobile GPUs lack
+`geometryShader`, and `fillModeNonSolid` is unreliable on mobile, so requiring
+either can reject the phone GPU; the SDK falls back to emulated primitives /
+solid fill when a feature is absent (not device-verified here). No extra
+`borderlands.toml` key or SDK patch is added for these keys. Present-mode
+selection (`vulkan_allow_present_mode_*`), `video_mode_refresh_rate` (default
+60 Hz, restart-required) and `fps_cap` (not implemented in this SDK) are
+intentionally **not** pinned here: this port carries its own measured
+Turnip/presentation patches (see `patches/06-*`, `patches/09-*`,
+`patches/14-*`, `config/m11_presenta_rb.toml`) and tunes them with
+`tools/ab_test.py`.
+
 ## Performance experiments
 
 - `vulkan_pipeline_creation_threads` controls Vulkan pipeline compilation

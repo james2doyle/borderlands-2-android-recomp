@@ -254,6 +254,14 @@ public final class BorderlandsActivity extends SDLActivity
         List<String> args = new ArrayList<>();
         args.add("--game_data_root=" + gameRoot.getAbsolutePath());
         args.add("--gpu_plugin=xenos");
+        // Mobile Vulkan compatibility pins: many mobile GPUs lack
+        // geometryShader, and fillModeNonSolid is unreliable on mobile;
+        // requiring either can reject the phone GPU. The SDK keeps fallback
+        // primitive-emulation / solid-fill paths when a feature is absent.
+        // Command line outranks borderlands.toml (kCommandLine > kConfig);
+        // these are kInitOnly and this app performs no runtime override.
+        args.add("--no-vulkan_require_geometry_shader");
+        args.add("--no-vulkan_require_fill_mode_non_solid");
         if (turnipDir != null) {
             args.add("--android_native_lib_dir="
                     + getApplicationInfo().nativeLibraryDir);
