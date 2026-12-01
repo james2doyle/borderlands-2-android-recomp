@@ -5,8 +5,10 @@ import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.DashPathEffect;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.os.SystemClock;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
@@ -101,6 +103,7 @@ public final class TouchControlsView extends View {
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint dashed = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
+    private final Path arrowPath = new Path();
     private final SharedPreferences prefs;
     private Host host;
 
@@ -116,6 +119,7 @@ public final class TouchControlsView extends View {
     private float dragDX, dragDY;
     private float pinchStart, sizeAtPinch;
     private int lastButtons = -1, lastLX, lastLY, lastRX, lastRY, lastLT = -1, lastRT = -1;
+    private long lastDrawInvalidateMs;
     private int externalButtons;
 
     public TouchControlsView(Context context) {
@@ -147,7 +151,7 @@ public final class TouchControlsView extends View {
         // on the left edge, face diamond on the right, aim stick low-right,
         // and BACK/START/editor along the top centre. The left stick sits
         // above the legacy A hotspot at the bottom-left (BorderlandsActivity).
-        add(new Control("ls", STICK, "", "MOVE", 0, TRIGGER_NONE, grey, .18f, .64f, .24f, true));
+        add(new Control("ls", STICK, "", "MOVE", 0, TRIGGER_NONE, grey, .18f, .64f, .19f, true));
         add(new Control("dpad", DPAD, "", "", 0, TRIGGER_NONE, grey, .113f, .38f, .22f, true));
         add(new Control("lb", BUTTON, "LB", "SKILL", LB, TRIGGER_NONE, grey, .14f, .20f, .12f, true));
         add(new Control("lt", PEDAL, "LT", "ADS", 0, TRIGGER_LEFT, 0xFF6B2323, .035f, .20f, .20f, true));
@@ -163,7 +167,7 @@ public final class TouchControlsView extends View {
         add(new Control("menu", MENU, "⚙", "", 0, TRIGGER_NONE, grey, .50f, .12f, .10f, true));
         add(new Control("start", BUTTON, "START", "PAUSE", START, TRIGGER_NONE, grey, .63f, .12f, .11f, true));
         // Aim stick (always needed for a shooter) and the stick clicks.
-        add(new Control("rs", STICK, "", "AIM", 0, TRIGGER_NONE, grey, .80f, .78f, .24f, true));
+        add(new Control("rs", STICK, "", "AIM", 0, TRIGGER_NONE, grey, .80f, .78f, .19f, true));
         add(new Control("l3", BUTTON, "L3", "SPRINT", LTHUMB, TRIGGER_NONE, grey, .33f, .86f, .11f, true));
         add(new Control("r3", BUTTON, "R3", "MELEE", RTHUMB, TRIGGER_NONE, grey, .65f, .86f, .11f, true));
     }
@@ -564,6 +568,7 @@ public final class TouchControlsView extends View {
                 lt == lastLT && rt == lastRT) {
             return;
         }
+        final boolean digitalChanged = (buttons != lastButtons || lt != lastLT || rt != lastRT);
         lastButtons = buttons;
         lastLX = lx;
         lastLY = ly;
@@ -572,7 +577,12 @@ public final class TouchControlsView extends View {
         lastLT = lt;
         lastRT = rt;
         nativeSetTouchState(buttons, lx, ly, rx, ry, lt, rt);
-        invalidate();
+        final long nowMs = SystemClock.uptimeMillis();
+        if (digitalChanged || (lx == 0 && ly == 0 && rx == 0 && ry == 0) ||
+                nowMs - lastDrawInvalidateMs >= 16L) {
+            lastDrawInvalidateMs = nowMs;
+            invalidate();
+        }
     }
 
     private static int axis(float v) {
@@ -698,12 +708,12 @@ public final class TouchControlsView extends View {
         canvas.save();
         canvas.rotate(rotation, x, y);
         fill.setColor(withAlpha(on ? 0xFFFF9A32 : 0xFFEAF2FA, a * (on ? 240 : 170) / 255));
-        android.graphics.Path p = new android.graphics.Path();
-        p.moveTo(x, y - size * .5f);
-        p.lineTo(x + size * .5f, y + size * .35f);
-        p.lineTo(x - size * .5f, y + size * .35f);
-        p.close();
-        canvas.drawPath(p, fill);
+        arrowPath.rewind();
+        arrowPath.moveTo(x, y - size * .5f);
+        arrowPath.lineTo(x + size * .5f, y + size * .35f);
+        arrowPath.lineTo(x - size * .5f, y + size * .35f);
+        arrowPath.close();
+        canvas.drawPath(arrowPath, fill);
         canvas.restore();
     }
 
