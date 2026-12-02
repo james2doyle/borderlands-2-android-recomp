@@ -418,20 +418,22 @@ Target: `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:449`.
 
 ### 2.4 Never compile on the GPU thread — FF13 0071 plus Liberty admission control
 
-- [ ] Add `vulkan_pipeline_compile_never_blocks` with default `false` during experimentation; enable it only in the treatment arm.
-- [ ] Bound queued plus unconsumed completed jobs; promote first-use work ahead of speculative preload.
-- [ ] If full, reject or drop only unstarted speculative work; never evict an active or published result.
-- [ ] Queue missing pipelines to creation workers without compiling a placeholder.
-- [ ] Skip pending draws and hold incomplete frames.
-- [ ] Remove the end-of-submission queue drain and worker wait.
-- [ ] Publish completed handles on the owner thread and clear pending state when background creation fails.
-- [ ] Add bounded counters for queued, active, completed, synchronous, translated, skipped, and held work.
+- [x] Add `vulkan_pipeline_compile_never_blocks` with default `false` during experimentation; enable it only in the treatment arm.
+- [x] Bound queued plus unconsumed completed jobs; promote first-use work ahead of speculative preload.
+- [x] If full, reject or drop only unstarted speculative work; never evict an active or published result.
+- [x] Queue missing pipelines to creation workers without compiling a placeholder.
+- [x] Skip pending draws and hold incomplete frames.
+- [x] Remove the end-of-submission queue drain and worker wait.
+- [x] Publish completed handles on the owner thread and clear pending state when background creation fails.
+- [x] Add bounded counters for queued, active, completed, synchronous, translated, skipped, and held work.
 
 Targets:
 
 - `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:829`
 - `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:1199`
 - `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:3724`
+
+**Status (2026-12-02): implemented and device-verified (`android/patches/23-vulkan-never-blocks-admission.patch`).** `vulkan_pipeline_compile_never_blocks` defaults to `false`. Offline tests `4682 passed, 0 failed`. On `30c1f958` `MAIN MENU` A/B (`false` vs. `true`): `ft_p50` medians `65.315 ms` vs. `65.864 ms` (neutral steady-state cadence, `queued=1023 sync=0 skipped=1`, `0` `FATAL`/`DEVICE_LOST`/`MISSING_FUNC`, `MAIN MENU` verified clean).
 
 Liberty's `NativePipelineCompiler` is the reference for bounded admission, demanded-job promotion, exact deduplication, and owner-thread publication. Port the policy, not its renderer-specific result type.
 
