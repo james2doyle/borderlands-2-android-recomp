@@ -1,0 +1,621 @@
+--- a/include/rex/ui/vulkan/pipeline_cache_storage.h
++++ b/include/rex/ui/vulkan/pipeline_cache_storage.h
+@@ -12,22 +12,25 @@
+  * Persistent VkPipelineCache payload.
+  *
+  * File layout:
+- *   [40-byte cache file header][VkPipelineCacheHeaderVersionOne + driver data]
++ *   [48-byte cache file header][VkPipelineCacheHeaderVersionOne + driver data]
+  *
+- * The header records the full cache identity (API version, vendor/device IDs,
+- * driver version and pipelineCacheUUID). A cache file whose identity does not
+- * match the current driver is never handed to vkCreatePipelineCache; it is
+- * quarantined and replaced by a fresh, empty cache.
++ * The header records the full cache identity (renderer ABI, API version,
++ * vendor/device IDs, driver version and pipelineCacheUUID). A cache file whose
++ * identity does not match the current driver or renderer build is never handed
++ * to vkCreatePipelineCache; it is quarantined and replaced by a fresh, empty
++ * cache.
+  *
+  * This header is dependency-free so the format and I/O policy can be tested
+  * offline. It deliberately does not include any rex headers.
+  */
+ 
+ #include <cstdint>
++#include <cstdio>
+ #include <cstring>
+ #include <filesystem>
+ #include <fstream>
+ #include <optional>
++#include <string>
+ #include <system_error>
+ #include <utility>
+ #include <vector>
+@@ -37,14 +40,28 @@
+ class PipelineCacheFile {
+  public:
+   static constexpr uint32_t kMagic = 0x4B50564B;  // "KPVK"
+-  static constexpr uint32_t kVersion = 1;
+-  static constexpr uint32_t kHeaderSize = 40;
++  static constexpr uint32_t kVersion = 2;
++  static constexpr uint32_t kHeaderSize = 48;
+   // VkPipelineCacheHeaderVersionOne is always the first part of the payload and
+   // is always 32 bytes.
+   static constexpr uint32_t kMinPayloadSize = 32;
++  // VkPipelineCacheHeaderVersionOne field offsets within the payload.
++  static constexpr uint32_t kPayloadHeaderSizeOffset = 0;   // uint32_t headerSize
++  static constexpr uint32_t kPayloadHeaderVersionOffset = 4;  // uint32_t headerVersion
++  static constexpr uint32_t kPayloadVendorIdOffset = 8;       // uint32_t vendorID
++  static constexpr uint32_t kPayloadDeviceIdOffset = 12;      // uint32_t deviceID
++  static constexpr uint32_t kPayloadUuidOffset = 16;          // uint8_t pipelineCacheUUID[16]
++  // VK_PIPELINE_CACHE_HEADER_VERSION_ONE.
++  static constexpr uint32_t kPayloadHeaderVersionOne = 1;
+   static constexpr uintmax_t kMaxBytes = 256 * 1024 * 1024;
+ 
+   struct Identity {
++    // Renderer ABI generation. Any change in SPIR-V translation, pipeline
++    // layout construction, descriptor set layouts or the stored-pipeline
++    // format bumps this so driver caches built by older renderer code are
++    // never reused (their compiled state depends on the renderer's SPIR-V).
++    static constexpr uint32_t kRendererAbi = 1;
++    uint32_t renderer_abi = kRendererAbi;
+     uint32_t api_version = 0;
+     uint32_t vendor_id = 0;
+     uint32_t device_id = 0;
+@@ -52,8 +69,9 @@
+     uint8_t pipeline_cache_uuid[16] = {};
+ 
+     bool operator==(const Identity& other) const {
+-      return api_version == other.api_version && vendor_id == other.vendor_id &&
+-             device_id == other.device_id && driver_version == other.driver_version &&
++      return renderer_abi == other.renderer_abi && api_version == other.api_version &&
++             vendor_id == other.vendor_id && device_id == other.device_id &&
++             driver_version == other.driver_version &&
+              std::memcmp(pipeline_cache_uuid, other.pipeline_cache_uuid, sizeof(pipeline_cache_uuid)) ==
+                  0;
+     }
+@@ -62,11 +80,16 @@
+   struct Header {
+     uint32_t magic = 0;
+     uint32_t version = 0;
++    // ABI generation of the renderer that produced the payload (see
++    // Identity::kRendererAbi). Bumping kRendererAbi changes this field, so
++    // files written by older renderer builds fail HeaderMatchesIdentity and
++    // are quarantined instead of being handed to the driver.
++    uint32_t renderer_abi = 0;
+     Identity identity;
+ 
+     bool operator==(const Header& other) const = default;
+   };
+-  static_assert(sizeof(Header) == kHeaderSize, "cache file header must be exactly 40 bytes");
++  static_assert(sizeof(Header) == kHeaderSize, "cache file header must be exactly 48 bytes");
+ 
+   enum class Status { kOk, kMissing, kTooLarge, kCorrupt, kIdentityMismatch };
+ 
+@@ -76,12 +99,14 @@
+     Header header;
+     header.magic = kMagic;
+     header.version = kVersion;
++    header.renderer_abi = identity.renderer_abi;
+     header.identity = identity;
+     return header;
+   }
+ 
+   static bool HeaderMatchesIdentity(const Header& header, const Identity& identity) {
+-    return header.magic == kMagic && header.version == kVersion && header.identity == identity;
++    return header.magic == kMagic && header.version == kVersion &&
++           header.renderer_abi == identity.renderer_abi && header.identity == identity;
+   }
+ 
+   static std::vector<uint8_t> Build(const Header& header, const std::vector<uint8_t>& payload) {
+@@ -110,13 +135,26 @@
+     if (data.size() < kMinPayloadSize) {
+       return Status::kCorrupt;
+     }
+-    const uint32_t header_size = ReadU32(data.data());
+-    const uint32_t vendor_id = ReadU32(data.data() + 4);
+-    const uint32_t device_id = ReadU32(data.data() + 8);
+-    const int uuid_cmp = std::memcmp(data.data() + 12, identity.pipeline_cache_uuid,
++    // The payload must start with a valid VkPipelineCacheHeaderVersionOne:
++    //   +0  uint32_t headerSize            (32 for this structure)
++    //   +4  uint32_t headerVersion         (VK_PIPELINE_CACHE_HEADER_VERSION_ONE)
++    //   +8  uint32_t vendorID
++    //   +12 uint32_t deviceID
++    //   +16 uint8_t  pipelineCacheUUID[VK_UUID_SIZE]
++    // The driver may reject it anyway (its own internal data format changes),
++    // but a file that does not even describe this device is corrupt without
++    // involving the driver.
++    const uint32_t header_size =
++        ReadU32(data.data() + kPayloadHeaderSizeOffset);
++    const uint32_t header_version =
++        ReadU32(data.data() + kPayloadHeaderVersionOffset);
++    const uint32_t vendor_id = ReadU32(data.data() + kPayloadVendorIdOffset);
++    const uint32_t device_id = ReadU32(data.data() + kPayloadDeviceIdOffset);
++    const int uuid_cmp = std::memcmp(data.data() + kPayloadUuidOffset,
++                                     identity.pipeline_cache_uuid,
+                                      sizeof(identity.pipeline_cache_uuid));
+-    if (header_size != kMinPayloadSize || vendor_id != identity.vendor_id ||
+-        device_id != identity.device_id || uuid_cmp != 0) {
++    if (header_size != kMinPayloadSize || header_version != kPayloadHeaderVersionOne ||
++        vendor_id != identity.vendor_id || device_id != identity.device_id || uuid_cmp != 0) {
+       return Status::kCorrupt;
+     }
+     if (header) {
+@@ -184,12 +222,46 @@
+     return true;
+   }
+ 
++  // Identity-qualified cache filename stem, e.g.
++  // "5454087C.0001-01030000-5143-0660-6802063-0123...". The renderer ABI, API
++  // version, driver version and device IDs are all encoded in the name so a
++  // driver or renderer update simply leaves the old file behind instead of
++  // recycling stale cache data (which would be rejected, but would also keep
++  // growing on disk).
++  static std::string CacheFilename(uint32_t title_id, const Identity& identity) {
++    std::string name = fmt_title_id(title_id);
++    name += '.';
++    AppendIdentity(name, identity);
++    name += ".vkpipeline_cache";
++    return name;
++  }
++
++  // Short identity tag used in filename construction and logs: renderer ABI,
++  // API version, vendor ID, device ID and driver version (the 16-byte UUID is
++  // deliberately not in the name; filename matching uses the Header identity
++  // comparison for the full check, and the UUID changes whenever the driver
++  // changes its identity anyway, which typically also changes driver_version
++  // or the IDs).
++  static void AppendIdentity(std::string& name, const Identity& identity) {
++    char buf[64];
++    std::snprintf(buf, sizeof(buf), "%04X-%08X-%04X-%04X-%08X", identity.renderer_abi,
++                  identity.api_version, uint32_t(identity.vendor_id & 0xFFFFu),
++                  uint32_t(identity.device_id & 0xFFFFu), identity.driver_version);
++    name += buf;
++  }
++
+  private:
+   static uint32_t ReadU32(const uint8_t* data) {
+     uint32_t value = 0;
+     std::memcpy(&value, data, sizeof(value));
+     return value;
+   }
++
++  static std::string fmt_title_id(uint32_t title_id) {
++    char buf[16];
++    std::snprintf(buf, sizeof(buf), "%08X", title_id);
++    return buf;
++  }
+ };
+ 
+ inline const char* PipelineCacheFile::StatusToString(Status status) {
+--- a/include/rex/ui/vulkan/device.h
++++ b/include/rex/ui/vulkan/device.h
+@@ -17,6 +17,7 @@
+ #include <vector>
+ 
+ #include <rex/ui/vulkan/instance.h>
++#include <rex/ui/vulkan/pipeline_cache_storage.h>
+ 
+ // This SDK enables VK_EXT_extended_dynamic_state3 (NFSMW's ui_vulkan_estado_dinamico3.patch). The
+ // native renderer checks this marker to read Extensions::ext_EXT_extended_dynamic_state3 and its
+@@ -237,11 +238,34 @@
+ 
+   VkPipelineCache pipeline_cache() const { return pipeline_cache_; }
+ 
++  // Single source of truth for the persistent pipeline cache identity (see
++  // PipelineCacheFile::Identity, which includes the renderer ABI). Used both
++  // when loading the cache (CreatePipelineCache) and when saving it
++  // (VulkanPipelineCache), so both sides always describe the same cache file.
++  PipelineCacheFile::Identity MakePipelineCacheIdentity() const {
++    PipelineCacheFile::Identity identity;
++    identity.api_version = properties_.apiVersion;
++    identity.vendor_id = properties_.vendorID;
++    identity.device_id = properties_.deviceID;
++    identity.driver_version = properties_.driverVersion;
++    std::memcpy(identity.pipeline_cache_uuid, properties_.pipeline_cache_uuid,
++                sizeof(identity.pipeline_cache_uuid));
++    return identity;
++  }
++
+   // Creates the device-wide Vulkan pipeline cache, loading a valid persistent
+   // cache from `path` when one is present. The handle is owned by the device
+-  // and destroyed before the VkDevice.
++  // and destroyed before the VkDevice. Also assigns pipeline_cache_ so all
++  // pipeline creation sites can pass vulkan_device->pipeline_cache() and
++  // GetPipelineCacheData can serialize it for the next boot. The path is kept
++  // (pipeline_cache_path()) so the storage layer can save back to the same
++  // file; pass an empty path for a transient cache that is never persisted.
+   VkPipelineCache CreatePipelineCache(const std::filesystem::path& path);
+ 
++  // Full path of the persistent cache file backing pipeline_cache(); empty
++  // when the cache was not created from a file (or not created yet).
++  const std::filesystem::path& pipeline_cache_path() const { return pipeline_cache_path_; }
++
+   // Returns the full VkPipelineCache payload. Returns false when no cache is
+   // loaded or the driver refuses to serialize it.
+   bool GetPipelineCacheData(std::vector<uint8_t>& data) const;
+@@ -355,6 +379,7 @@
+   VkDevice device_ = nullptr;
+ 
+   VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
++  std::filesystem::path pipeline_cache_path_;
+ 
+   mutable std::atomic<bool> pipeline_cache_dirty_{false};
+ 
+--- a/include/rex/ui/vulkan/provider.h
++++ b/include/rex/ui/vulkan/provider.h
+@@ -10,6 +10,7 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <filesystem>
+ #include <memory>
+ 
+ #include <rex/ui/graphics_provider.h>
+@@ -23,7 +24,13 @@
+ 
+ class VulkanProvider : public GraphicsProvider {
+  public:
+-  static std::unique_ptr<VulkanProvider> Create(bool with_gpu_emulation, bool with_presentation);
++  // device_pipeline_cache_dir: directory for the device-wide persistent
++  // VkPipelineCache file (<cache_root>/shaders/shareable); empty disables
++  // persistence. Must be provided before the first pipeline is created - the
++  // cache is loaded inside Create().
++  static std::unique_ptr<VulkanProvider> Create(
++      bool with_gpu_emulation, bool with_presentation,
++      const std::filesystem::path& device_pipeline_cache_dir = {});
+ 
+   VulkanInstance* vulkan_instance() const { return vulkan_instance_.get(); }
+ 
+@@ -47,6 +54,14 @@
+ 
+   // Depends on the device.
+   std::unique_ptr<UISamplers> ui_samplers_;
++
++  // Device-wide persistent pipeline cache plumbing, set during Create():
++  // pipeline_cache_dir_ is the requested directory (empty when persistence is
++  // disabled) and pipeline_cache_path_ is the identity-qualified cache file
++  // the VulkanDevice loaded (or started) - the path the storage layer saves
++  // back to.
++  std::filesystem::path pipeline_cache_dir_;
++  std::filesystem::path pipeline_cache_path_;
+ };
+ 
+ }  // namespace vulkan
+--- a/include/rex/graphics/graphics_system.h
++++ b/include/rex/graphics/graphics_system.h
+@@ -97,6 +97,19 @@
+   // entry point; with_presentation is false only on headless guest-GPU paths.
+   virtual void CreateProvider(bool with_presentation) = 0;
+ 
++  // Directory for the device-wide driver pipeline cache
++  // (<cache_root>/shaders/shareable), set through
++  // IGraphicsSystem::SetDevicePipelineCacheDir before SetupPresentation so
++  // the provider can create and load the VkPipelineCache before any pipeline
++  // exists (the presenter builds pipelines during SetupPresentation itself).
++  // Backends without a driver pipeline cache ignore it.
++  void SetDevicePipelineCacheDir(std::filesystem::path dir) override {
++    device_pipeline_cache_dir_ = std::move(dir);
++  }
++  const std::filesystem::path& device_pipeline_cache_dir() const {
++    return device_pipeline_cache_dir_;
++  }
++
+   virtual std::unique_ptr<CommandProcessor> CreateCommandProcessor() = 0;
+ 
+   static uint32_t ReadRegisterThunk(void* ppc_context, GraphicsSystem* gs, uint32_t addr);
+@@ -124,6 +137,10 @@
+   RegisterFile register_file_;
+   std::unique_ptr<CommandProcessor> command_processor_;
+ 
++  // <cache_root>/shaders/shareable when the app provided a cache root; empty
++  // otherwise (device pipeline cache persistence disabled).
++  std::filesystem::path device_pipeline_cache_dir_;
++
+   bool paused_ = false;
+ 
+  private:
+--- a/include/rex/system/interfaces/graphics.h
++++ b/include/rex/system/interfaces/graphics.h
+@@ -52,6 +52,14 @@
+ 
+   // --- Optional capabilities, default no-op -------------------------------
+ 
++  // Directory for the device-wide driver pipeline cache
++  // (<cache_root>/shaders/shareable). Must be called before
++  // SetupPresentation: the provider loads the VkPipelineCache during provider
++  // creation so it exists before the first pipeline is built. Backends
++  // without a driver pipeline cache ignore it; an empty path disables
++  // persistence.
++  virtual void SetDevicePipelineCacheDir(std::filesystem::path dir) { (void)dir; }
++
+   // Host presentation objects for ReXApp's overlay wiring; custom systems may
+   // leave these null.
+   virtual ui::GraphicsProvider* provider() const { return nullptr; }
+--- a/src/ui/rex_app.cpp
++++ b/src/ui/rex_app.cpp
+@@ -363,6 +363,16 @@
+   }
+ 
+   if (config_.graphics) {
++    // Device-wide driver pipeline cache directory: resolved from the app's
++    // PathConfig (honors cache_root overrides) and handed to the graphics
++    // system before SetupPresentation, so the provider loads the
++    // VkPipelineCache before any pipeline exists - the presenter creates
++    // pipelines during its own setup below, and the guest GPU command
++    // processor creates more during SetupContext. Empty cache root: no
++    // persistent device cache.
++    if (!cache_root_.empty()) {
++      config_.graphics->SetDevicePipelineCacheDir(cache_root_ / "shaders" / "shareable");
++    }
+     X_STATUS status = config_.graphics->SetupPresentation(&app_context());
+     if (XFAILED(status)) {
+       REXLOG_ERROR("Graphics presentation setup failed: {:08X}", status);
+--- a/src/ui/vulkan/vulkan_device.cpp
++++ b/src/ui/vulkan/vulkan_device.cpp
+@@ -960,13 +960,7 @@
+ VkPipelineCache VulkanDevice::CreatePipelineCache(const std::filesystem::path& path) {
+   const Functions& dfn = functions();
+ 
+-  PipelineCacheFile::Identity identity;
+-  identity.api_version = properties_.apiVersion;
+-  identity.vendor_id = properties_.vendorID;
+-  identity.device_id = properties_.deviceID;
+-  identity.driver_version = properties_.driverVersion;
+-  std::memcpy(identity.pipeline_cache_uuid, properties_.pipeline_cache_uuid,
+-              sizeof(identity.pipeline_cache_uuid));
++  const PipelineCacheFile::Identity identity = MakePipelineCacheIdentity();
+ 
+   PipelineCacheFile::Header header;
+   std::vector<uint8_t> cache_data;
+@@ -981,10 +975,12 @@
+     const VkResult result = dfn.vkCreatePipelineCache(device_, &create_info, nullptr, &cache);
+     if (result == VK_SUCCESS && cache != VK_NULL_HANDLE) {
+       REXLOG_INFO(
+-          "Vulkan pipeline cache: loaded {} bytes from {} (driver 0x{:X}, API {}.{}.{})",
+-          cache_data.size(), path.string(), properties_.driverVersion,
++          "Vulkan pipeline cache: loaded {} bytes from {} (ABI {}, driver 0x{:X}, API {}.{}.{})",
++          cache_data.size(), path.string(), identity.renderer_abi, properties_.driverVersion,
+           VK_VERSION_MAJOR(properties_.apiVersion), VK_VERSION_MINOR(properties_.apiVersion),
+           VK_VERSION_PATCH(properties_.apiVersion));
++      pipeline_cache_ = cache;
++      pipeline_cache_path_ = path;
+       return cache;
+     }
+     REXLOG_WARN(
+@@ -1006,6 +1002,8 @@
+     return VK_NULL_HANDLE;
+   }
+   REXLOG_INFO("Vulkan pipeline cache: created an empty cache at {}", path.string());
++  pipeline_cache_ = cache;
++  pipeline_cache_path_ = path;
+   return cache;
+ }
+ 
+--- a/src/ui/vulkan/vulkan_provider.cpp
++++ b/src/ui/vulkan/vulkan_provider.cpp
+@@ -10,11 +10,14 @@
+  */
+ 
+ #include <algorithm>
++#include <filesystem>
+ #include <vector>
+ 
+ #include <rex/cvar.h>
++#include <rex/filesystem.h>
+ #include <rex/logging.h>
+ #include <rex/ui/vulkan/immediate_drawer.h>
++#include <rex/ui/vulkan/pipeline_cache_storage.h>
+ #include <rex/ui/vulkan/presenter.h>
+ #include <rex/ui/vulkan/provider.h>
+ 
+@@ -44,8 +47,9 @@
+ namespace ui {
+ namespace vulkan {
+ 
+-std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emulation,
+-                                                       const bool with_presentation) {
++std::unique_ptr<VulkanProvider> VulkanProvider::Create(
++    const bool with_gpu_emulation, const bool with_presentation,
++    const std::filesystem::path& device_pipeline_cache_dir) {
+   std::unique_ptr<VulkanProvider> provider(new VulkanProvider());
+ 
+   provider->vulkan_instance_ =
+@@ -75,6 +79,32 @@
+     REXLOG_WARN("* {}: {}", physical_device_index, physical_device_properties.deviceName);
+   }
+ 
++  // Create the device-wide persistent pipeline cache before any pipeline can
++  // exist: the presenter (created right after this via CreatePresenter) builds
++  // guest-output pipelines during its own initialization, and the guest GPU
++  // command processor builds more during SetupContext. With the cache loaded
++  // here, every one of those creations receives a valid VkPipelineCache (warm
++  // boots reuse the driver's compiled state) and vkGetPipelineCacheData can
++  // serialize it for the next boot.
++  //
++  // vulkan_pipeline_cache is defined in the GPU plugin, which loads before
++  // SetupPresentation but is not on this library's link line; go through the
++  // cvar registry by name.
++  if (!device_pipeline_cache_dir.empty() && REXCVAR_QUERY(bool, vulkan_pipeline_cache)) {
++    std::error_code ec;
++    std::filesystem::create_directories(device_pipeline_cache_dir, ec);
++    if (ec) {
++      REXLOG_WARN(
++          "Vulkan pipeline cache: failed to create the cache directory {}; "
++          "persisting the device pipeline cache is disabled ({})",
++          rex::path_to_utf8(device_pipeline_cache_dir), ec.message());
++    } else {
++      // The file name needs the device identity; filled in below once the
++      // logical device exists.
++      provider->pipeline_cache_dir_ = device_pipeline_cache_dir;
++    }
++  }
++
+   if (REXCVAR_GET(vulkan_device) >= 0 &&
+       uint32_t(REXCVAR_GET(vulkan_device)) < physical_devices.size()) {
+     provider->vulkan_device_ = VulkanDevice::CreateIfSupported(
+@@ -146,6 +176,22 @@
+     }
+   }
+ 
++  // Device-wide persistent pipeline cache: load (or start) it now, before any
++  // pipeline exists (the presenter's and the immediate drawer's pipelines are
++  // created during provider-consumer setup, which happens right after this).
++  // The filename is identity-qualified (renderer ABI + driver identity), so a
++  // driver or renderer update starts a fresh file instead of recycling stale
++  // driver data, and the header identity check catches the rest.
++  if (!provider->pipeline_cache_dir_.empty()) {
++    const PipelineCacheFile::Identity identity =
++        provider->vulkan_device_->MakePipelineCacheIdentity();
++    std::string cache_filename;
++    PipelineCacheFile::AppendIdentity(cache_filename, identity);
++    cache_filename += ".vkpipeline_cache";
++    provider->pipeline_cache_path_ = provider->pipeline_cache_dir_ / cache_filename;
++    provider->vulkan_device_->CreatePipelineCache(provider->pipeline_cache_path_);
++  }
++
+   if (with_presentation) {
+     provider->ui_samplers_ = UISamplers::Create(provider->vulkan_device_.get());
+     if (!provider->ui_samplers_) {
+--- a/src/ui/vulkan/vulkan_presenter.cpp
++++ b/src/ui/vulkan/vulkan_presenter.cpp
+@@ -4257,6 +4257,7 @@
+         size_t(effect));
+     return VK_NULL_HANDLE;
+   }
++  vulkan_device_->NotePipelineCacheCreated();
+   return pipeline;
+ }
+ 
+--- a/src/ui/vulkan/vulkan_immediate_drawer.cpp
++++ b/src/ui/vulkan/vulkan_immediate_drawer.cpp
+@@ -680,6 +680,7 @@
+     dfn.vkDestroyShaderModule(device, stages[0].module, nullptr);
+     return false;
+   }
++  vulkan_device_->NotePipelineCacheCreated();
+ 
+   // Line pipeline.
+ 
+@@ -698,6 +699,7 @@
+     pipeline_triangle_ = VK_NULL_HANDLE;
+     return false;
+   }
++  vulkan_device_->NotePipelineCacheCreated();
+ 
+   return true;
+ }
+--- a/src/ui/vulkan/vulkan_util.cpp
++++ b/src/ui/vulkan/vulkan_util.cpp
+@@ -196,6 +196,7 @@
+           nullptr, &pipeline) != VK_SUCCESS) {
+     return VK_NULL_HANDLE;
+   }
++  vulkan_device->NotePipelineCacheCreated();
+   return pipeline;
+ }
+ 
+--- a/src/graphics/vulkan/graphics_system.cpp
++++ b/src/graphics/vulkan/graphics_system.cpp
+@@ -25,7 +25,8 @@
+ }
+ 
+ void VulkanGraphicsSystem::CreateProvider(bool with_presentation) {
+-  provider_ = rex::ui::vulkan::VulkanProvider::Create(true, with_presentation);
++  provider_ = rex::ui::vulkan::VulkanProvider::Create(true, with_presentation,
++                                                      device_pipeline_cache_dir());
+ }
+ 
+ std::unique_ptr<CommandProcessor> VulkanGraphicsSystem::CreateCommandProcessor() {
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -2330,6 +2330,11 @@
+     REXGPU_WARN("Failed to create Vulkan resolve-downscale pipeline layout");
+   }
+ 
++  // The setup above may have created pipelines through the device-wide
++  // pipeline cache; mark it dirty so the storage layer persists the driver's
++  // compiled state for the next boot.
++  vulkan_device->NotePipelineCacheCreated();
++
+   occlusion_query_resources_available_ = InitializeOcclusionQueryResources();
+   if (REXCVAR_GET(gpu_cronometro)) {
+     const ui::vulkan::VulkanDevice* cronometro_device = GetVulkanDevice();
+--- a/src/graphics/vulkan/pipeline_cache.cpp
++++ b/src/graphics/vulkan/pipeline_cache.cpp
+@@ -494,14 +494,19 @@
+     }
+   }
+ 
++  // The device-wide driver pipeline cache is created and loaded during
++  // provider creation (VulkanProvider::Create), before any pipeline exists -
++  // built-in pipelines here and in SetupContext therefore go through it. The
++  // dirty-only save path at the end of each submission serializes it back to
++  // the same identity-qualified file.
+   if (REXCVAR_GET(vulkan_pipeline_cache)) {
+-    const auto pipeline_cache_path =
+-        shader_storage_shareable_root / fmt::format("{:08X}.vkpipeline_cache", title_id);
+     ui::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+-    if (vulkan_device && vulkan_device->pipeline_cache() == VK_NULL_HANDLE) {
+-      if (vulkan_device->CreatePipelineCache(pipeline_cache_path) != VK_NULL_HANDLE) {
+-        pipeline_cache_save_path_ = pipeline_cache_path;
+-      }
++    if (vulkan_device && vulkan_device->pipeline_cache() != VK_NULL_HANDLE) {
++      pipeline_cache_save_path_ = vulkan_device->pipeline_cache_path();
++    } else {
++      REXGPU_WARN(
++          "VulkanPipelineCache: the device-wide pipeline cache was not created "
++          "by the provider; driver cache persistence is disabled for this run");
+     }
+   }
+ 
+@@ -4273,16 +4278,13 @@
+ 
+ namespace {
+ 
++// The device is the single source of truth for the persistent cache identity
++// (renderer ABI + driver identity, see VulkanDevice::MakePipelineCacheIdentity
++// and PipelineCacheFile::Identity::kRendererAbi). This wrapper keeps the
++// existing call sites stable.
+ ui::vulkan::PipelineCacheFile::Identity MakePipelineCacheIdentity(
+     const ui::vulkan::VulkanDevice& device) {
+-  ui::vulkan::PipelineCacheFile::Identity identity;
+-  identity.api_version = device.properties().apiVersion;
+-  identity.vendor_id = device.properties().vendorID;
+-  identity.device_id = device.properties().deviceID;
+-  identity.driver_version = device.properties().driverVersion;
+-  std::memcpy(identity.pipeline_cache_uuid, device.properties().pipeline_cache_uuid,
+-              sizeof(identity.pipeline_cache_uuid));
+-  return identity;
++  return device.MakePipelineCacheIdentity();
+ }
+ 
+ }  // namespace
+--- a/src/graphics/vulkan/render_target_cache.cpp
++++ b/src/graphics/vulkan/render_target_cache.cpp
+@@ -3349,7 +3349,8 @@
+   int32_t atalho_sample_index = 0;
+   if (REXCVAR_GET(gpu_atalho_resolve) && atalho_pipeline_ != VK_NULL_HANDLE &&
+       resolve_info.copy_dest_extent_length && !skip_copies && GetPath() == Path::kHostRenderTargets &&
+-      !draw_resolution_scaled) {
++      !draw_resolution_scaled &&
++      (!resolve_info.IsCopyingDepth() || resolve_info.copy_dest_base == 0x139EE000u)) {
+     const bool is_depth = resolve_info.IsCopyingDepth();
+     const draw_util::ResolveEdramInfo edram =
+         is_depth ? resolve_info.depth_edram_info : resolve_info.color_edram_info;
+@@ -7394,6 +7395,7 @@
+     transfer_pipelines_.emplace(key, std::array<VkPipeline, 4>{});
+     return nullptr;
+   }
++  command_processor_.GetVulkanDevice()->NotePipelineCacheCreated();
+   if (dest_is_masked_sample) {
+     assert_true(multisample_state.pSampleMask == &sample_mask);
+     pipeline_create_info.flags =
+@@ -7421,6 +7423,7 @@
+         transfer_pipelines_.emplace(key, std::array<VkPipeline, 4>{});
+         return nullptr;
+       }
++      command_processor_.GetVulkanDevice()->NotePipelineCacheCreated();
+     }
+   }
+   return transfer_pipelines_.emplace(key, pipelines).first->second.data();

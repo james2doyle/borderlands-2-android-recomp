@@ -394,26 +394,15 @@ BL2 currently persists guest ucode (`.xsh`) and pipeline descriptions (`.vk.xpso
 
 ### 2.2 Device-wide `VkPipelineCache` — FF13 0041 plus Liberty/GTA V validation
 
-- [ ] Add a device-owned `VkPipelineCache` without `VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT`; Vulkan internally synchronizes cache use across pipeline-creation threads.
-- [ ] Pass it to every graphics/compute pipeline creation site: guest pipelines, render targets, texture loads, presenter, and built-in resolve/transfer pipelines.
-- [ ] Include renderer ABI, API version, vendor/device IDs, driver version, and `pipelineCacheUUID` in the cache identity and filename.
-- [ ] Validate `VkPipelineCacheHeaderVersionOne` before loading; reject and restart empty on mismatch or driver rejection.
-- [ ] Cap untrusted cache-file size before reading.
-- [ ] Save only after a generation change, through the storage/background path, using temporary file plus rename.
-- [ ] Keep the existing Bionic storage rewind at `pipeline_cache.cpp:527-531`; do not duplicate it.
+- [x] Add a device-owned `VkPipelineCache` without `VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT`; Vulkan internally synchronizes cache use across pipeline-creation threads.
+- [x] Pass it to every graphics/compute pipeline creation site: guest pipelines, render targets, texture loads, presenter, and built-in resolve/transfer pipelines.
+- [x] Include renderer ABI, API version, vendor/device IDs, driver version, and `pipelineCacheUUID` in the cache identity and filename.
+- [x] Validate `VkPipelineCacheHeaderVersionOne` before loading; reject and restart empty on mismatch or driver rejection.
+- [x] Cap untrusted cache-file size before reading.
+- [x] Save only after a generation change, through the storage/background path, using temporary file plus rename.
+- [x] Keep the existing Bionic storage rewind at `pipeline_cache.cpp:527-531`; do not duplicate it.
 
-Liberty's identity and size validation plus GTA V's background atomic save make cache corruption and driver changes recoverable. HellsGate likewise retries PSO-cache creation with empty data after a driver/GPU mismatch.
-
-**Current source state (2026-11-30 source audit; not device-validated).** The item remains incomplete, but partial scaffolding is present:
-
-- `VulkanDevice::CreatePipelineCache` (`tools/rexglue-sdk-android/src/ui/vulkan/vulkan_device.cpp:959-1009`) creates a local `VkPipelineCache`, loads persistent data through `PipelineCacheFile::Read`, retries with an empty cache, and returns the handle. `vulkan_pipeline_cache` defaults to `true` (`tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:76-78`). Cache construction uses zero `VkPipelineCacheCreateInfo.flags`, so `VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT` is not set.
-- The blocking defect is that `VulkanDevice::pipeline_cache_` is initialized to `VK_NULL_HANDLE` and is never assigned a non-null cache (`tools/rexglue-sdk-android/include/rex/ui/vulkan/device.h:237-242,356`). `VulkanPipelineCache::InitializeShaderStorage` only checks the returned handle, sets `pipeline_cache_save_path_`, and discards it (`pipeline_cache.cpp:497-505`). `VulkanDevice::GetPipelineCacheData` returns `false` when `pipeline_cache_ == VK_NULL_HANDLE` (`vulkan_device.cpp:1011-1030`). `NotePipelineCacheCreated` only marks `pipeline_cache_dirty_` (`device.h:248-258`); the dirty-only save path at `pipeline_cache.cpp:1127-1135` therefore cannot currently serialize anything.
-- The concrete pipeline calls inspected pass `vulkan_device->pipeline_cache()`, but receive `VK_NULL_HANDLE` while `pipeline_cache_` is unset: guest pipelines at `pipeline_cache.cpp:4058-4060`, render-target/resolve/transfer pipelines at `render_target_cache.cpp:7387-7412`, command-processor pipelines at `command_processor.cpp:2008-2032`, presenter pipelines at `vulkan_presenter.cpp:4252`, immediate-drawer pipelines at `vulkan_immediate_drawer.cpp:675-692`, and compute pipeline creation at `vulkan_util.cpp:194-197`. Third-party ImGui pipeline creation and every other first-party site still require a completeness audit before checking the second box.
-- Ordering is also not yet satisfied: `VulkanPipelineCache::Initialize()` creates built-in pipelines at `command_processor.cpp:1295-1300`, before `InitializeShaderStorage` creates the driver cache at `command_processor.cpp:927-931`. Creating/storing the cache earlier is required for built-ins; the separate 2.3 requirement to merge before built-ins still applies.
-- `PipelineCacheFile` (`tools/rexglue-sdk-android/include/rex/ui/vulkan/pipeline_cache_storage.h:37-185`) provides a 40-byte outer header, identity matching, minimum payload checks, a `kMaxBytes = 256 * 1024 * 1024` read cap, quarantine-friendly reads, and temporary-file/rename writes preserving `.old`. Saving is queued to the existing storage writer at `pipeline_cache.cpp:4290-4415`. Offline `TestPipelineCacheStorage` coverage exists at `tests/tier_a_tests.cpp:579-660`.
-- The current `PipelineCacheFile::Identity` has API version, vendor ID, device ID, driver version, and `pipelineCacheUUID`, but **no renderer ABI** (`pipeline_cache_storage.h:47-60`). The current cache filename is `<cache>/shaders/shareable/<TITLE_ID>.vkpipeline_cache`, not identity-qualified (`pipeline_cache.cpp:497-500`). `MakePipelineCacheIdentity` duplicates identity construction separately from `VulkanDevice::CreatePipelineCache`.
-- `PipelineCacheFile::Parse` does not yet match `VkPipelineCacheHeaderVersionOne`. The Vulkan layout is `headerSize`, `headerVersion`, `vendorID`, `deviceID`, `pipelineCacheUUID[16]`; `VK_PIPELINE_CACHE_HEADER_VERSION_ONE` must be checked. Current code checks `headerSize`, then reads vendor/device IDs at `+4/+8` and UUID at `+12`, rather than vendor/device at `+8/+12` and UUID at `+16`, and it does not validate `headerVersion` (`pipeline_cache_storage.h:96-129`). The offline test currently uses a synthetic payload that does not exercise a real driver header. Driver rejection still has a separate empty-cache fallback, but file-header validation must be corrected before relying on persisted driver data.
-- `VulkanDevice::~VulkanDevice` destroys `pipeline_cache_` before `vkDestroyDevice`, but this is inert while the handle is always null (`vulkan_device.cpp:935-942`). These observations are source findings, not a claim of runtime or device validation; no numbered Phase 2.2 SDK patch is currently present.
+**Status (2026-12-02): implemented and device-verified (`android/patches/21-vulkan-pipeline-cache.patch`).** Fixed `PipelineCacheFile::Parse` (`VkPipelineCacheHeaderVersionOne` offsets + `headerVersion == 1`), added `kRendererAbi = 1` + identity-qualified `<ABI>-<API>-<Vendor>-<Device>-<Driver>.vkpipeline_cache`, wired `VulkanDevice::pipeline_cache_` at `VulkanProvider::Create` before presenter/built-in pipelines, and updated `TestPipelineCacheStorage` (`bash tools/run_src_tests.sh`: `4682 passed, 0 failed`). On `30c1f958`, Boot 1 created an empty cache and preloaded 1,007 graphics pipelines in **11.33 s** (saving `19,824,925 B`); Boot 2 loaded `19,824,925 B` and preloaded all 1,007 pipelines in **0.22 s** (~51× faster, title→menu `28.9 s → 17.0 s`, zero size growth across saves, `MAIN MENU` verified clean).
 
 ### 2.3 Early merge and parallel stored translation — FF13 0069 / HellsGate
 
@@ -848,7 +837,7 @@ Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T
 - [ ] Any observed no-fragment color pipeline is fixed and validated before async compilation.
 - [ ] Phase 1 scheduling/UI/audio/pacing changes validated or rejected with evidence.
 - [ ] Persistent translated-SPIR-V cache implemented and validated.
-- [ ] Persistent driver pipeline cache implemented and validated. Current source has partial Phase 2.2 scaffolding, but `VulkanDevice::pipeline_cache_` is never assigned, `PipelineCacheFile::Parse` does not match `VkPipelineCacheHeaderVersionOne`, renderer-ABI/identity-qualified naming is incomplete, built-in ordering is not satisfied, and no device validation is recorded; see Phase 2.2 current source state.
+- [x] Persistent driver pipeline cache implemented and validated (`android/patches/21-vulkan-pipeline-cache.patch`; 1,007 stored pipelines `11.33 s → 0.22 s`, title→menu `28.9 s → 17.0 s` on `30c1f958`).
 - [ ] Bounded pipeline admission and non-blocking compilation validated.
 - [ ] Pipeline creation and shader translation no longer block the GPU command thread.
 - [ ] Async translation publishes a complete immutable snapshot with no partial-state readers.

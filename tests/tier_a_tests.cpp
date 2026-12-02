@@ -586,14 +586,44 @@ void TestPipelineCacheStorage() {
   identity.driver_version = 0x6802063u;
   const uint8_t uuid[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
   std::memcpy(identity.pipeline_cache_uuid, uuid, sizeof(uuid));
+  CHECK(identity.renderer_abi == PipelineCacheFile::Identity::kRendererAbi);
+
+  // Build the payload as a real VkPipelineCacheHeaderVersionOne:
+  //   +0  uint32_t headerSize (32)
+  //   +4  uint32_t headerVersion (VK_PIPELINE_CACHE_HEADER_VERSION_ONE = 1)
+  //   +8  uint32_t vendorID
+  //   +12 uint32_t deviceID
+  //   +16 uint8_t  pipelineCacheUUID[16]
+  // followed by opaque driver data.
+  auto build_driver_payload = [&](uint32_t header_version, uint32_t vendor_id,
+                                  uint32_t device_id, const uint8_t* payload_uuid,
+                                  uint32_t payload_header_size) {
+    std::vector<uint8_t> payload;
+    auto append_u32 = [&payload](uint32_t value) {
+      payload.push_back(uint8_t(value & 0xFF));
+      payload.push_back(uint8_t((value >> 8) & 0xFF));
+      payload.push_back(uint8_t((value >> 16) & 0xFF));
+      payload.push_back(uint8_t((value >> 24) & 0xFF));
+    };
+    append_u32(payload_header_size);
+    append_u32(header_version);
+    append_u32(vendor_id);
+    append_u32(device_id);
+    payload.insert(payload.end(), payload_uuid, payload_uuid + 16);
+    payload.insert(payload.end(), 4, 0xAB);  // Opaque driver data.
+    return payload;
+  };
 
   PipelineCacheFile::Header header = PipelineCacheFile::MakeHeader(identity);
-  std::vector<uint8_t> payload = {0x20, 0x00, 0x00, 0x00, 0x43, 0x51, 0x00, 0x00, 0x60, 0x06,
-                                  0x00, 0x00};
-  payload.insert(payload.end(), uuid, uuid + sizeof(uuid));
-  payload.insert(payload.end(), 4, 0xAB);
+  PipelineCacheFile::Header ignored_header{};
+  std::vector<uint8_t> ignored_payload;
+  std::vector<uint8_t> payload =
+      build_driver_payload(1 /* VK_PIPELINE_CACHE_HEADER_VERSION_ONE */, identity.vendor_id,
+                           identity.device_id, identity.pipeline_cache_uuid,
+                           32 /* sizeof(VkPipelineCacheHeaderVersionOne) */);
   std::vector<uint8_t> file = PipelineCacheFile::Build(header, payload);
   CHECK(file.size() == PipelineCacheFile::kHeaderSize + payload.size());
+  CHECK(header.renderer_abi == identity.renderer_abi);
 
   PipelineCacheFile::Header loaded_header{};
   std::vector<uint8_t> loaded_payload;
@@ -602,22 +632,83 @@ void TestPipelineCacheStorage() {
   CHECK(loaded_header == header);
   CHECK_EQ(loaded_payload, payload);
 
+  // A payload whose headerVersion is not VK_PIPELINE_CACHE_HEADER_VERSION_ONE
+  // is rejected: the file does not even describe a Vulkan 1.0 pipeline cache
+  // header, so it must never reach vkCreatePipelineCache.
+  {
+    std::vector<uint8_t> bad_version_payload = build_driver_payload(
+        2 /* not header version one */, identity.vendor_id, identity.device_id,
+        identity.pipeline_cache_uuid, 32);
+    std::vector<uint8_t> bad_version_file = PipelineCacheFile::Build(header, bad_version_payload);
+    CHECK_EQ(PipelineCacheFile::Parse(bad_version_file, identity, &ignored_header,
+                                      &ignored_payload),
+             PipelineCacheFile::Status::kCorrupt);
+  }
+
+  // Vendor / device / UUID / headerSize mismatches inside the driver header
+  // are corrupt too (wrong field offsets must not accidentally validate).
+  {
+    std::vector<uint8_t> bad_vendor = build_driver_payload(
+        1, identity.vendor_id + 1, identity.device_id, identity.pipeline_cache_uuid, 32);
+    CHECK_EQ(PipelineCacheFile::Parse(PipelineCacheFile::Build(header, bad_vendor), identity,
+                                      &ignored_header, &ignored_payload),
+             PipelineCacheFile::Status::kCorrupt);
+    std::vector<uint8_t> bad_device = build_driver_payload(
+        1, identity.vendor_id, identity.device_id + 1, identity.pipeline_cache_uuid, 32);
+    CHECK_EQ(PipelineCacheFile::Parse(PipelineCacheFile::Build(header, bad_device), identity,
+                                      &ignored_header, &ignored_payload),
+             PipelineCacheFile::Status::kCorrupt);
+    std::vector<uint8_t> bad_size = build_driver_payload(
+        1, identity.vendor_id, identity.device_id, identity.pipeline_cache_uuid, 28);
+    CHECK_EQ(PipelineCacheFile::Parse(PipelineCacheFile::Build(header, bad_size), identity,
+                                      &ignored_header, &ignored_payload),
+             PipelineCacheFile::Status::kCorrupt);
+    uint8_t bad_uuid[16];
+    std::memcpy(bad_uuid, identity.pipeline_cache_uuid, sizeof(bad_uuid));
+    bad_uuid[0] ^= 0xFF;
+    std::vector<uint8_t> bad_uuid_payload =
+        build_driver_payload(1, identity.vendor_id, identity.device_id, bad_uuid, 32);
+    CHECK_EQ(PipelineCacheFile::Parse(PipelineCacheFile::Build(header, bad_uuid_payload), identity,
+                                      &ignored_header, &ignored_payload),
+             PipelineCacheFile::Status::kCorrupt);
+  }
+
+  // A cache file written by a different renderer ABI generation (or an older
+  // file format) is an identity mismatch, not reused: its driver data was
+  // compiled from SPIR-V and pipeline layouts the current renderer no longer
+  // produces.
+  {
+    PipelineCacheFile::Identity other_abi = identity;
+    other_abi.renderer_abi = identity.renderer_abi + 1;
+    CHECK_EQ(PipelineCacheFile::Parse(file, other_abi, &ignored_header, &ignored_payload),
+             PipelineCacheFile::Status::kIdentityMismatch);
+  }
+
   // Missing identity is rejected without touching the driver.
   PipelineCacheFile::Identity other = identity;
   other.driver_version += 1;
-  PipelineCacheFile::Header ignored_header{};
-  std::vector<uint8_t> ignored_payload;
   CHECK_EQ(PipelineCacheFile::Parse(file, other, &ignored_header, &ignored_payload),
            PipelineCacheFile::Status::kIdentityMismatch);
 
   // Truncated and corrupt payloads are rejected.
-  CHECK_EQ(PipelineCacheFile::Parse(std::vector<uint8_t>(file.begin(), file.begin() + 41),
+  CHECK_EQ(PipelineCacheFile::Parse(std::vector<uint8_t>(file.begin(), file.begin() + 49),
                                     identity, &ignored_header, &ignored_payload),
            PipelineCacheFile::Status::kCorrupt);
   std::vector<uint8_t> corrupt = file;
   corrupt[PipelineCacheFile::kHeaderSize] = 0;
   CHECK_EQ(PipelineCacheFile::Parse(corrupt, identity, &ignored_header, &ignored_payload),
            PipelineCacheFile::Status::kCorrupt);
+
+  // The identity-qualified cache filename encodes the title and the identity
+  // (ABI, API version, vendor/device, driver) so a driver or renderer update
+  // starts a fresh file instead of recycling stale driver data.
+  {
+    const std::string name = PipelineCacheFile::CacheFilename(0x5454087Cu, identity);
+    CHECK(name == "5454087C.0001-01030000-5143-0660-06802063.vkpipeline_cache");
+    std::string tag;
+    PipelineCacheFile::AppendIdentity(tag, other);
+    CHECK(tag != name.substr(name.find('.') + 1, tag.size()));
+  }
 
   const auto dir = std::filesystem::temp_directory_path() / "bl2-pipeline-cache-test";
   std::filesystem::remove_all(dir);
