@@ -9,6 +9,7 @@
 
     <application
         android:allowBackup="false"
+        android:appCategory="game"
         android:debuggable="true"
         android:extractNativeLibs="true"
         android:hasCode="true"

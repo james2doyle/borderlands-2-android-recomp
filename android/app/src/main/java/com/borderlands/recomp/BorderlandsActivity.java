@@ -28,9 +28,101 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+
+/**
+ * User-editable driver environment overrides, loaded from
+ * files/home/driver.env before any native library (and therefore Vulkan
+ * driver) loads. Only an explicit allow-list of Turnip/Mesa debug knobs is
+ * honored; everything else is ignored and reported.
+ */
+final class DriverEnvLoader {
+    private static final String TAG = "Borderlands";
+    private static final String FILE_NAME = "driver.env";
+
+    /** Turnip/Mesa variables that are safe to set for the game process. */
+    private static final java.util.Set<String> ALLOWED_KEYS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "TU_DEBUG",
+            "MESA_SHADER_CACHE_DISABLE",
+            "MESA_SHADER_CACHE_MAX_SIZE",
+            "MESA_SHADER_CACHE_DIR",
+            "FD_MESA_DEBUG"
+    ));
+
+    private final Map<String, String> applied = new HashMap<>();
+    private final List<String> rejected = new ArrayList<>();
+
+    /**
+     * Reads and applies the overrides. Returns false when the file is absent.
+     * Must be called before loadLibraries()/Vulkan initialization.
+     */
+    boolean load(File homeDir) {
+        File file = new File(homeDir, FILE_NAME);
+        if (!file.isFile()) {
+            return false;
+        }
+        String text;
+        try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                new java.io.InputStreamReader(new java.io.FileInputStream(file),
+                    java.nio.charset.StandardCharsets.UTF_8))) {
+            StringBuilder builder = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                builder.append(line).append('\n');
+            }
+            text = builder.toString();
+        } catch (Exception exc) {
+            Log.w(TAG, "[driver-env] could not read " + file, exc);
+            return false;
+        }
+        for (String rawLine : text.split("\n")) {
+            String line = rawLine.trim();
+            if (line.isEmpty() || line.startsWith("#")) {
+                continue;
+            }
+            int eq = line.indexOf('=');
+            if (eq <= 0) {
+                Log.w(TAG, "[driver-env] malformed line skipped: " + line);
+                continue;
+            }
+            String key = line.substring(0, eq).trim();
+            String value = line.substring(eq + 1).trim();
+            // Optional surrounding quotes.
+            if (value.length() >= 2
+                    && ((value.startsWith("\"") && value.endsWith("\""))
+                        || (value.startsWith("'") && value.endsWith("'")))) {
+                value = value.substring(1, value.length() - 1);
+            }
+            if (!ALLOWED_KEYS.contains(key) || value.isEmpty()) {
+                rejected.add(key + " (not allowed or empty)");
+                continue;
+            }
+            try {
+                Os.setenv(key, value, true);
+            } catch (Exception exc) {
+                Log.w(TAG, "[driver-env] setenv failed for " + key, exc);
+                rejected.add(key + " (setenv failed)");
+                continue;
+            }
+            applied.put(key, value);
+            Log.i(TAG, "[driver-env] applied " + key + "=" + value);
+        }
+        for (String entry : rejected) {
+            Log.w(TAG, "[driver-env] rejected " + entry);
+        }
+        return !applied.isEmpty();
+    }
+
+    /** Keys/values actually exported (used to preserve them in the capture). */
+    Map<String, String> applied() {
+        return applied;
+    }
+}
 
 /**
  * SDL3 activity for the Borderlands recompilation, with the full on-screen Xbox 360 pad.
@@ -58,6 +150,7 @@ public final class BorderlandsActivity extends SDLActivity
     private File turnipDir;
     private File pgoDir;
     private String pgoProfilePath;
+    private DriverEnvLoader driverEnvLoader;
     // Legacy A/START path (key events + adb hotspots). The full touch pad in
     // TouchControlsView drives the same native state; this mask is merged into it.
     private volatile int touchButtons;
@@ -92,6 +185,20 @@ public final class BorderlandsActivity extends SDLActivity
         File base = getExternalFilesDir(null);
         if (base == null) {
             base = getFilesDir();
+        }
+        // Driver overrides must be applied before any native library loads
+        // (super.onCreate -> loadLibraries -> libmain.so -> Vulkan), because
+        // Mesa/Turnip read TU_DEBUG / MESA_* / FD_MESA_DEBUG at driver load.
+        driverEnvLoader = new DriverEnvLoader();
+        File homeDir = new File(base, "home");
+        if (!homeDir.exists() && !homeDir.mkdirs()) {
+            Log.w(TAG, "Could not create " + homeDir);
+        }
+        if (driverEnvLoader.load(homeDir)) {
+            Log.i(TAG, "[driver-env] loaded " + driverEnvLoader.applied().size()
+                    + " override(s) from " + new File(homeDir, "driver.env"));
+        } else {
+            Log.i(TAG, "[driver-env] no usable overrides; stock environment");
         }
         String profilePath = null;
         File profilePathFile = new File(base, "home/pgo/profile_path");
@@ -145,7 +252,7 @@ public final class BorderlandsActivity extends SDLActivity
         if (!home.exists() && !home.mkdirs()) {
             Log.w(TAG, "Could not create " + home);
         }
-        captureDriverEnvironment(home);
+        captureDriverEnvironment(home, driverEnvLoader.applied());
         turnipDir = prepareTurnip(base);
         try {
             Os.setenv("HOME", home.getAbsolutePath(), true);
@@ -162,7 +269,7 @@ public final class BorderlandsActivity extends SDLActivity
     }
 
     /** Captures only approved, non-secret driver variables before Vulkan loads. */
-    private void captureDriverEnvironment(File home) {
+    private void captureDriverEnvironment(File home, Map<String, String> overrides) {
         String[] keys = {
                 "TU_DEBUG",
                 "MESA_SHADER_CACHE_DIR",
@@ -184,6 +291,16 @@ public final class BorderlandsActivity extends SDLActivity
             String escaped = value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r");
             contents.append(key).append('=').append(escaped).append('\n');
             Log.i(TAG, "[driver-env] " + key + "=" + escaped);
+        }
+        // Overrides applied from driver.env may add keys outside the capture
+        // list (e.g. FD_MESA_DEBUG); keep them so the capture reflects the
+        // live process environment.
+        if (overrides != null) {
+            for (Map.Entry<String, String> entry : overrides.entrySet()) {
+                if (contents.indexOf(entry.getKey() + "=") == -1) {
+                    contents.append(entry.getKey()).append('=').append(entry.getValue()).append('\n');
+                }
+            }
         }
         File output = new File(home, "driver.env");
         try (FileOutputStream stream = new FileOutputStream(output)) {

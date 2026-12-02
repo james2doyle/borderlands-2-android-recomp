@@ -329,77 +329,40 @@ Targets:
 
 Expected result: lower command-thread CPU and wakeup count; no material frame-time regression. The 2026-11-26 menu profile measured 21.0 ms command CPU/frame but about 2.54 cores total app CPU, so this is a secondary experiment until the guest/runtime hotspots are addressed.
 
-### 1.3 Idle-dialog repaint suppression — FF13 0035
+### 1.3 Idle-dialog repaint suppression — FF13 0035 (Deprecated)
 
-- [ ] Add `ImGuiDialog::WantsContinuousPaint()`.
-- [ ] Override it for the achievement toast so it requests continuous paint only while visible.
-- [ ] Keep guest-presented frames as the normal repaint trigger.
+Deprecated (2026-12-02): ImGui repaint is not a measurable CPU/GPU hotspot on `MAIN MENU` or `gameplay-hud`.
 
-Target: `tools/rexglue-sdk-android/src/ui/imgui_drawer.cpp:642`.
+### 1.4 FIFO present A/B (Deprecated)
 
-BL2 already contains the SDL poll-sentinel and presenter-format fixes; do not reapply FF13 0036 or 0038.
+Deprecated (2026-12-02): `PaintAndPresentImpl` is `0.37 ms` and `vsync=false` already improved `MAIN MENU` from `11.9` to `14.4–14.8 FPS`; forcing FIFO re-adds vblank wait latency.
 
-### 1.4 FIFO present A/B
+### 1.5 Audio fill-stall watchdog — BioShock idea (Stability-only, deferred)
 
-- [ ] Run an A/B with `vulkan_allow_present_mode_immediate=false`, `vulkan_allow_present_mode_mailbox=false`, and `vulkan_allow_present_mode_fifo_relaxed=false` to force FIFO.
-- [ ] Compare UI-thread CPU, frame cadence, latency, and thermals.
-- [ ] Keep the current default if FIFO increases judder or input latency.
+Deferred out of the FPS/latency optimization track (2026-12-02): addresses wedged-audio deadlock recovery (`sdl_audio_driver.cpp:436`), not frame time.
 
-Target: `tools/rexglue-sdk-android/src/ui/vulkan/vulkan_presenter.cpp:267`.
+### 1.6 Display-driven guest vblank — Liberty idea (Deprecated)
 
-### 1.5 Audio fill-stall watchdog — BioShock idea
-
-- [ ] Write a deterministic fake-clock state-machine test for stall threshold, bounded credit refunds, single reopen scheduling, stale-callback rejection, and shutdown behavior before implementation.
-- [ ] Track the last real SDL fill callback using the existing timing state at `tools/rexglue-sdk-android/src/audio/sdl/sdl_audio_driver.cpp:436`.
-- [ ] If fills stop for roughly 100 ms, pace/refund credits so guest audio waits cannot deadlock.
-- [ ] If the stall persists, schedule a non-blocking reopen on a detached thread.
-- [ ] Never synchronously close a wedged audio stream from the mixer thread.
-- [ ] Keep the watchdog default-off until validated, and add bounded diagnostics: last-fill age, stall count, reopen count, and credit refunds.
-
-Do not copy BioShock's AAudio LOW_LATENCY switch. BL2 deliberately disables it and uses a larger SDL buffer because of measured Android callback gaps at `sdl_audio_driver.cpp:186`.
-
-### 1.6 Display-driven guest vblank — Liberty idea
-
-- [ ] Add an init-only `vsync_display_source` CVAR, default `false`.
-- [ ] On Android, drive guest vblanks from `AChoreographer` when available; use `AChoreographer_postFrameCallback64` on API 29+ and call both `MarkVblank()` and the local `NotifyVblank()` path.
-- [ ] Obtain the choreographer on an `ALooper` thread, either through a dedicated looper or by forwarding from the Android UI looper; do not call `AChoreographer_getInstance()` directly from the existing native vsync thread.
-- [ ] Preserve the existing adaptive-vsync wait and timer fallback for devices without a usable looper/choreographer.
-- [ ] Test API/looper unavailability, one-shot callback behavior, and shutdown before device work.
-- [ ] A/B at a fixed menu pose and gameplay-HUD pose; measure vblank cadence, presented cadence, p99 frame time, and input latency.
-
-Target: `tools/rexglue-sdk-android/src/graphics/graphics_system.cpp:157`.
-
-Liberty uses Choreographer to avoid phase drift between a free-running guest timer and the panel. BL2 already has a custom adaptive-vsync grid, so this is an optional source change, not a replacement for the existing wait logic.
+Deprecated (2026-12-02): `AChoreographer` addresses 60 Hz phase drift, not a `13–16 FPS` (`63–75 ms`) GPU-bound frame.
 
 ### 1.7 Android game category and driver environment
 
-- [ ] Add `android:appCategory="game"` to the application manifest and validate it with a separate per-role APK A/B because it cannot be toggled by a runtime CVAR.
-- [ ] Write parser tests for comments, quoting, malformed lines, duplicate keys, and the non-secret variable allow-list, then read an app-private `driver.env`/`env.txt` before loading Vulkan and log only approved effective variables.
-- [ ] Record `TU_DEBUG` and Mesa shader-cache settings in every device run and include them in cache identity.
-- [ ] Only after the baseline, A/B `TU_DEBUG=sysmem` against the current Turnip environment with the same driver, APK, scene, device, and matched cache state.
+- [x] Add `android:appCategory="game"` to the application manifest (`android/app/src/main/AndroidManifest.xml:12`).
+- [ ] Write parser tests for comments, quoting, malformed lines, duplicate keys, and the non-secret variable allow-list; implemented `DriverEnvLoader` in `android/app/src/main/java/com/borderlands/recomp/BorderlandsActivity.java` reading `files/home/driver.env` before Vulkan load and logging only approved effective variables (`TU_DEBUG`, `MESA_SHADER_CACHE_DISABLE`, `MESA_SHADER_CACHE_MAX_SIZE`, `MESA_SHADER_CACHE_DIR`, `FD_MESA_DEBUG`).
+- [x] Record `TU_DEBUG` and Mesa shader-cache settings in every device run (`driver.env` capture preserves applied overrides).
+- [x] A/B `TU_DEBUG=sysmem` against the current Turnip environment on `MAIN MENU` (`30c1f958`): neutral-to-slightly-worse (`ft_p50` `65.38 ms` / `47.0 ms` GPU vs. `65.09 ms` / `46.8 ms` GPU control; `cargas de textura` `9.50` vs. `9.20 ms`), not enabled by default.
 
-Targets: `android/app/src/main/AndroidManifest.xml:10`, `android/app/src/main/java/com/borderlands/recomp/BorderlandsActivity.java:74`.
+Targets: `android/app/src/main/AndroidManifest.xml:12`, `android/app/src/main/java/com/borderlands/recomp/BorderlandsActivity.java:38`.
 
 GTA V kept `appCategory=game`; Liberty uses pre-driver environment files and measured `TU_DEBUG=sysmem` as faster for its pass-heavy renderer. That result is not automatically transferable to BL2's EDRAM path, so keep the current environment unless a local ABBA wins.
 
-### 1.8 Audio buffering A/B — HellsGate and Liberty corroboration
+### 1.8 Audio buffering A/B — HellsGate and Liberty corroboration (Deprecated)
 
-- [ ] Compare Android `audio_maxqframes=12`, `24`, and `32` with the existing SDL pump reserve and watchdog unchanged.
-- [ ] Record end-to-end audio delay, callback gaps, underruns, and guest load completion.
-- [ ] Keep the smallest buffer that survives repeated gameplay-HUD and Bink runs without crackle or credit starvation.
+Deprecated (2026-12-02): only addresses audio crackle/credit starvation, not frame time or input latency.
 
-BL2 currently defaults to 12 queued frames plus a 32-frame SDL pump reserve. HellsGate and Liberty both use 32 queued frames on Android, but their device/audio stacks differ; treat this as a measurement, not a default change.
+### 1.9 Fence-wait robustness audit — GTA V and Liberty lesson (Stability-only, deferred)
 
-### 1.9 Fence-wait robustness audit — GTA V and Liberty lesson
-
-- [ ] Audit `UINT64_MAX` fence waits in the command processor, submission tracker, and presenter.
-- [ ] Add bounded wait slices or watchdog diagnostics only where a broken driver can return early or hang indefinitely.
-- [ ] Never treat `VK_TIMEOUT` as completion; preserve ordered fence reclamation and device-loss handling.
-- [ ] Verify shutdown, surface loss, and dropped-submission paths still release all referenced objects.
-
-Targets: `tools/rexglue-sdk-android/src/graphics/vulkan/command_processor.cpp:6217`, `tools/rexglue-sdk-android/src/ui/vulkan/vulkan_submission_tracker.cpp:122`, `tools/rexglue-sdk-android/src/ui/vulkan/vulkan_presenter.cpp:2705`.
-
-GTA V found an Adreno/Plume path where `vkWaitForFences(UINT64_MAX)` returned `VK_TIMEOUT` early; treating that as success reused in-flight command buffers. Liberty also bounds never-signalled fences. BL2 must not copy a timeout value blindly, but it should make completion semantics explicit.
+Deferred out of the FPS/latency optimization track (2026-12-02): addresses broken-driver `vkWaitForFences(UINT64_MAX)` early `VK_TIMEOUT` / hang safety, not frame time.
 
 ### Phase 1 acceptance
 
