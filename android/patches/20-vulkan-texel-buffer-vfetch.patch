@@ -255,7 +255,7 @@
      .lifecycle(rex::cvar::Lifecycle::kInitOnly);
  
 +REXCVAR_DEFINE_BOOL(
-+    vulkan_vertex_fetch_texel_buffer, true, "GPU/Shader",
++    vulkan_vertex_fetch_texel_buffer, false, "GPU/Shader",
 +    "Read vfetch words via OpImageFetch on a full-size R32_UINT texel-buffer view of the shared "
 +    "memory instead of storage-buffer loads (used only when the device's maxTexelBufferElements "
 +    "covers the whole shared memory and the view was created; memexport and index loads keep "

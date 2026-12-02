@@ -538,12 +538,12 @@ Target: `tools/rexglue-sdk-android/src/graphics/pipeline/shader/spirv_translator
 - [x] Query `maxTexelBufferElements`.
 - [x] Use one `R32_UINT` view when it covers guest memory and storage buffers require multiple bindings.
 - [x] Keep memexport writes on storage buffers.
-- [x] Add `vulkan_vertex_fetch_texel_buffer` as an init-only CVAR.
+- [x] Add `vulkan_vertex_fetch_texel_buffer` as an init-only CVAR (default `false`; `true` triggered Turnip `VK_ERROR_DEVICE_LOST` in Windshear Waste `CONTINUE` gameplay).
 - [x] Include the switch in cache/precompile identity.
 
 Target: `tools/rexglue-sdk-android/src/graphics/pipeline/shader/spirv_translator.cpp:4056`.
 
-**Status (2026-12-02): implemented (`android/patches/20-vulkan-texel-buffer-vfetch.patch`, `dcbb8fd`).** Uses binding `2` in `kDescriptorSetSharedMemoryAndEdram` (`R32_UINT` view when `maxTexelBufferElements >= 128M`, verified `134217728` on `30c1f958` Turnip, keyed in `GetCacheFingerprintString()`). Neutral on `MAIN MENU` (`ft_p50` `65.60 ms` vs. `65.51 ms`; `desenho` `16.67 ms` vs. `16.62 ms`), with clean visual verification.
+**Status (2026-12-02): implemented (`android/patches/20-vulkan-texel-buffer-vfetch.patch`, `dcbb8fd`), kept default `false`.** Uses binding `2` in `kDescriptorSetSharedMemoryAndEdram` (`R32_UINT` view when `maxTexelBufferElements >= 128M`, verified `134217728` on `30c1f958` Turnip, keyed in `GetCacheFingerprintString()`). Neutral on `MAIN MENU` (`ft_p50` `65.60 ms` vs. `65.51 ms`; `desenho` `16.67 ms` vs. `16.62 ms`), but caused `tu_knl_kgsl.cc:1750: VK_ERROR_DEVICE_LOST` 3.1 s after `hud_ready` on `CONTINUE` gameplay (eliminated when set to `false`).
 
 ### 4.5 Optional Xenos multiply relaxation — FF13 0053 + 0100
 

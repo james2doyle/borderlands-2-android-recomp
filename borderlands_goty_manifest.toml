@@ -3022,6 +3022,11 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# runtime-proven MISSING_FUNC in gameplay
+[entrypoint.functions.0x83474B98]
+name = "sub_83474B98"
+
+
 # 2026-11-24 Odin3 automated combat null-read closure
 [entrypoint.functions.0x833ED2E0]
 name = "sub_833ED2E0"
