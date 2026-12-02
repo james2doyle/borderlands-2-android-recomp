@@ -439,15 +439,17 @@ Liberty's `NativePipelineCompiler` is the reference for bounded admission, deman
 
 ### 2.5 Async shader translation — FF13 0079
 
-- [ ] Keep ucode analysis and translation-object creation on the GPU command thread.
-- [ ] Translate SPIR-V and compute pipeline layouts on creation threads.
-- [ ] Build translation results privately and publish one immutable snapshot atomically only after SPIR-V, errors/validity, texture/sampler bindings, binding-layout IDs, and shader-module preparation are complete; readers must never observe partially initialized state.
-- [ ] Serialize or owner-thread `VkShaderModule` creation and publication rather than mutating the module handle from a worker.
-- [ ] Add failing publication-order tests proving readers cannot observe valid data with empty SPIR-V/bindings and that failure reaches a terminal state.
-- [ ] Skip a draw if its shader was untranslated when textures were requested but its pipeline published in between.
-- [ ] Ensure failed translation cannot leave a pipeline pending forever.
+- [x] Keep ucode analysis and translation-object creation on the GPU command thread.
+- [x] Translate SPIR-V and compute pipeline layouts on creation threads.
+- [ ] Build translation results privately and publish one immutable snapshot atomically only after SPIR-V, errors/validity, texture/sampler bindings, binding-layout IDs, and shader-module preparation are complete; readers must never observe partially initialized state. (Current `published_value.h` / `shader.cpp` uses release/acquire backend readiness, but binding data and layout IDs still live on `SpirvShader`.)
+- [x] Serialize or owner-thread `VkShaderModule` creation and publication rather than mutating the module handle from a worker.
+- [x] Add failing publication-order tests proving readers cannot observe valid data with empty SPIR-V/bindings and that failure reaches a terminal state (`tests/tier_a_tests.cpp`, `4695 passed, 0 failed`).
+- [x] Skip a draw if its shader was untranslated when textures were requested but its pipeline published in between.
+- [x] Ensure failed translation cannot leave a pipeline pending forever.
 
 Target: `tools/rexglue-sdk-android/src/graphics/vulkan/command_processor.cpp:4623`.
+
+**Status (2026-12-02): partial implementation (`android/patches/24-vulkan-async-shader-translation.patch`, `bf7d9ff`).** Offline publication-order tests pass (`4695 passed, 0 failed`). `MAIN MENU` with `vulkan_pipeline_compile_never_blocks=true` reached `MAIN MENU` cleanly (`ft_p50` median `65.346 ms`, `0` `FATAL`/`DEVICE_LOST`/`MISSING_FUNC`), though warm `.vkspv` meant `0` live shader-translation misses were exercised on device and single-snapshot consolidation of `SpirvShader` bindings remains open.
 
 ### 2.6 Re-enable async compilation only after 2.1–2.5 pass
 
