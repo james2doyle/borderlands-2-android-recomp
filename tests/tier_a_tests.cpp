@@ -8,6 +8,8 @@
 // hook_utils.h / ue3_sdk_helpers.h and are NOT covered here; they need a fake
 // KernelMemory seam (see docs/AGENTS test tiers).
 
+#include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -18,6 +20,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <thread>
 #include <vector>
 
 #include "cpu_affinity_policy.h"
@@ -25,6 +28,7 @@
 #include "guest_address.h"
 #include "guest_strings.h"
 #include "hook_predicates.h"
+#include "rex/graphics/pipeline/shader/published_value.h"
 #include "rex/ui/vulkan/pipeline_cache_storage.h"
 #include "spirv_cache_format.h"
 
@@ -93,6 +97,76 @@ void CheckTrue(bool value, const char* expr, const char* file, int line) {
 
 #define CHECK_EQ(actual, expected) CheckEq((actual), (expected), #actual, #expected, __FILE__, __LINE__)
 #define CHECK(expr) CheckTrue((expr), #expr, __FILE__, __LINE__)
+
+void TestPublishedShaderSnapshot() {
+  struct TranslationSnapshot {
+    bool valid = false;
+    std::vector<uint32_t> spirv;
+    std::vector<uint32_t> texture_bindings;
+    std::vector<uint32_t> sampler_bindings;
+    uint64_t texture_layout_id = 0;
+    uint64_t sampler_layout_id = 0;
+    bool shader_module_prepared = false;
+  };
+  using Publication = rex::graphics::PublishedValue<TranslationSnapshot>;
+  using Status = Publication::Status;
+
+  Publication publication;
+  auto initial = publication.Load();
+  CHECK_EQ(static_cast<uint8_t>(initial->status), static_cast<uint8_t>(Status::kPending));
+  CHECK(!initial->value.has_value());
+
+  std::atomic<bool> start_reader{false};
+  std::atomic<bool> stop_reader{false};
+  std::atomic<bool> saw_partial_ready{false};
+  std::thread reader([&] {
+    while (!start_reader.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    while (!stop_reader.load(std::memory_order_acquire)) {
+      auto snapshot = publication.Load();
+      if (snapshot->status == Status::kReady &&
+          (!snapshot->value || !snapshot->value->valid || snapshot->value->spirv.empty() ||
+           snapshot->value->texture_bindings.empty() ||
+           snapshot->value->sampler_bindings.empty() || !snapshot->value->texture_layout_id ||
+           !snapshot->value->sampler_layout_id || !snapshot->value->shader_module_prepared)) {
+        saw_partial_ready.store(true, std::memory_order_release);
+      }
+    }
+  });
+  start_reader.store(true, std::memory_order_release);
+  for (uint32_t i = 0; i < 1000; ++i) {
+    TranslationSnapshot private_result;
+    private_result.valid = true;
+    private_result.spirv = {0x07230203u, i + 1};
+    private_result.texture_bindings = {i + 1};
+    private_result.sampler_bindings = {i + 2};
+    private_result.texture_layout_id = i + 1;
+    private_result.sampler_layout_id = i + 2;
+    private_result.shader_module_prepared = true;
+    publication.Publish(std::move(private_result));
+  }
+  stop_reader.store(true, std::memory_order_release);
+  reader.join();
+  CHECK(!saw_partial_ready.load(std::memory_order_acquire));
+  auto ready = publication.Load();
+  CHECK_EQ(static_cast<uint8_t>(ready->status), static_cast<uint8_t>(Status::kReady));
+  CHECK(ready->value.has_value());
+  CHECK(ready->value->valid);
+  CHECK(!ready->value->spirv.empty());
+  CHECK(!ready->value->texture_bindings.empty());
+  CHECK(!ready->value->sampler_bindings.empty());
+  CHECK(ready->value->shader_module_prepared);
+
+  Publication failed_publication;
+  failed_publication.Fail();
+  auto failed = failed_publication.Load();
+  CHECK_EQ(static_cast<uint8_t>(failed->status), static_cast<uint8_t>(Status::kFailed));
+  CHECK(!failed->value.has_value());
+  failed_publication.Publish(TranslationSnapshot{});
+  CHECK_EQ(static_cast<uint8_t>(failed_publication.Load()->status),
+           static_cast<uint8_t>(Status::kFailed));
+}
 
 // ---------------------------------------------------------------------------
 // trim / case-insensitive comparison
@@ -753,6 +827,7 @@ void TestPipelineCacheStorage() {
 }  // namespace
 
 int main() {
+  TestPublishedShaderSnapshot();
   TestTrimGuestPath();
   TestContainsCI();
   TestEndsWithCI();
