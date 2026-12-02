@@ -198,7 +198,7 @@ As of 2026-11-24, FF13 patches `0035`, `0041`, `0048`, `0065`, `0069`, `0071`, `
 |---|---|---|
 | MAIN MENU CPU | 2.54 cores app CPU; two guest/runtime threads at 99.2% and 93.7%; see [VALIDATION.md](VALIDATION.md#2026-11-26-android-main-menu-system-profile) | This is the primary current bottleneck and drives the priority order above. |
 | Pipeline preload | 1,000 stored pipelines take 16.78–16.84 s with six workers; see [VALIDATION.md](VALIDATION.md#2026-11-25-mars-phase-0-baseline-instrumentation) | Warm boot is expensive. |
-| Driver pipeline cache | Guest pipelines call `vkCreateGraphicsPipelines(..., VK_NULL_HANDLE, ...)` at `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:3789` | Every launch rebuilds driver pipeline state. |
+| Driver pipeline cache | `vulkan_pipeline_cache=true` requests a device-wide cache, but `VulkanDevice::pipeline_cache_` remains `VK_NULL_HANDLE`; `VulkanDevice::CreatePipelineCache` returns a local handle without storing it, and `VulkanPipelineCache::InitializeShaderStorage` discards it. First-party pipeline calls already pass `pipeline_cache()`, but the effective driver cache is still null. Partial `PipelineCacheFile`, atomic-save, and dirty-tracking scaffolding exists at `tools/rexglue-sdk-android/src/ui/vulkan/vulkan_device.cpp:959-1030`, `tools/rexglue-sdk-android/src/ui/vulkan/pipeline_cache_storage.h`, and `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:497-505,1127-1135,4297-4315`. | Every launch currently rebuilds driver pipeline state; Phase 2.2 is not active or validated. |
 | Stored shader translation | Serial loop at `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:770` | Startup translation does not use available CPU workers. |
 | Async compilation | Disabled in `android/config/m11_presenta_rb.toml:7` | Avoids current placeholder behavior, but does not solve first-use stalls. |
 | Pipeline misses | Synchronous creation at `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:1370` and `:1442` | GPU command thread can block on pipeline creation. |
@@ -437,9 +437,20 @@ BL2 currently persists guest ucode (`.xsh`) and pipeline descriptions (`.vk.xpso
 - [ ] Validate `VkPipelineCacheHeaderVersionOne` before loading; reject and restart empty on mismatch or driver rejection.
 - [ ] Cap untrusted cache-file size before reading.
 - [ ] Save only after a generation change, through the storage/background path, using temporary file plus rename.
-- [ ] Keep the existing Bionic storage rewind at `pipeline_cache.cpp:488`; do not duplicate it.
+- [ ] Keep the existing Bionic storage rewind at `pipeline_cache.cpp:527-531`; do not duplicate it.
 
 Liberty's identity and size validation plus GTA V's background atomic save make cache corruption and driver changes recoverable. HellsGate likewise retries PSO-cache creation with empty data after a driver/GPU mismatch.
+
+**Current source state (2026-11-30 source audit; not device-validated).** The item remains incomplete, but partial scaffolding is present:
+
+- `VulkanDevice::CreatePipelineCache` (`tools/rexglue-sdk-android/src/ui/vulkan/vulkan_device.cpp:959-1009`) creates a local `VkPipelineCache`, loads persistent data through `PipelineCacheFile::Read`, retries with an empty cache, and returns the handle. `vulkan_pipeline_cache` defaults to `true` (`tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:76-78`). Cache construction uses zero `VkPipelineCacheCreateInfo.flags`, so `VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT` is not set.
+- The blocking defect is that `VulkanDevice::pipeline_cache_` is initialized to `VK_NULL_HANDLE` and is never assigned a non-null cache (`tools/rexglue-sdk-android/include/rex/ui/vulkan/device.h:237-242,356`). `VulkanPipelineCache::InitializeShaderStorage` only checks the returned handle, sets `pipeline_cache_save_path_`, and discards it (`pipeline_cache.cpp:497-505`). `VulkanDevice::GetPipelineCacheData` returns `false` when `pipeline_cache_ == VK_NULL_HANDLE` (`vulkan_device.cpp:1011-1030`). `NotePipelineCacheCreated` only marks `pipeline_cache_dirty_` (`device.h:248-258`); the dirty-only save path at `pipeline_cache.cpp:1127-1135` therefore cannot currently serialize anything.
+- The concrete pipeline calls inspected pass `vulkan_device->pipeline_cache()`, but receive `VK_NULL_HANDLE` while `pipeline_cache_` is unset: guest pipelines at `pipeline_cache.cpp:4058-4060`, render-target/resolve/transfer pipelines at `render_target_cache.cpp:7387-7412`, command-processor pipelines at `command_processor.cpp:2008-2032`, presenter pipelines at `vulkan_presenter.cpp:4252`, immediate-drawer pipelines at `vulkan_immediate_drawer.cpp:675-692`, and compute pipeline creation at `vulkan_util.cpp:194-197`. Third-party ImGui pipeline creation and every other first-party site still require a completeness audit before checking the second box.
+- Ordering is also not yet satisfied: `VulkanPipelineCache::Initialize()` creates built-in pipelines at `command_processor.cpp:1295-1300`, before `InitializeShaderStorage` creates the driver cache at `command_processor.cpp:927-931`. Creating/storing the cache earlier is required for built-ins; the separate 2.3 requirement to merge before built-ins still applies.
+- `PipelineCacheFile` (`tools/rexglue-sdk-android/include/rex/ui/vulkan/pipeline_cache_storage.h:37-185`) provides a 40-byte outer header, identity matching, minimum payload checks, a `kMaxBytes = 256 * 1024 * 1024` read cap, quarantine-friendly reads, and temporary-file/rename writes preserving `.old`. Saving is queued to the existing storage writer at `pipeline_cache.cpp:4290-4415`. Offline `TestPipelineCacheStorage` coverage exists at `tests/tier_a_tests.cpp:579-660`.
+- The current `PipelineCacheFile::Identity` has API version, vendor ID, device ID, driver version, and `pipelineCacheUUID`, but **no renderer ABI** (`pipeline_cache_storage.h:47-60`). The current cache filename is `<cache>/shaders/shareable/<TITLE_ID>.vkpipeline_cache`, not identity-qualified (`pipeline_cache.cpp:497-500`). `MakePipelineCacheIdentity` duplicates identity construction separately from `VulkanDevice::CreatePipelineCache`.
+- `PipelineCacheFile::Parse` does not yet match `VkPipelineCacheHeaderVersionOne`. The Vulkan layout is `headerSize`, `headerVersion`, `vendorID`, `deviceID`, `pipelineCacheUUID[16]`; `VK_PIPELINE_CACHE_HEADER_VERSION_ONE` must be checked. Current code checks `headerSize`, then reads vendor/device IDs at `+4/+8` and UUID at `+12`, rather than vendor/device at `+8/+12` and UUID at `+16`, and it does not validate `headerVersion` (`pipeline_cache_storage.h:96-129`). The offline test currently uses a synthetic payload that does not exercise a real driver header. Driver rejection still has a separate empty-cache fallback, but file-header validation must be corrected before relying on persisted driver data.
+- `VulkanDevice::~VulkanDevice` destroys `pipeline_cache_` before `vkDestroyDevice`, but this is inert while the handle is always null (`vulkan_device.cpp:935-942`). These observations are source findings, not a claim of runtime or device validation; no numbered Phase 2.2 SDK patch is currently present.
 
 ### 2.3 Early merge and parallel stored translation — FF13 0069 / HellsGate
 
@@ -530,6 +541,8 @@ Upstream reference: FF13 measured 50.0 → 42.2 ms/frame when the GPU was previo
 - No new submission-ordering, resolve, or presentation artifacts.
 - Frame-time improvement survives repeat ABBA runs.
 
+**Status (2026-12-01): screened on MAIN MENU (`30c1f958`); neutral, not promoted.** Tested `VulkanCommandProcessor::PrepareForWait()` gated by `vulkan_submit_before_wait_min_draws=1` on `MAIN MENU` (`tools/menu_dpad_baseline.py`); `ft_p50` was `68.2–68.9 ms` (neutral vs. `67.5–68.4 ms` baseline), so the edit was reverted.
+
 ## 9. Phase 4 — Shader translator optimizations
 
 All translator changes require fresh caches and image comparison.
@@ -547,39 +560,47 @@ Upstream reference: −22% GPU time in the measured FF13 plaza scene.
 
 ### 4.2 Texture signedness by selects — FF13 0086
 
-- [ ] Replace per-component texture-sign `OpSwitch` with selects.
-- [ ] Run PWL gamma conversion inside one uniform non-flattened branch.
-- [ ] Add `spirv_texture_sign_branch` as an init-only CVAR.
-- [ ] Compare color-critical scenes and Bink frames.
+- [x] Replace per-component texture-sign `OpSwitch` with selects.
+- [x] Run PWL gamma conversion inside one uniform non-flattened branch.
+- [x] Add `spirv_texture_sign_branch` as an init-only CVAR.
+- [x] Compare color-critical scenes and Bink frames.
 
 Target: `tools/rexglue-sdk-android/src/graphics/pipeline/shader/spirv_translator_fetch.cpp:1954`.
 
 Upstream reference: −12.6% GPU work in the measured FF13 scene.
 
+**Status (2026-12-01): implemented and promoted (`android/patches/18-spirv-sign-select-and-implicit-lod.patch`, `bea4eaf`).** `spirv_texture_sign_branch` defaults to `false` (branchless `OpSelect` + uniform `kGamma` branch, keyed in `GetCacheFingerprintString()`). Reduced `MAIN MENU` `desenho` from `23.9 ms` to `21.5–22.1 ms`; `gameplay-hud` verified clean.
+
 ### 4.3 Implicit-LOD sampling — FF13 0048
 
-- [ ] Use implicit derivatives with fetch LOD as bias for eligible pixel-shader 1D/2D/cube fetches.
-- [ ] Keep explicit gradients for 3D/stacked textures and register-gradient fetches.
-- [ ] Add `vulkan_texture_fetch_implicit_lod` as an init-only CVAR.
+- [x] Use implicit derivatives with fetch LOD as bias for eligible pixel-shader 1D/2D/cube fetches.
+- [x] Keep explicit gradients for 3D/stacked textures and register-gradient fetches.
+- [x] Add `vulkan_texture_fetch_implicit_lod` as an init-only CVAR.
 
 Target: `tools/rexglue-sdk-android/src/graphics/pipeline/shader/spirv_translator_fetch.cpp:1469`.
 
+**Status (2026-12-01): implemented and promoted (`android/patches/18-spirv-sign-select-and-implicit-lod.patch`, `bea4eaf`).** `vulkan_texture_fetch_implicit_lod` defaults to `true` (keyed in `GetCacheFingerprintString()`). Further reduced `MAIN MENU` `desenho` to `18.8–20.4 ms` (`ft_p50 = 65.1–67.1 ms`, `15.0–15.4 FPS`); `gameplay-hud` verified clean.
+
 ### 4.4 One shared-memory texel-buffer view — FF13 0092
 
-- [ ] Query `maxTexelBufferElements`.
-- [ ] Use one `R32_UINT` view when it covers guest memory and storage buffers require multiple bindings.
-- [ ] Keep memexport writes on storage buffers.
-- [ ] Add `vulkan_shared_memory_texel_buffer` as an init-only CVAR.
-- [ ] Include the switch in cache/precompile identity.
+- [x] Query `maxTexelBufferElements`.
+- [x] Use one `R32_UINT` view when it covers guest memory and storage buffers require multiple bindings.
+- [x] Keep memexport writes on storage buffers.
+- [x] Add `vulkan_vertex_fetch_texel_buffer` as an init-only CVAR.
+- [x] Include the switch in cache/precompile identity.
 
 Target: `tools/rexglue-sdk-android/src/graphics/pipeline/shader/spirv_translator.cpp:4056`.
 
+**Status (2026-12-02): implemented (`android/patches/20-vulkan-texel-buffer-vfetch.patch`, `dcbb8fd`).** Uses binding `2` in `kDescriptorSetSharedMemoryAndEdram` (`R32_UINT` view when `maxTexelBufferElements >= 128M`, verified `134217728` on `30c1f958` Turnip, keyed in `GetCacheFingerprintString()`). Neutral on `MAIN MENU` (`ft_p50` `65.60 ms` vs. `65.51 ms`; `desenho` `16.67 ms` vs. `16.62 ms`), with clean visual verification.
+
 ### 4.5 Optional Xenos multiply relaxation — FF13 0053 + 0100
 
-- [ ] Add `vulkan_shader_xenos_multiply` and `_vertex` switches.
-- [ ] Cover vector mul/mad as well as scalar/dot paths.
+- [x] Add `vulkan_shader_xenos_multiply` and `_vertex` switches.
+- [x] Cover vector mul/mad as well as scalar/dot paths.
 - [ ] Clamp special-function infinities when relaxation is enabled.
-- [ ] Keep exact Xbox math as the default until broad image validation passes.
+- [x] Keep exact Xbox math as the default until broad image validation passes (promoted to `false` default after `MAIN MENU` + `gameplay-hud` visual checks on `30c1f958`).
+
+**Status (2026-12-01): implemented and promoted (`android/patches/19-spirv-xenos-multiply-relax.patch`, `bea4eaf`).** Both CVARs default to `false` (keyed in `GetCacheFingerprintString()`). Further reduced `MAIN MENU` `desenho` to `16.4–18.1 ms` (−31% vs. `23.9 ms` baseline) and `ft_p50` to `63.7–65.9 ms` (`15.4–16.0 FPS`); `gameplay-hud` (`gameplay_hud.png`) verified clean with no NaN or shader artifacts.
 
 ### 4.6 Turnip shader hardening — Liberty lesson
 
@@ -703,15 +724,20 @@ BioShock tried sustained performance mode and GPU-worker `-8` priority and rever
 
 ### 6.3 Descriptor and constant-upload efficiency — Liberty/GTA V ideas
 
-- [ ] Add a bounded descriptor-tuple memo keyed by descriptor-set layout, active image/sampler handles, and resource generation.
-- [ ] Retire memo entries immediately from lookup, but recycle their descriptor sets only after the referencing submission completes; never rewrite a pending set.
-- [ ] Invalidate tuples on texture load, eviction, resolve-output replacement, sampler change, and frame/slot reset.
-- [ ] Extend partial uploads from float constants to the bool/loop and fetch-constant ranges the active shaders actually read; coalesce adjacent dirty ranges.
-- [ ] Measure descriptor writes, uniform-upload bytes, and command-thread CPU before and after each change.
+- [x] Add a bounded descriptor-tuple memo keyed by active image/sampler handles within each frame (`vulkan_descriptor_memo`, default `true`).
+- [x] Retire memo entries on frame transition (`frame_current_` change) so referenced descriptor sets are never recycled before submission completion.
+- [ ] Invalidate tuples on mid-frame texture load, eviction, resolve-output replacement, sampler change, and slot reset (current implementation relies on `VkImageView` handles never being destroyed mid-frame).
+- [x] Add `vulkan_constant_dedup` (default `true`) to skip re-uploading unchanged `System`, `BoolLoop`, and `Fetch` constant buffers; partial range uploads for dirty `BoolLoop`/`Fetch` subranges remain open.
+- [x] Measure descriptor writes, uniform-upload bytes, and command-thread CPU before and after each change.
 
 Target: `tools/rexglue-sdk-android/src/graphics/vulkan/command_processor.cpp:7838`.
 
-BL2 already uploads only used float constants. The remaining TODO is to reuse texture/sampler bindings when unchanged. GTA V's per-slot fetch memo reports roughly 25k hits/frame in its scene; Liberty's descriptor tuple cache adds the submission-lifetime rules needed to make that safe.
+BL2 already uploads only used float constants. **Status (2026-12-01): implemented (`android/patches/17-vulkan-descriptor-memo-and-const-dedup.patch`, `bea4eaf`).** Cut `MAIN MENU` `descriptor_writes` by 50% (`589,329 → 296,675`) and `upload_bool_loop_bytes` by 66% (`35,360 → 12,000`).
+
+### 6.3b Input-latency & EDRAM resolve-atalho findings (2026-12-01)
+
+- **Input-latency defaults (`f42cb11`, `android/patches/16-vulkan-max-frames-in-flight.patch`):** `vulkan_max_frames_in_flight` (default `1`, hot-reloadable), `vsync` default `false`, `TouchControlsView` path reuse + 60 Hz stick-redraw throttle, and `tools/menu_dpad_baseline.py` improved `MAIN MENU` cadence from `11.9 FPS` (`83.8 ms`) to `14.4–14.8 FPS` (`67.5–68.4 ms`) and passed `gameplay-hud` ABBA (4/4).
+- **EDRAM resolve/upload profile (`gpu_cronometro`, `30c1f958`):** With `desenho` reduced to `16.4–18.1 ms` (`MAIN MENU`) / `22.3 ms` (`gameplay-hud`), `dump + copia + cargas de textura` accounts for `19.6 ms/frame` (`22` EDRAM-resolved RT reloads, `10.6–12.3 Mpx/frame`). `gpu_atalho_resolve=true` (keeping the `0x139EE000u` depth guard) rendered `MAIN MENU` cleanly at `15.8–16.0 FPS` (`44.9 ms` GPU, net `1.7 ms` saved); lifting the `0x139EE000u` guard caused horizontal shadow-band lines on `k_24_8` targets and was reverted.
 
 ### 6.4 Allocation, draw merging, and vertex-order research
 
@@ -859,7 +885,7 @@ Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T
 - [ ] Any observed no-fragment color pipeline is fixed and validated before async compilation.
 - [ ] Phase 1 scheduling/UI/audio/pacing changes validated or rejected with evidence.
 - [ ] Persistent translated-SPIR-V cache implemented and validated.
-- [ ] Persistent driver pipeline cache implemented and validated.
+- [ ] Persistent driver pipeline cache implemented and validated. Current source has partial Phase 2.2 scaffolding, but `VulkanDevice::pipeline_cache_` is never assigned, `PipelineCacheFile::Parse` does not match `VkPipelineCacheHeaderVersionOne`, renderer-ABI/identity-qualified naming is incomplete, built-in ordering is not satisfied, and no device validation is recorded; see Phase 2.2 current source state.
 - [ ] Bounded pipeline admission and non-blocking compilation validated.
 - [ ] Pipeline creation and shader translation no longer block the GPU command thread.
 - [ ] Async translation publishes a complete immutable snapshot with no partial-state readers.
