@@ -406,13 +406,15 @@ BL2 currently persists guest ucode (`.xsh`) and pipeline descriptions (`.vk.xpso
 
 ### 2.3 Early merge and parallel stored translation — FF13 0069 / HellsGate
 
-- [ ] Merge the driver cache before built-in pipelines are created.
-- [ ] Load cached SPIR-V first; translate only misses.
-- [ ] Translate stored shader modifications on worker threads, one shader with all its modifications per work item.
-- [ ] Use one translator per worker or protect shared binding maps with a mutex.
-- [ ] Add setup-stage timing logs for cache load, translation, shader-module creation, and pipeline creation.
+- [x] Merge the driver cache before built-in pipelines are created (Phase 2.2 creates/loads `VkPipelineCache` in `VulkanProvider::Create` before presenter/built-in pipelines).
+- [x] Load cached SPIR-V first; translate only misses.
+- [x] Translate stored shader modifications on worker threads, one shader with all its modifications per work item.
+- [x] Use one translator per worker and protect shared binding-layout/cache structures with a mutex.
+- [x] Add setup-stage timing logs for cache load, translation, shader-module creation, and pipeline creation.
 
 Target: `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:449`.
+
+**Status (2026-12-02): implemented and device-verified (`android/patches/22-vulkan-parallel-stored-translation.patch`).** Grouped stored modifications per shader across `translation_workers=8` with per-worker `SpirvShaderTranslator` instances. On `30c1f958` (`1,023` stored shader modifications / `1,023` pipelines): warm `.vkspv` load `105.41 ms`, `stored_translation_ms=51.95 ms` (`1,023` hits, `0` misses), `VkShaderModule_ms=74.04 ms`, `creation_ms=25.31 ms`; cold `.vkspv` miss `stored_translation_ms=350.92 ms` (down from ~1.1 s serial), `VkShaderModule_ms=79.33 ms`, `creation_ms=23.63 ms`, `failures=0`, `MAIN MENU` verified clean.
 
 ### 2.4 Never compile on the GPU thread — FF13 0071 plus Liberty admission control
 

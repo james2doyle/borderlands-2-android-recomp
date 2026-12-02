@@ -1,0 +1,283 @@
+--- a/include/rex/graphics/vulkan/pipeline_cache.h
++++ b/include/rex/graphics/vulkan/pipeline_cache.h
+@@ -340,7 +340,9 @@
+ 
+   // Can be called from multiple threads.
+   bool TranslateAnalyzedShader(SpirvShaderTranslator& translator,
+-                               VulkanShader::VulkanTranslation& translation);
++                               VulkanShader::VulkanTranslation& translation,
++                               std::atomic<uint64_t>* shader_module_time_ns = nullptr,
++                               std::atomic<uint64_t>* binding_layout_time_ns = nullptr);
+ 
+   void WritePipelineRenderTargetDescription(reg::RB_BLENDCONTROL blend_control, uint32_t write_mask,
+                                             PipelineRenderTarget& render_target_out) const;
+--- a/src/graphics/vulkan/pipeline_cache.cpp
++++ b/src/graphics/vulkan/pipeline_cache.cpp
+@@ -482,6 +482,9 @@
+     startup_loading_ = false;
+   }
+ 
++  // The device cache has already been loaded by VulkanProvider::Create; it is
++  // active before built-in pipeline creation and remains active during preload.
++
+   auto shader_storage_root = cache_root / "shaders";
+   auto shader_storage_shareable_root = shader_storage_root / "shareable";
+   if (!std::filesystem::exists(shader_storage_shareable_root)) {
+@@ -515,6 +518,7 @@
+ 
+   // Initialize the pipeline storage stream - read pipeline descriptions and
+   // collect used shader modifications to translate.
++  const auto pipeline_storage_load_start = std::chrono::steady_clock::now();
+   std::vector<PipelineStoredDescription> pipeline_stored_descriptions;
+   // <Shader hash, modification bits>.
+   std::set<std::pair<uint64_t, uint64_t>> shader_translations_needed;
+@@ -645,6 +649,11 @@
+   }
+ 
+   // Initialize the Xenos shader storage stream.
++  const double pipeline_storage_load_ms = std::chrono::duration<double, std::milli>(
++                                              std::chrono::steady_clock::now() -
++                                              pipeline_storage_load_start)
++                                              .count();
++  const auto shader_storage_load_start = std::chrono::steady_clock::now();
+   auto shader_storage_file_path =
+       shader_storage_shareable_root / fmt::format("{:08X}.xsh", title_id);
+   shader_storage_file_ = rex::filesystem::OpenFile(shader_storage_file_path, "a+b");
+@@ -789,6 +798,9 @@
+   // Persistent translated-SPIR-V cache. It is read after the shaders are
+   // loaded (the keys are ucode hashes) and before any translation, so a warm
+   // start can skip the translator entirely.
++  const double xsh_load_ms = std::chrono::duration<double, std::milli>(
++                                 std::chrono::steady_clock::now() - shader_storage_load_start)
++                                 .count();
+   const auto spirv_cache_file_path =
+       shader_storage_shareable_root / fmt::format("{:08X}.vkspv", title_id);
+   const std::string spirv_cache_fingerprint_string =
+@@ -803,9 +815,10 @@
+   // appending records. Append mode would send every header write to EOF.
+   spirv_cache_file_ = rex::filesystem::OpenFile(
+       spirv_cache_file_path, spirv_cache_exists ? "r+b" : "w+b");
++  double spirv_cache_load_ms = 0.0;
++  const auto spirv_cache_load_start = std::chrono::steady_clock::now();
+   if (spirv_cache_file_) {
+     rex::filesystem::Seek(spirv_cache_file_, 0, SEEK_SET);
+-    const auto spirv_cache_load_start = std::chrono::steady_clock::now();
+     auto reset_spirv_cache = [&]() {
+       fclose(spirv_cache_file_);
+       spirv_cache_file_ = nullptr;
+@@ -865,32 +878,112 @@
+       }
+     }
+   }
++  spirv_cache_load_ms = std::chrono::duration<double, std::milli>(
++                            std::chrono::steady_clock::now() - spirv_cache_load_start)
++                            .count();
+ 
+-  // Translate shader modifications needed for stored pipelines.
++  // Translate shader modifications needed for stored pipelines. Group by shader
++  // so analysis and translation-object access for a shader stay on one worker.
+   rex::core::GetPerformanceBaseline().Set(
+       rex::core::PerformanceMetric::kShaderTranslationsNeeded,
+       shader_translations_needed.size());
+-  for (const std::pair<uint64_t, uint64_t>& translation_needed : shader_translations_needed) {
+-    auto shader_it = shaders_.find(translation_needed.first);
++  struct ShaderTranslationWork {
++    VulkanShader* shader;
++    std::vector<uint64_t> modifications;
++  };
++  std::vector<ShaderTranslationWork> shader_translation_work;
++  std::map<uint64_t, size_t> shader_work_indices;
++  for (const auto& [shader_hash, modification] : shader_translations_needed) {
++    auto shader_it = shaders_.find(shader_hash);
+     if (shader_it == shaders_.end()) {
+       continue;
+     }
+-    auto* shader = shader_it->second;
+-    if (!shader->is_ucode_analyzed()) {
+-      shader->AnalyzeUcode(ucode_disasm_buffer_);
+-    }
+-    bool translation_is_new = false;
+-    auto* translation = static_cast<VulkanShader::VulkanTranslation*>(
+-        shader->GetOrCreateTranslation(translation_needed.second, &translation_is_new));
+-    if (!translation->is_translated() &&
+-        !TranslateAnalyzedShader(*shader_translator_, *translation)) {
+-      if (translation_is_new) {
+-        shader->DestroyTranslation(translation_needed.second);
++    auto [work_it, inserted] =
++        shader_work_indices.emplace(shader_hash, shader_translation_work.size());
++    if (inserted) {
++      shader_translation_work.push_back({shader_it->second, {}});
++    }
++    shader_translation_work[work_it->second].modifications.push_back(modification);
++  }
++
++  const auto stored_translation_start = std::chrono::steady_clock::now();
++  std::atomic<size_t> next_shader_work{0};
++  std::atomic<uint64_t> shader_module_time_ns{0};
++  std::atomic<uint64_t> binding_layout_time_ns{0};
++  std::atomic<size_t> stored_translation_failures{0};
++  const size_t translation_worker_count = std::min(
++      shader_translation_work.size(),
++      size_t(std::max(rex::thread::logical_processor_count(), uint32_t(1))));
++  auto translation_worker = [this, &shader_translation_work, &next_shader_work,
++                             &shader_module_time_ns, &binding_layout_time_ns,
++                             &stored_translation_failures]() {
++    const ui::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
++    const bool edram_interlock =
++        render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
++    SpirvShaderTranslator translator(
++        SpirvShaderTranslator::Features(vulkan_device),
++        render_target_cache_.msaa_2x_attachments_supported(),
++        render_target_cache_.msaa_2x_no_attachments_supported(), edram_interlock,
++        render_target_cache_.draw_resolution_scale_x(),
++        render_target_cache_.draw_resolution_scale_y(), render_target_cache_.render_eighths_x(),
++        render_target_cache_.render_eighths_y());
++    string::StringBuffer disasm_buffer;
++    while (true) {
++      const size_t work_index = next_shader_work.fetch_add(1);
++      if (work_index >= shader_translation_work.size()) {
++        break;
++      }
++      ShaderTranslationWork& work = shader_translation_work[work_index];
++      VulkanShader& shader = *work.shader;
++      if (!shader.is_ucode_analyzed()) {
++        shader.AnalyzeUcode(disasm_buffer);
++      }
++      for (uint64_t modification : work.modifications) {
++        bool translation_is_new = false;
++        auto* translation = static_cast<VulkanShader::VulkanTranslation*>(
++            shader.GetOrCreateTranslation(modification, &translation_is_new));
++        if (!translation->is_translated() &&
++            !TranslateAnalyzedShader(translator, *translation, &shader_module_time_ns,
++                                     &binding_layout_time_ns)) {
++          if (translation_is_new) {
++            shader.DestroyTranslation(modification);
++          }
++          stored_translation_failures.fetch_add(1);
++        }
+       }
+     }
+-  }
++  };
++  if (translation_worker_count == 1) {
++    translation_worker();
++  } else if (translation_worker_count > 1) {
++    std::vector<std::unique_ptr<rex::thread::Thread>> translation_threads;
++    translation_threads.reserve(translation_worker_count);
++    for (size_t i = 0; i < translation_worker_count; ++i) {
++      auto thread = rex::thread::Thread::Create({}, translation_worker);
++      assert_not_null(thread);
++      thread->set_name("Vulkan Shader Storage");
++      translation_threads.push_back(std::move(thread));
++    }
++    for (const auto& thread : translation_threads) {
++      rex::thread::Wait(thread.get(), false);
++    }
++  }
++  const double stored_translation_ms = std::chrono::duration<double, std::milli>(
++                                           std::chrono::steady_clock::now() - stored_translation_start)
++                                           .count();
++  const double shader_module_ms = double(shader_module_time_ns.load()) / 1.0e6;
++  const double binding_layout_ms = double(binding_layout_time_ns.load()) / 1.0e6;
++  REXGPU_INFO(
++      "VulkanPipelineCache: startup setup .xsh_load_ms={:.2f} .vk.xpso_load_ms={:.2f} "
++      ".vkspv_load_ms={:.2f} stored_translation_ms={:.2f} VkShaderModule_ms={:.2f} "
++      "binding_layout_prep_ms={:.2f} translation_workers={} shader_modifications={} failures={}",
++      xsh_load_ms, pipeline_storage_load_ms,
++      spirv_cache_load_ms, stored_translation_ms, shader_module_ms, binding_layout_ms,
++      translation_worker_count, shader_translations_needed.size(),
++      stored_translation_failures.load());
+ 
+-  // Create the pipelines.
++  double stored_pipeline_prepare_ms = 0.0;
++  const auto stored_pipeline_prepare_start = std::chrono::steady_clock::now();
+   std::vector<PipelineCreationArguments> pipeline_creations;
+   pipeline_creations.reserve(pipeline_stored_descriptions.size());
+   for (const PipelineStoredDescription& pipeline_stored_description :
+@@ -925,6 +1018,11 @@
+         bound_rts, shader_writes_color_targets, shader_writes_depth);
+     pipeline_creations.push_back(creation_arguments);
+   }
++  stored_pipeline_prepare_ms = std::chrono::duration<double, std::milli>(
++                                  std::chrono::steady_clock::now() - stored_pipeline_prepare_start)
++                                  .count();
++  REXGPU_INFO("VulkanPipelineCache: stored pipeline prep_ms={:.2f} requested={}",
++              stored_pipeline_prepare_ms, pipeline_creations.size());
+ 
+   if (!pipeline_creations.empty()) {
+     const auto startup_creation_start = std::chrono::steady_clock::now();
+@@ -998,6 +1096,14 @@
+ 
+     REXGPU_INFO("Created {} graphics pipelines from Vulkan storage ({} requested)",
+                 created_pipeline_count.load(), pipeline_creations.size());
++    REXGPU_INFO(
++        "VulkanPipelineCache: stored pipeline creation_ms={:.2f} prep_ms={:.2f} requested={} "
++        "created={} threads={}",
++        std::chrono::duration<double, std::milli>(
++            std::chrono::steady_clock::now() - startup_creation_start)
++            .count(),
++        stored_pipeline_prepare_ms, pipeline_creations.size(), created_pipeline_count.load(),
++        creation_thread_count);
+     if (REXCVAR_GET(vulkan_pipeline_pressure_log)) {
+       const double elapsed_ms = std::chrono::duration<double, std::milli>(
+                                     std::chrono::steady_clock::now() - startup_creation_start)
+@@ -1625,9 +1731,30 @@
+   }
+ }
+ 
+-bool VulkanPipelineCache::TranslateAnalyzedShader(SpirvShaderTranslator& translator,
+-                                                  VulkanShader::VulkanTranslation& translation) {
++bool VulkanPipelineCache::TranslateAnalyzedShader(
++    SpirvShaderTranslator& translator, VulkanShader::VulkanTranslation& translation,
++    std::atomic<uint64_t>* shader_module_time_ns,
++    std::atomic<uint64_t>* binding_layout_time_ns) {
+   VulkanShader& shader = static_cast<VulkanShader&>(translation.shader());
++  auto create_shader_module = [&]() {
++    const auto start = std::chrono::steady_clock::now();
++    const VkShaderModule module = translation.GetOrCreateShaderModule();
++    if (shader_module_time_ns) {
++      shader_module_time_ns->fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                                                    std::chrono::steady_clock::now() - start)
++                                                    .count()));
++    }
++    return module;
++  };
++  auto setup_binding_layout = [&]() {
++    const auto start = std::chrono::steady_clock::now();
++    SetupShaderBindingLayout(shader);
++    if (binding_layout_time_ns) {
++      binding_layout_time_ns->fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                                                    std::chrono::steady_clock::now() - start)
++                                                    .count()));
++    }
++  };
+ 
+   if (!translation.is_translated()) {
+     const auto key = std::make_pair(shader.ucode_data_hash(), translation.modification());
+@@ -1644,8 +1771,8 @@
+         }
+       }
+     }
+-    if (cache_hit && translation.GetOrCreateShaderModule() != VK_NULL_HANDLE) {
+-      SetupShaderBindingLayout(shader);
++    if (cache_hit && create_shader_module() != VK_NULL_HANDLE) {
++      setup_binding_layout();
+       translation.MarkBackendReady();
+       rex::core::GetPerformanceBaseline().Add(
+           rex::core::PerformanceMetric::kShaderSpirvCacheHits);
+@@ -1669,13 +1796,13 @@
+                   shader.ucode_data_hash());
+       return false;
+     }
+-    if (translation.GetOrCreateShaderModule() == VK_NULL_HANDLE) {
++    if (create_shader_module() == VK_NULL_HANDLE) {
+       return false;
+     }
+   }
+ 
+   // Set up the texture binding layout.
+-  SetupShaderBindingLayout(shader);
++  setup_binding_layout();
+ 
+   translation.MarkBackendReady();
+   StoreSpirvCacheRecord(shader, translation);
