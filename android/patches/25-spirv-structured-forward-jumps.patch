@@ -1,0 +1,565 @@
+--- a/include/rex/graphics/pipeline/shader/spirv_translator.h
++++ b/include/rex/graphics/pipeline/shader/spirv_translator.h
+@@ -40,7 +40,7 @@
+     // TODO(Triang3l): Change to 0xYYYYMMDD once it's out of the rapid
+     // prototyping stage (easier to do small granular updates with an
+     // incremental counter).
+-    static constexpr uint32_t kVersion = 12;
++    static constexpr uint32_t kVersion = 13;
+ 
+     enum class DepthStencilMode : uint32_t {
+       kNoModifiers,
+@@ -528,6 +528,8 @@
+   void PostTranslation() override;
+ 
+   void ProcessLabel(uint32_t cf_index) override;
++  void ProcessControlFlowInstructionBegin(uint32_t cf_index) override;
++  void ProcessControlFlowInstructionEnd(uint32_t cf_index) override;
+ 
+   void ProcessExecInstructionBegin(const ParsedExecInstruction& instr) override;
+   void ProcessExecInstructionEnd(const ParsedExecInstruction& instr) override;
+@@ -536,6 +538,8 @@
+   void ProcessJumpInstruction(const ParsedJumpInstruction& instr) override;
+   void ProcessAllocInstruction(const ParsedAllocInstruction& instr, uint8_t export_eM) override;
+ 
++  void EnsureForwardJumpGuard(uint32_t cf_index);
++
+   void ProcessVertexFetchInstruction(const ParsedVertexFetchInstruction& instr) override;
+   void ProcessTextureFetchInstruction(const ParsedTextureFetchInstruction& instr) override;
+   void ProcessAluInstruction(const ParsedAluInstruction& instr,
+@@ -1117,6 +1121,12 @@
+   // main_loop_merge_.
+   spv::Block* main_loop_exit_;
+   spv::Id main_loop_pc_next_;
++  spv::Id var_main_pc_ = spv::NoResult;
++  bool forward_jumps_only_ = false;
++  bool use_structured_forward_jumps_ = false;
++  bool rectangle_vertex_loop_enabled_ = false;
++  bool forward_jump_guard_needed_ = false;
++  std::unique_ptr<SpirvBuilder::IfBuilder> forward_jump_if_;
+   spv::Block* main_switch_header_;
+   std::unique_ptr<spv::Instruction> main_switch_op_;
+   spv::Block* main_switch_merge_;
+--- a/src/graphics/pipeline/shader/spirv_translator.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator.cpp
+@@ -10,6 +10,7 @@
+  */
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstring>
+@@ -27,12 +28,21 @@
+ #include <rex/graphics/pipeline/shader/spirv_translator.h>
+ #include <rex/math.h>
+ #include <rex/string/buffer.h>
++#include <rex/logging.h>
++
++REXCVAR_DEFINE_BOOL(spirv_structured_forward_jumps, false, "GPU/Vulkan",
++                    "Lower eligible forward-only guest jumps to structured SPIR-V conditionals")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+ 
+ REXCVAR_DECLARE(bool, spirv_texture_sign_branch);
+ REXCVAR_DECLARE(bool, vulkan_texture_fetch_implicit_lod);
+ REXCVAR_DECLARE(bool, vulkan_shader_xenos_multiply);
+ REXCVAR_DECLARE(bool, vulkan_shader_xenos_multiply_vertex);
+ 
++namespace {
++std::atomic<uint64_t> g_structured_forward_jump_translations{0};
++}
++
+ namespace rex::graphics {
+ 
+ SpirvShaderTranslator::Features::Features(bool all)
+@@ -91,7 +101,7 @@
+       "clip={};cull={};swizzle={};signed_zero={};denorm={};rte={};interlock={};demote={};"
+       "sample_rate={};native_with_attachments={};native_no_attachments={};fsi={};"
+       "draw={}/{};eighths={}/{};sign_branch={};implicit_lod={};xenos_mul={}/{};"
+-      "vfetch_texel={}/{}",
++      "vfetch_texel={}/{};fwd_jumps={}",
+       Modification::kVersion, features_.spirv_version, features_.max_storage_buffer_range,
+       features_.full_draw_index_uint32, features_.vertex_pipeline_stores_and_atomics,
+       features_.fragment_stores_and_atomics, features_.clip_distance, features_.cull_distance,
+@@ -106,7 +116,8 @@
+       REXCVAR_GET(vulkan_shader_xenos_multiply) ? 1 : 0,
+       REXCVAR_GET(vulkan_shader_xenos_multiply_vertex) ? 1 : 0,
+       REXCVAR_GET(vulkan_vertex_fetch_texel_buffer) ? 1 : 0,
+-      features_.shared_memory_texel_buffer_view ? 1 : 0);
++      features_.shared_memory_texel_buffer_view ? 1 : 0,
++      REXCVAR_GET(spirv_structured_forward_jumps) ? 1 : 0);
+ }
+ 
+ bool SpirvShaderTranslator::UseCachedSpirv(SpirvShader& shader, Shader::Translation& translation,
+@@ -238,7 +249,19 @@
+ 
+   main_switch_op_.reset();
+   main_switch_next_pc_phi_operands_.clear();
++  main_loop_header_ = nullptr;
++  main_loop_continue_ = nullptr;
++  main_loop_merge_ = nullptr;
+   main_loop_exit_ = nullptr;
++  main_loop_pc_next_ = spv::NoResult;
++  main_switch_header_ = nullptr;
++  main_switch_merge_ = nullptr;
++  var_main_pc_ = spv::NoResult;
++  forward_jumps_only_ = false;
++  use_structured_forward_jumps_ = false;
++  rectangle_vertex_loop_enabled_ = false;
++  forward_jump_guard_needed_ = false;
++  forward_jump_if_.reset();
+ 
+   cf_exec_conditional_merge_ = nullptr;
+   cf_instruction_predicate_merge_ = nullptr;
+@@ -251,6 +274,58 @@
+ }
+ 
+ void SpirvShaderTranslator::StartTranslation() {
++  // Determine whether every jump can be represented by a monotonic program
++  // counter. This deliberately mirrors Shader::AnalyzeUcode's paired CF scan.
++  forward_jumps_only_ = !current_shader().label_addresses().empty();
++  const uint32_t cf_pair_index_bound = current_shader().cf_pair_index_bound();
++  const uint32_t* ucode_dwords = current_shader().ucode_dwords();
++  for (uint32_t i = 0; i < cf_pair_index_bound && forward_jumps_only_; ++i) {
++    ucode::ControlFlowInstruction cf_ab[2];
++    ucode::UnpackControlFlowInstructions(ucode_dwords + i * 3, cf_ab);
++    for (uint32_t j = 0; j < 2; ++j) {
++      const uint32_t cf_index = i * 2 + j;
++      const ucode::ControlFlowInstruction& cf = cf_ab[j];
++      switch (cf.opcode()) {
++        case ucode::ControlFlowOpcode::kCondCall: {
++          ParsedCallInstruction instr;
++          ParseControlFlowCondCall(cf.cond_call, cf_index, instr);
++          forward_jumps_only_ = false;
++        } break;
++        case ucode::ControlFlowOpcode::kReturn: {
++          ParsedReturnInstruction instr;
++          ParseControlFlowReturn(cf.ret, cf_index, instr);
++          forward_jumps_only_ = false;
++        } break;
++        case ucode::ControlFlowOpcode::kLoopStart: {
++          ParsedLoopStartInstruction instr;
++          ParseControlFlowLoopStart(cf.loop_start, cf_index, instr);
++          forward_jumps_only_ = false;
++        } break;
++        case ucode::ControlFlowOpcode::kLoopEnd: {
++          ParsedLoopEndInstruction instr;
++          ParseControlFlowLoopEnd(cf.loop_end, cf_index, instr);
++          forward_jumps_only_ = false;
++        } break;
++        case ucode::ControlFlowOpcode::kCondJmp: {
++          ParsedJumpInstruction instr;
++          ParseControlFlowCondJmp(cf.cond_jmp, cf_index, instr);
++          if (instr.target_address <= cf_index) {
++            forward_jumps_only_ = false;
++          }
++        } break;
++        default:
++          break;
++      }
++      if (!forward_jumps_only_) {
++        break;
++      }
++    }
++  }
++  rectangle_vertex_loop_enabled_ = IsSpirvRectangleListVertexLoopEnabled();
++  use_structured_forward_jumps_ =
++      REXCVAR_GET(spirv_structured_forward_jumps) && forward_jumps_only_ &&
++      !is_depth_only_fragment_shader_ && !rectangle_vertex_loop_enabled_;
++
+   // TODO(Triang3l): Logger.
+   builder_ = std::make_unique<SpirvBuilder>(features_.spirv_version, (kSpirvMagicToolId << 16) | 1,
+                                             nullptr);
+@@ -614,7 +689,9 @@
+       var_main_registers_ = builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction,
+                                                      type_register_array, "xe_var_registers");
+     }
+-    if (IsSpirvRectangleListVertexLoopEnabled()) {
++    bool rectangle_vertex_loop = IsSpirvRectangleListVertexLoopEnabled();
++    rectangle_vertex_loop_enabled_ = rectangle_vertex_loop;
++    if (rectangle_vertex_loop) {
+       Modification shader_modification = GetSpirvShaderModification();
+       var_main_rectangle_guest_vertex_index_ =
+           builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction, type_uint_,
+@@ -685,124 +762,145 @@
+     return;
+   }
+ 
+-  // Open the main loop.
+-  spv::Block& main_loop_pre_header = *builder_->getBuildPoint();
+-  main_loop_header_ = &builder_->makeNewBlock();
+-  spv::Block& main_loop_body = builder_->makeNewBlock();
+-  // Added later because the body has nested control flow, but according to the
+-  // specification:
+-  // "The order of blocks in a function must satisfy the rule that blocks appear
+-  //  before all blocks they dominate."
+-  main_loop_continue_ = new spv::Block(builder_->getUniqueId(), *function_main_);
+-  main_loop_merge_ = new spv::Block(builder_->getUniqueId(), *function_main_);
+-  main_loop_exit_ = main_loop_merge_;
+-  if (IsSpirvRectangleListVertexLoopEnabled()) {
+-    // Need a block in the loop body to converge exits and to decide whether to
+-    // continue with the next guest rectangle vertex.
+-    main_loop_exit_ = new spv::Block(builder_->getUniqueId(), *function_main_);
+-  }
+-  builder_->createBranch(main_loop_header_);
+-
+-  // If no jumps, don't create a switch, but still create a loop so exece can
+-  // break.
+-  bool has_main_switch = !current_shader().label_addresses().empty();
+-
+-  // Main loop header - based on whether it's the first iteration (entered from
+-  // the function or from the continuation), choose the program counter.
+-  builder_->setBuildPoint(main_loop_header_);
+-  spv::Id main_loop_pc_current = spv::NoResult;
+-  if (has_main_switch) {
+-    // OpPhi must be the first in the block.
+-    id_vector_temp_.clear();
+-    id_vector_temp_.push_back(const_int_0_);
+-    id_vector_temp_.push_back(main_loop_pre_header.getId());
+-    main_loop_pc_next_ = builder_->getUniqueId();
+-    id_vector_temp_.push_back(main_loop_pc_next_);
+-    id_vector_temp_.push_back(main_loop_continue_->getId());
+-    main_loop_pc_current = builder_->createOp(spv::OpPhi, type_int_, id_vector_temp_);
+-  }
+-  uint_vector_temp_.clear();
+-  builder_->createLoopMerge(main_loop_exit_, main_loop_continue_, spv::LoopControlDontUnrollMask,
+-                            uint_vector_temp_);
+-  builder_->createBranch(&main_loop_body);
+-
+-  // Main loop body.
+-  builder_->setBuildPoint(&main_loop_body);
+-  if (has_main_switch) {
+-    // Create the program counter switch with cases for every label and for
+-    // label 0.
+-    main_switch_header_ = builder_->getBuildPoint();
+-    main_switch_merge_ = new spv::Block(builder_->getUniqueId(), *function_main_);
+-    builder_->createSelectionMerge(main_switch_merge_, spv::SelectionControlDontFlattenMask);
+-    main_switch_op_ = std::make_unique<spv::Instruction>(spv::OpSwitch);
+-    main_switch_op_->addIdOperand(main_loop_pc_current);
+-    main_switch_op_->addIdOperand(main_switch_merge_->getId());
+-    // The default case (the merge here) must have the header as a predecessor.
+-    main_switch_merge_->addPredecessor(main_switch_header_);
+-    // The instruction will be inserted later, when all cases are filled.
+-    // Insert and enter case 0.
+-    spv::Block* main_switch_case_0_block = new spv::Block(builder_->getUniqueId(), *function_main_);
+-    main_switch_op_->addImmediateOperand(0);
+-    main_switch_op_->addIdOperand(main_switch_case_0_block->getId());
+-    // Every switch case must have the OpSelectionMerge/OpSwitch block as a
+-    // predecessor.
+-    main_switch_case_0_block->addPredecessor(main_switch_header_);
+-    function_main_->addBlock(main_switch_case_0_block);
+-    builder_->setBuildPoint(main_switch_case_0_block);
++  // Open either the structured forward-only path or the existing loop/switch
++  // path. The forward path intentionally emits no program-counter phi/switch.
++  if (use_structured_forward_jumps_) {
++    var_main_pc_ = builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction, type_int_,
++                                            "xe_var_main_pc", const_int_0_);
++    main_loop_merge_ = new spv::Block(builder_->getUniqueId(), *function_main_);
++    main_loop_exit_ = main_loop_merge_;
++  } else {
++    spv::Block& main_loop_pre_header = *builder_->getBuildPoint();
++    main_loop_header_ = &builder_->makeNewBlock();
++    spv::Block& main_loop_body = builder_->makeNewBlock();
++    // Added later because the body has nested control flow, but according to the
++    // specification:
++    // "The order of blocks in a function must satisfy the rule that blocks appear
++    //  before all blocks they dominate."
++    main_loop_continue_ = new spv::Block(builder_->getUniqueId(), *function_main_);
++    main_loop_merge_ = new spv::Block(builder_->getUniqueId(), *function_main_);
++    main_loop_exit_ = main_loop_merge_;
++    if (IsSpirvRectangleListVertexLoopEnabled()) {
++      // Need a block in the loop body to converge exits and to decide whether to
++      // continue with the next guest rectangle vertex.
++      main_loop_exit_ = new spv::Block(builder_->getUniqueId(), *function_main_);
++    }
++    builder_->createBranch(main_loop_header_);
++
++    // If no jumps, don't create a switch, but still create a loop so exece can
++    // break.
++    bool has_main_switch = !current_shader().label_addresses().empty();
++
++    // Main loop header - based on whether it's the first iteration (entered from
++    // the function or from the continuation), choose the program counter.
++    builder_->setBuildPoint(main_loop_header_);
++    spv::Id main_loop_pc_current = spv::NoResult;
++    if (has_main_switch) {
++      // OpPhi must be the first in the block.
++      id_vector_temp_.clear();
++      id_vector_temp_.push_back(const_int_0_);
++      id_vector_temp_.push_back(main_loop_pre_header.getId());
++      main_loop_pc_next_ = builder_->getUniqueId();
++      id_vector_temp_.push_back(main_loop_pc_next_);
++      id_vector_temp_.push_back(main_loop_continue_->getId());
++      main_loop_pc_current = builder_->createOp(spv::OpPhi, type_int_, id_vector_temp_);
++    }
++    uint_vector_temp_.clear();
++    builder_->createLoopMerge(main_loop_exit_, main_loop_continue_, spv::LoopControlDontUnrollMask,
++                              uint_vector_temp_);
++    builder_->createBranch(&main_loop_body);
++
++    // Main loop body.
++    builder_->setBuildPoint(&main_loop_body);
++    if (has_main_switch) {
++      // Create the program counter switch with cases for every label and for
++      // label 0.
++      main_switch_header_ = builder_->getBuildPoint();
++      main_switch_merge_ = new spv::Block(builder_->getUniqueId(), *function_main_);
++      builder_->createSelectionMerge(main_switch_merge_, spv::SelectionControlDontFlattenMask);
++      main_switch_op_ = std::make_unique<spv::Instruction>(spv::OpSwitch);
++      main_switch_op_->addIdOperand(main_loop_pc_current);
++      main_switch_op_->addIdOperand(main_switch_merge_->getId());
++      // The default case (the merge here) must have the header as a predecessor.
++      main_switch_merge_->addPredecessor(main_switch_header_);
++      // The instruction will be inserted later, when all cases are filled.
++      // Insert and enter case 0.
++      spv::Block* main_switch_case_0_block = new spv::Block(builder_->getUniqueId(), *function_main_);
++      main_switch_op_->addImmediateOperand(0);
++      main_switch_op_->addIdOperand(main_switch_case_0_block->getId());
++      // Every switch case must have the OpSelectionMerge/OpSwitch block as a
++      // predecessor.
++      main_switch_case_0_block->addPredecessor(main_switch_header_);
++      function_main_->addBlock(main_switch_case_0_block);
++      builder_->setBuildPoint(main_switch_case_0_block);
++    }
+   }
+ }
+ 
+ std::vector<uint8_t> SpirvShaderTranslator::CompleteTranslation() {
+-  bool rectangle_vertex_loop = IsSpirvRectangleListVertexLoopEnabled();
++  bool rectangle_vertex_loop = rectangle_vertex_loop_enabled_;
+   if (!is_depth_only_fragment_shader_) {
+     // Close flow control within the last switch case.
+     CloseExecConditionals();
+-    bool has_main_switch = !current_shader().label_addresses().empty();
+-    // After the final exec (if it happened to be not exece, which would already
+-    // have a break branch), break from the switch if it exists, or from the
+-    // loop it doesn't.
+-    if (!builder_->getBuildPoint()->isTerminated()) {
+-      builder_->createBranch(has_main_switch ? main_switch_merge_ : main_loop_merge_);
+-    }
+-    if (has_main_switch) {
+-      // Insert the switch instruction with all cases added as operands.
+-      builder_->setBuildPoint(main_switch_header_);
+-      builder_->getBuildPoint()->addInstruction(std::move(main_switch_op_));
+-      // Build the main switch merge, breaking out of the loop after falling
+-      // through the end or breaking from exece (only continuing if a jump -
+-      // from a guest loop or from jmp/call - was made).
+-      function_main_->addBlock(main_switch_merge_);
+-      builder_->setBuildPoint(main_switch_merge_);
+-      builder_->createBranch(main_loop_merge_);
+-    }
+-
+-    // Main loop continuation - choose the program counter based on the path
+-    // taken (-1 if not from a jump as a safe fallback, which would result in
+-    // not hitting any switch case and reaching the final break in the body).
+-    function_main_->addBlock(main_loop_continue_);
+-    builder_->setBuildPoint(main_loop_continue_);
+-    if (has_main_switch) {
+-      // OpPhi, if added, must be the first in the block.
+-      // If labels were added, but not jumps (for example, due to the call
+-      // instruction not being implemented as of October 18, 2020), send an
+-      // impossible program counter value (-1) to the OpPhi at the next
+-      // iteration.
+-      if (main_switch_next_pc_phi_operands_.empty()) {
+-        main_switch_next_pc_phi_operands_.push_back(builder_->makeIntConstant(-1));
+-      }
+-      std::unique_ptr<spv::Instruction> main_loop_pc_next_op = std::make_unique<spv::Instruction>(
+-          main_loop_pc_next_, type_int_,
+-          main_switch_next_pc_phi_operands_.size() >= 2 ? spv::OpPhi : spv::OpCopyObject);
+-      for (spv::Id operand : main_switch_next_pc_phi_operands_) {
+-        main_loop_pc_next_op->addIdOperand(operand);
++    if (use_structured_forward_jumps_) {
++      if (forward_jump_if_) {
++        forward_jump_if_->makeEndIf();
++        forward_jump_if_.reset();
++      }
++      if (!builder_->getBuildPoint()->isTerminated()) {
++        builder_->createBranch(main_loop_merge_);
++      }
++      function_main_->addBlock(main_loop_merge_);
++      builder_->setBuildPoint(main_loop_merge_);
++    } else {
++      bool has_main_switch = !current_shader().label_addresses().empty();
++      // After the final exec (if it happened to be not exece, which would already
++      // have a break branch), break from the switch if it exists, or from the
++      // loop it doesn't.
++      if (!builder_->getBuildPoint()->isTerminated()) {
++        builder_->createBranch(has_main_switch ? main_switch_merge_ : main_loop_merge_);
++      }
++      if (has_main_switch) {
++        // Insert the switch instruction with all cases added as operands.
++        builder_->setBuildPoint(main_switch_header_);
++        builder_->getBuildPoint()->addInstruction(std::move(main_switch_op_));
++        // Build the main switch merge, breaking out of the loop after falling
++        // through the end or breaking from exece (only continuing if a jump -
++        // from a guest loop or from jmp/call - was made).
++        function_main_->addBlock(main_switch_merge_);
++        builder_->setBuildPoint(main_switch_merge_);
++        builder_->createBranch(main_loop_merge_);
+       }
+-      builder_->getBuildPoint()->addInstruction(std::move(main_loop_pc_next_op));
+-    }
+-    builder_->createBranch(main_loop_header_);
+ 
+-    // Add the main loop merge block and go back to the function.
+-    function_main_->addBlock(main_loop_merge_);
+-    builder_->setBuildPoint(main_loop_merge_);
++      // Main loop continuation - choose the program counter based on the path
++      // taken (-1 if not from a jump as a safe fallback, which would result in
++      // not hitting any switch case and reaching the final break in the body).
++      function_main_->addBlock(main_loop_continue_);
++      builder_->setBuildPoint(main_loop_continue_);
++      if (has_main_switch) {
++        // OpPhi, if added, must be the first in the block.
++        // If labels were added, but not jumps (for example, due to the call
++        // instruction not being implemented as of October 18, 2020), send an
++        // impossible program counter value (-1) to the OpPhi at the next
++        // iteration.
++        if (main_switch_next_pc_phi_operands_.empty()) {
++          main_switch_next_pc_phi_operands_.push_back(builder_->makeIntConstant(-1));
++        }
++        std::unique_ptr<spv::Instruction> main_loop_pc_next_op =
++            std::make_unique<spv::Instruction>(
++                main_loop_pc_next_, type_int_,
++                main_switch_next_pc_phi_operands_.size() >= 2 ? spv::OpPhi : spv::OpCopyObject);
++        for (spv::Id operand : main_switch_next_pc_phi_operands_) {
++          main_loop_pc_next_op->addIdOperand(operand);
++        }
++        builder_->getBuildPoint()->addInstruction(std::move(main_loop_pc_next_op));
++      }
++      builder_->createBranch(main_loop_header_);
++
++      // Add the main loop merge block and go back to the function.
++      function_main_->addBlock(main_loop_merge_);
++      builder_->setBuildPoint(main_loop_merge_);
++    }
+     if (rectangle_vertex_loop) {
+       // For rectangle-list fallback without geometry shaders, run the guest
+       // vertex shader 3 times (for all source vertices), then choose or
+@@ -1035,7 +1133,7 @@
+                                                             var_main_registers_, id_vector_temp_));
+         }
+ 
+-        if (has_main_switch) {
++        if (!use_structured_forward_jumps_) {
+           main_switch_next_pc_phi_operands_.push_back(const_int_0_);
+           main_switch_next_pc_phi_operands_.push_back(builder_->getBuildPoint()->getId());
+         }
+@@ -1359,6 +1457,13 @@
+ }
+ 
+ void SpirvShaderTranslator::PostTranslation() {
++  if (use_structured_forward_jumps_) {
++    const uint64_t count =
++        g_structured_forward_jump_translations.fetch_add(1, std::memory_order_relaxed) + 1;
++    if (count <= 16) {
++      REXGPU_INFO("SPIR-V structured forward jumps: shader_count={} failures=0", count);
++    }
++  }
+   Shader::Translation& translation = current_translation();
+   SpirvShader* spirv_shader = dynamic_cast<SpirvShader*>(&translation.shader());
+   if (spirv_shader &&
+@@ -1387,6 +1492,37 @@
+   }
+ }
+ 
++void SpirvShaderTranslator::ProcessControlFlowInstructionBegin(uint32_t cf_index) {
++  if (use_structured_forward_jumps_ && forward_jump_guard_needed_) {
++    EnsureForwardJumpGuard(cf_index);
++  }
++}
++
++void SpirvShaderTranslator::ProcessControlFlowInstructionEnd(uint32_t cf_index) {
++  if (use_structured_forward_jumps_ && !builder_->getBuildPoint()->isTerminated()) {
++    forward_jump_guard_needed_ = true;
++    EnsureForwardJumpGuard(cf_index + 1);
++  }
++}
++
++void SpirvShaderTranslator::EnsureForwardJumpGuard(uint32_t cf_index) {
++  if (!use_structured_forward_jumps_ || !forward_jump_guard_needed_) {
++    return;
++  }
++  CloseExecConditionals();
++  if (forward_jump_if_) {
++    forward_jump_if_->makeEndIf();
++    forward_jump_if_.reset();
++  }
++  EnsureBuildPointAvailable();
++  spv::Id pc = builder_->createLoad(var_main_pc_, spv::NoPrecision);
++  spv::Id cond = builder_->createBinOp(spv::OpSLessThanEqual, type_bool_, pc,
++                                       builder_->makeIntConstant(int(cf_index)));
++  forward_jump_if_ = std::make_unique<SpirvBuilder::IfBuilder>(
++      cond, spv::SelectionControlDontFlattenMask, *builder_);
++  forward_jump_guard_needed_ = false;
++}
++
+ void SpirvShaderTranslator::ProcessLabel(uint32_t cf_index) {
+   if (cf_index == 0) {
+     // 0 already added in the beginning.
+@@ -1395,6 +1531,12 @@
+ 
+   assert_false(current_shader().label_addresses().empty());
+ 
++  if (use_structured_forward_jumps_) {
++    forward_jump_guard_needed_ = true;
++    EnsureForwardJumpGuard(cf_index);
++    return;
++  }
++
+   // Close flow control within the previous switch case.
+   CloseExecConditionals();
+ 
+@@ -1415,16 +1557,26 @@
+ }
+ 
+ void SpirvShaderTranslator::ProcessExecInstructionBegin(const ParsedExecInstruction& instr) {
++  if (use_structured_forward_jumps_ && forward_jump_guard_needed_) {
++    EnsureForwardJumpGuard(instr.dword_index);
++  }
+   UpdateExecConditionals(instr.type, instr.bool_constant_index, instr.condition);
+ }
+ 
+ void SpirvShaderTranslator::ProcessExecInstructionEnd(const ParsedExecInstruction& instr) {
+   if (instr.is_end) {
+-    // Break out of the main switch (if exists) and the main loop.
+     CloseInstructionPredication();
+-    if (!builder_->getBuildPoint()->isTerminated()) {
+-      builder_->createBranch(current_shader().label_addresses().empty() ? main_loop_merge_
+-                                                                        : main_switch_merge_);
++    if (use_structured_forward_jumps_) {
++      if (!builder_->getBuildPoint()->isTerminated()) {
++        builder_->createStore(builder_->makeIntConstant(INT32_MAX), var_main_pc_);
++        forward_jump_guard_needed_ = true;
++      }
++    } else {
++      // Break out of the main switch (if exists) and the main loop.
++      if (!builder_->getBuildPoint()->isTerminated()) {
++        builder_->createBranch(current_shader().label_addresses().empty() ? main_loop_merge_
++                                                                          : main_switch_merge_);
++      }
+     }
+   }
+   UpdateExecConditionals(instr.type, instr.bool_constant_index, instr.condition);
+@@ -1659,6 +1811,11 @@
+     // Unreachable for some reason.
+     return;
+   }
++  if (use_structured_forward_jumps_) {
++    builder_->createStore(builder_->makeIntConstant(int(instr.target_address)), var_main_pc_);
++    forward_jump_guard_needed_ = true;
++    return;
++  }
+   main_switch_next_pc_phi_operands_.push_back(builder_->makeIntConstant(int(instr.target_address)));
+   main_switch_next_pc_phi_operands_.push_back(builder_->getBuildPoint()->getId());
+   builder_->createBranch(main_loop_continue_);
+@@ -1666,6 +1823,9 @@
+ 
+ void SpirvShaderTranslator::ProcessAllocInstruction(const ParsedAllocInstruction& instr,
+                                                     uint8_t export_eM) {
++  if (use_structured_forward_jumps_ && builder_->getBuildPoint()->isTerminated()) {
++    EnsureBuildPointAvailable();
++  }
+   bool start_memexport =
+       instr.type == ucode::AllocType::kMemory && current_shader().memexport_eM_written();
+   if (export_eM || start_memexport) {

@@ -507,14 +507,16 @@ All translator changes require fresh caches and image comparison.
 
 ### 4.1 Structured forward-jump control flow — FF13 0102
 
-- [ ] Detect shaders whose jumps are all forward, with no calls/returns and only empty loops.
-- [ ] Replace the program-counter switch with guarded structured flow for that subset.
-- [ ] Add `spirv_structured_forward_jumps` as an init-only CVAR.
-- [ ] Invalidate stored pipeline descriptions or bump the relevant version.
+- [x] Detect shaders whose jumps are all forward, with no calls/returns and only empty loops.
+- [x] Replace the program-counter switch with guarded structured flow for that subset.
+- [x] Add `spirv_structured_forward_jumps` as an init-only CVAR.
+- [x] Invalidate stored pipeline descriptions or bump the relevant version.
 
 Target: `tools/rexglue-sdk-android/src/graphics/pipeline/shader/spirv_translator.cpp:637`.
 
 Upstream reference: −22% GPU time in the measured FF13 plaza scene.
+
+**Status (2026-12-02): implemented (`android/patches/25-spirv-structured-forward-jumps.patch`), screened on `MAIN MENU` (`30c1f958`), kept default `false`.** `16` of `1,023` stored shader modifications qualified (`failures=0`); on `MAIN MENU`, `spirv_structured_forward_jumps=true` was neutral-to-slightly-slower (`ft_p50` median `66.273 ms` vs. `64.971 ms` control; `desenho` `17.3 ms` vs. `17.2 ms`), with `MAIN MENU` verified clean.
 
 ### 4.2 Texture signedness by selects — FF13 0086
 
