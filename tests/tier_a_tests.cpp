@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -24,6 +25,7 @@
 #include "guest_address.h"
 #include "guest_strings.h"
 #include "hook_predicates.h"
+#include "rex/ui/vulkan/pipeline_cache_storage.h"
 #include "spirv_cache_format.h"
 
 namespace {
@@ -48,6 +50,14 @@ std::string ShowVal(borderlands::D3D9PollAction action) {
     case borderlands::D3D9PollAction::kSleep: return "sleep";
   }
   return "<unknown>";
+}
+
+std::string ShowVal(rex::ui::vulkan::PipelineCacheFile::Status status) {
+  return rex::ui::vulkan::PipelineCacheFile::StatusToString(status);
+}
+
+std::string ShowVal(const std::vector<uint8_t>& value) {
+  return "<" + std::to_string(value.size()) + " bytes>";
 }
 
 template <typename T, std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<T, bool>, int> = 0>
@@ -566,6 +576,89 @@ void TestSpirvCacheFormat() {
   std::filesystem::remove_all(dir);
 }
 
+void TestPipelineCacheStorage() {
+  using rex::ui::vulkan::PipelineCacheFile;
+
+  PipelineCacheFile::Identity identity;
+  identity.api_version = 0x01030000u;
+  identity.vendor_id = 0x5143u;
+  identity.device_id = 0x0660u;
+  identity.driver_version = 0x6802063u;
+  const uint8_t uuid[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+  std::memcpy(identity.pipeline_cache_uuid, uuid, sizeof(uuid));
+
+  PipelineCacheFile::Header header = PipelineCacheFile::MakeHeader(identity);
+  std::vector<uint8_t> payload = {0x20, 0x00, 0x00, 0x00, 0x43, 0x51, 0x00, 0x00, 0x60, 0x06,
+                                  0x00, 0x00};
+  payload.insert(payload.end(), uuid, uuid + sizeof(uuid));
+  payload.insert(payload.end(), 4, 0xAB);
+  std::vector<uint8_t> file = PipelineCacheFile::Build(header, payload);
+  CHECK(file.size() == PipelineCacheFile::kHeaderSize + payload.size());
+
+  PipelineCacheFile::Header loaded_header{};
+  std::vector<uint8_t> loaded_payload;
+  CHECK_EQ(PipelineCacheFile::Parse(file, identity, &loaded_header, &loaded_payload),
+           PipelineCacheFile::Status::kOk);
+  CHECK(loaded_header == header);
+  CHECK_EQ(loaded_payload, payload);
+
+  // Missing identity is rejected without touching the driver.
+  PipelineCacheFile::Identity other = identity;
+  other.driver_version += 1;
+  PipelineCacheFile::Header ignored_header{};
+  std::vector<uint8_t> ignored_payload;
+  CHECK_EQ(PipelineCacheFile::Parse(file, other, &ignored_header, &ignored_payload),
+           PipelineCacheFile::Status::kIdentityMismatch);
+
+  // Truncated and corrupt payloads are rejected.
+  CHECK_EQ(PipelineCacheFile::Parse(std::vector<uint8_t>(file.begin(), file.begin() + 41),
+                                    identity, &ignored_header, &ignored_payload),
+           PipelineCacheFile::Status::kCorrupt);
+  std::vector<uint8_t> corrupt = file;
+  corrupt[PipelineCacheFile::kHeaderSize] = 0;
+  CHECK_EQ(PipelineCacheFile::Parse(corrupt, identity, &ignored_header, &ignored_payload),
+           PipelineCacheFile::Status::kCorrupt);
+
+  const auto dir = std::filesystem::temp_directory_path() / "bl2-pipeline-cache-test";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+
+  const auto path = dir / "cache.bin";
+  PipelineCacheFile::Identity missing;
+  PipelineCacheFile::Header missing_header{};
+  std::vector<uint8_t> missing_payload;
+  CHECK_EQ(PipelineCacheFile::Read(path, identity, &missing_header, &missing_payload),
+           PipelineCacheFile::Status::kMissing);
+
+  // A file over the hard cap is refused before being read.
+  std::ofstream oversized_file(path, std::ios::binary | std::ios::trunc);
+  oversized_file.close();
+  std::filesystem::resize_file(path, PipelineCacheFile::kMaxBytes + 1);
+  CHECK_EQ(PipelineCacheFile::Read(path, identity, &missing_header, &missing_payload),
+           PipelineCacheFile::Status::kTooLarge);
+
+  // Atomic writes keep the previous cache in .old and never leave .tmp behind.
+  {
+    std::ofstream old_file(path, std::ios::binary | std::ios::trunc);
+    old_file.write("old", 3);
+  }
+  CHECK(PipelineCacheFile::WriteAtomically(path, header, payload));
+  CHECK(!std::filesystem::exists(path.string() + ".tmp"));
+  std::ifstream old_check(path.string() + ".old", std::ios::binary);
+  std::string old_contents((std::istreambuf_iterator<char>(old_check)),
+                           std::istreambuf_iterator<char>());
+  CHECK_EQ(old_contents, "old");
+
+  PipelineCacheFile::Header loaded_after{};
+  std::vector<uint8_t> payload_after;
+  CHECK_EQ(PipelineCacheFile::Read(path, identity, &loaded_after, &payload_after),
+           PipelineCacheFile::Status::kOk);
+  CHECK(loaded_after == header);
+  CHECK_EQ(payload_after, payload);
+
+  std::filesystem::remove_all(dir);
+}
+
 }  // namespace
 
 int main() {
@@ -584,6 +677,7 @@ int main() {
   TestShouldClearMovieActive();
   TestSyncSkipFrameTarget();
   TestSpirvCacheFormat();
+  TestPipelineCacheStorage();
 
   std::printf("%d passed, %d failed\n", g_passed, g_failed);
   return g_failed == 0 ? 0 : 1;
