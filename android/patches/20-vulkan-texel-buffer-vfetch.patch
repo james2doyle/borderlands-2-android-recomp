@@ -1,0 +1,519 @@
+--- a/include/rex/graphics/pipeline/shader/spirv_translator.h
++++ b/include/rex/graphics/pipeline/shader/spirv_translator.h
+@@ -17,6 +17,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include <rex/cvar.h>
+ #include <rex/graphics/pipeline/shader/spirv_builder.h>
+ #include <rex/graphics/pipeline/shader/translator.h>
+ #include <rex/graphics/xenos.h>
+@@ -24,6 +25,8 @@
+ 
+ #include "../../../../../../../src/spirv_cache_format.h"
+ 
++REXCVAR_DECLARE(bool, vulkan_vertex_fetch_texel_buffer);
++
+ namespace rex::graphics {
+ 
+ class SpirvShader;
+@@ -210,6 +213,17 @@
+   static constexpr uint32_t kMemExportComputeDispatchX = 65535;
+   static constexpr uint32_t kMemExportComputeDispatchY = 65535;
+ 
++  // Number of R32_UINT elements in the 512 MB guest shared memory (4-byte
++  // elements). The whole shared memory can be exposed as a single texel
++  // buffer view for vertex fetches only if the device's maxTexelBufferElements
++  // is at least this value.
++  static constexpr uint32_t kSharedMemoryTexelBufferElements = 128u * 1024 * 1024;
++  // Set by the Vulkan command processor when the R32_UINT texel buffer view of
++  // the whole shared memory has actually been created (init-only: read by
++  // Features during pipeline cache initialization, which happens after the
++  // command processor setup on all platforms using this translator).
++  static bool shared_memory_texel_buffer_view_created;
++
+   // IF SYSTEM CONSTANTS ARE CHANGED OR ADDED, THE FOLLOWING MUST BE UPDATED:
+   // - SystemConstantIndex enum.
+   // - Structure members in BeginTranslation.
+@@ -384,6 +398,15 @@
+     unsigned int spirv_version;
+ 
+     uint32_t max_storage_buffer_range;
++    uint32_t max_texel_buffer_elements;
++
++    // Whether the runtime created an R32_UINT uniform texel buffer view of the
++    // whole shared memory for vertex fetches (already verified against
++    // maxTexelBufferElements and the R32_UINT buffer view format features, and
++    // gated by the vulkan_vertex_fetch_texel_buffer CVAR). Included in
++    // GetCacheFingerprintString so .vkspv caches are keyed on both the CVAR
++    // and the device's actual view support.
++    bool shared_memory_texel_buffer_view;
+ 
+     bool full_draw_index_uint32;
+ 
+@@ -439,6 +462,17 @@
+     return GetSharedMemoryStorageBufferCountLog2(features_.max_storage_buffer_range);
+   }
+ 
++  // Whether guest vertex fetch words should be loaded via OpImageFetch on the
++  // R32_UINT texel-buffer view of the shared memory. True when the
++  // vulkan_vertex_fetch_texel_buffer CVAR is enabled and the Vulkan command
++  // processor has actually created the view (it verifies maxTexelBufferElements
++  // and R32_UINT buffer view format support and falls back cleanly if view
++  // creation fails).
++  bool UseVertexFetchTexelBuffer() const {
++    return REXCVAR_GET(vulkan_vertex_fetch_texel_buffer) &&
++           shared_memory_texel_buffer_view_created;
++  }
++
+   // Hash over every translator setting that can change generated SPIR-V. The
+   // pipeline cache uses this as the .vkspv fingerprint; bump
+   // Modification::kVersion when the translator output changes.
+@@ -676,6 +710,13 @@
+   spv::Id EndianSwap128Uint4(spv::Id value, spv::Id endian);
+ 
+   spv::Id LoadUint32FromSharedMemory(spv::Id address_dwords_int);
++  // Loads a uint32 from the shared memory for a guest vertex fetch. Uses
++  // OpImageFetch on the R32_UINT texel-buffer view of the whole shared memory
++  // when `vulkan_vertex_fetch_texel_buffer` is enabled and the view was created
++  // for this shader (storage buffers may need multiple bindings or may be less
++  // optimal for random per-element reads), falling back to
++  // LoadUint32FromSharedMemory otherwise.
++  spv::Id LoadUint32FromSharedMemoryForVertexFetch(spv::Id address_dwords_int);
+   // If `replace_mask` is provided, the bits specified in the mask will be
+   // replaced with those from the value via OpAtomicAnd/Or.
+   // Bits of `value` not in `replace_mask` will be ignored.
+@@ -907,6 +948,11 @@
+ 
+   spv::Id buffers_shared_memory_;
+   spv::Id buffer_edram_;
++  // R32_UINT uniform texel buffer view of the whole shared memory, bound at
++  // binding 1 of kDescriptorSetSharedMemoryAndEdram when
++  // vulkan_vertex_fetch_texel_buffer is enabled and the device supports a
++  // texel buffer large enough to cover all of the guest shared memory.
++  spv::Id texel_buffer_shared_memory_;
+ 
+   // Not using combined images and samplers because
+   // maxPerStageDescriptorSamplers is often lower than
+--- a/include/rex/graphics/vulkan/command_processor.h
++++ b/include/rex/graphics/vulkan/command_processor.h
+@@ -687,6 +687,16 @@
+ 
+   VkDescriptorPool shared_memory_and_edram_descriptor_pool_ = VK_NULL_HANDLE;
+   VkDescriptorSet shared_memory_and_edram_descriptor_set_;
++  // R32_UINT uniform texel buffer view of the whole shared memory for vertex
++  // fetches (Phase 4.4). VK_NULL_HANDLE when the device can't provide one
++  // (maxTexelBufferElements below the shared memory size, missing R32_UINT
++  // buffer view format support, or view creation failure) - translated
++  // shaders then fall back to storage buffer loads.
++  VkBufferView shared_memory_texel_buffer_view_ = VK_NULL_HANDLE;
++  // Whether the translated shaders may reference the shared memory texel
++  // buffer view (descriptor set layout binding 1 of the shared memory and
++  // EDRAM set exists).
++  bool shared_memory_texel_buffer_used_ = false;
+ 
+   // Bytes 0x0...0x3FF - 256-entry gamma ramp table with B10G10R10X2 data (read
+   // as R10G10B10X2 with swizzle).
+--- a/include/rex/ui/vulkan/device.h
++++ b/include/rex/ui/vulkan/device.h
+@@ -67,6 +67,7 @@
+     uint32_t maxImageDimensionCube = 4096;
+     uint32_t maxImageArrayLayers = 256;
+     uint32_t maxStorageBufferRange = uint32_t(1) << 27;
++    uint32_t maxTexelBufferElements = 0;
+     uint32_t maxSamplerAllocationCount = 4000;
+     uint32_t maxPerStageDescriptorSamplers = 16;
+     uint32_t maxPerStageDescriptorStorageBuffers = 4;
+--- a/src/graphics/pipeline/shader/spirv_translator.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator.cpp
+@@ -38,6 +38,8 @@
+ SpirvShaderTranslator::Features::Features(bool all)
+     : spirv_version(all ? spv::Spv_1_5 : spv::Spv_1_0),
+       max_storage_buffer_range(all ? UINT32_MAX : (128 * 1024 * 1024)),
++      max_texel_buffer_elements(all ? SpirvShaderTranslator::kSharedMemoryTexelBufferElements : 0),
++      shared_memory_texel_buffer_view(all),
+       full_draw_index_uint32(all),
+       vertex_pipeline_stores_and_atomics(all),
+       fragment_stores_and_atomics(all),
+@@ -53,6 +55,8 @@
+ 
+ SpirvShaderTranslator::Features::Features(const ui::vulkan::VulkanDevice* const vulkan_device)
+     : max_storage_buffer_range(vulkan_device->properties().maxStorageBufferRange),
++      max_texel_buffer_elements(vulkan_device->properties().maxTexelBufferElements),
++      shared_memory_texel_buffer_view(shared_memory_texel_buffer_view_created),
+       full_draw_index_uint32(vulkan_device->properties().fullDrawIndexUint32),
+       vertex_pipeline_stores_and_atomics(
+           vulkan_device->properties().vertexPipelineStoresAndAtomics),
+@@ -79,12 +83,15 @@
+   }
+ }
+ 
++bool SpirvShaderTranslator::shared_memory_texel_buffer_view_created = false;
++
+ std::string SpirvShaderTranslator::GetCacheFingerprintString() const {
+   return fmt::format(
+       "vkspv:v1;mod={};spirv={};ssbo={};full_index={};vertex_atomics={};fragment_atomics={};"
+       "clip={};cull={};swizzle={};signed_zero={};denorm={};rte={};interlock={};demote={};"
+       "sample_rate={};native_with_attachments={};native_no_attachments={};fsi={};"
+-      "draw={}/{};eighths={}/{};sign_branch={};implicit_lod={};xenos_mul={}/{}",
++      "draw={}/{};eighths={}/{};sign_branch={};implicit_lod={};xenos_mul={}/{};"
++      "vfetch_texel={}/{}",
+       Modification::kVersion, features_.spirv_version, features_.max_storage_buffer_range,
+       features_.full_draw_index_uint32, features_.vertex_pipeline_stores_and_atomics,
+       features_.fragment_stores_and_atomics, features_.clip_distance, features_.cull_distance,
+@@ -97,7 +104,9 @@
+       REXCVAR_GET(spirv_texture_sign_branch) ? 1 : 0,
+       REXCVAR_GET(vulkan_texture_fetch_implicit_lod) ? 1 : 0,
+       REXCVAR_GET(vulkan_shader_xenos_multiply) ? 1 : 0,
+-      REXCVAR_GET(vulkan_shader_xenos_multiply_vertex) ? 1 : 0);
++      REXCVAR_GET(vulkan_shader_xenos_multiply_vertex) ? 1 : 0,
++      REXCVAR_GET(vulkan_vertex_fetch_texel_buffer) ? 1 : 0,
++      features_.shared_memory_texel_buffer_view ? 1 : 0);
+ }
+ 
+ bool SpirvShaderTranslator::UseCachedSpirv(SpirvShader& shader, Shader::Translation& translation,
+@@ -179,6 +188,9 @@
+ 
+   uniform_float_constants_ = spv::NoResult;
+ 
++  buffers_shared_memory_ = spv::NoResult;
++  texel_buffer_shared_memory_ = spv::NoResult;
++
+   input_vertex_index_ = spv::NoResult;
+   input_primitive_id_ = spv::NoResult;
+   input_tess_coord_ = spv::NoResult;
+@@ -521,6 +533,27 @@
+     if (features_.spirv_version >= spv::Spv_1_4) {
+       main_interface_.push_back(buffers_shared_memory_);
+     }
++
++    // Uniform texel buffer view of the whole shared memory, for vertex fetches
++    // (Phase 4.4). It's bound only if the runtime created the view (verified
++    // against maxTexelBufferElements and R32_UINT buffer-view format support,
++    // and gated by the vulkan_vertex_fetch_texel_buffer CVAR) - the translated
++    // shader keeps the fallback storage buffer loads otherwise. Uses binding 2
++    // to coexist with the EDRAM storage buffer at binding 1 on fragment
++    // shader interlock devices.
++    if (UseVertexFetchTexelBuffer()) {
++      texel_buffer_shared_memory_ = builder_->createVariable(
++          spv::NoPrecision, spv::StorageClassUniformConstant,
++          builder_->makeImageType(type_uint_, spv::DimBuffer, false, false, false, 1,
++                                  spv::ImageFormatR32ui),
++          "xe_shared_memory_texel");
++      builder_->addDecoration(texel_buffer_shared_memory_, spv::DecorationDescriptorSet,
++                              int(kDescriptorSetSharedMemoryAndEdram));
++      builder_->addDecoration(texel_buffer_shared_memory_, spv::DecorationBinding, 2);
++      if (features_.spirv_version >= spv::Spv_1_4) {
++        main_interface_.push_back(texel_buffer_shared_memory_);
++      }
++    }
+   }
+ 
+   if (is_vertex_shader()) {
+@@ -4181,6 +4214,37 @@
+   return value_phi_result;
+ }
+ 
++spv::Id SpirvShaderTranslator::LoadUint32FromSharedMemoryForVertexFetch(
++    spv::Id address_dwords_int) {
++  if (!UseVertexFetchTexelBuffer()) {
++    return LoadUint32FromSharedMemory(address_dwords_int);
++  }
++
++  assert_true(texel_buffer_shared_memory_ != spv::NoResult);
++
++  // Convert the dword address to a uint texel index. Out-of-bounds indices
++  // clamp to the last texel (0 index is not used as the fallback because
++  // vfetch address computation can legitimately produce any dword index and
++  // the guest never relies on reads past the 512 MB boundary, but clamping
++  // keeps well-defined behavior for negative or oversized addresses).
++  spv::Id texel_index = builder_->createUnaryOp(
++      spv::OpBitcast, type_uint_,
++      builder_->createTriBuiltinCall(
++          type_int_, ext_inst_glsl_std_450_, GLSLstd450SClamp, address_dwords_int,
++          const_int_0_, builder_->makeIntConstant(int(kSharedMemoryTexelBufferElements - 1))));
++
++  // OpImageFetch on a uniform texel buffer returns a texel of the view format
++  // (R32_UINT here) as a 4-component vector (with G, B, A undefined in theory,
++  // but 0 in practice) - use the R component. Texel buffers have a single mip,
++  // so no LOD or image operands are needed.
++  id_vector_temp_.clear();
++  id_vector_temp_.push_back(
++      builder_->createLoad(texel_buffer_shared_memory_, spv::NoPrecision));
++  id_vector_temp_.push_back(texel_index);
++  spv::Id texel = builder_->createOp(spv::OpImageFetch, type_uint4_, id_vector_temp_);
++  return builder_->createCompositeExtract(texel, type_uint_, 0);
++}
++
+ void SpirvShaderTranslator::StoreUint32ToSharedMemory(spv::Id value, spv::Id address_dwords_int,
+                                                       spv::Id replace_mask) {
+   spv::StorageClass storage_class = features_.spirv_version >= spv::Spv_1_3
+--- a/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
+@@ -37,6 +37,14 @@
+                     "Use OpImageSampleImplicitLod with bias for eligible pixel-shader 1D/2D/cube fetches")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+ 
++REXCVAR_DEFINE_BOOL(
++    vulkan_vertex_fetch_texel_buffer, true, "GPU/Shader",
++    "Read vfetch words via OpImageFetch on a full-size R32_UINT texel-buffer view of the shared "
++    "memory instead of storage-buffer loads (used only when the device's maxTexelBufferElements "
++    "covers the whole shared memory and the view was created; memexport and index loads keep "
++    "using storage buffers)")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++
+ namespace rex::graphics {
+ 
+ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
+@@ -138,7 +146,8 @@
+     // any games relying on out-of-bounds access. On Adreno 200 on Android (LG
+     // P705), however, words (not full elements) out of glBufferData bounds
+     // contain 0.
+-    word_composite_constituents[word_count++] = LoadUint32FromSharedMemory(word_address);
++    word_composite_constituents[word_count++] =
++        LoadUint32FromSharedMemoryForVertexFetch(word_address);
+   }
+   spv::Id words;
+   if (word_count > 1) {
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -1206,6 +1206,71 @@
+           device_properties.maxStorageBufferRange);
+   uint32_t shared_memory_binding_count = UINT32_C(1) << shared_memory_binding_count_log2;
+ 
++  // Phase 4.4 vertex fetch texel buffer: expose the whole shared memory as one
++  // R32_UINT texel buffer view when the device supports it, so translated
++  // vertex shaders can load vfetch words with OpImageFetch instead of storage
++  // buffer loads. Requires maxTexelBufferElements to cover the whole 512 MB
++  // shared memory (128 Mi R32_UINT elements) and R32_UINT buffer view format
++  // support.
++  if (REXCVAR_GET(vulkan_vertex_fetch_texel_buffer) &&
++      device_properties.maxTexelBufferElements >=
++          SpirvShaderTranslator::kSharedMemoryTexelBufferElements) {
++    const ui::vulkan::VulkanInstance::Functions& vftb_ifn =
++        vulkan_device->vulkan_instance()->functions();
++    VkFormatProperties vftb_format_properties;
++    vftb_ifn.vkGetPhysicalDeviceFormatProperties(vulkan_device->physical_device(),
++                                                 VK_FORMAT_R32_UINT, &vftb_format_properties);
++    if (vftb_format_properties.bufferFeatures & VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT) {
++      shared_memory_texel_buffer_used_ = true;
++      REXGPU_INFO(
++          "Vulkan vertex fetch texel buffer enabled: maxTexelBufferElements={} covers the "
++          "{} MiB shared memory as R32_UINT",
++          device_properties.maxTexelBufferElements, SharedMemory::kBufferSize >> 20);
++    } else {
++      REXGPU_INFO(
++          "Vulkan vertex fetch texel buffer disabled: VK_FORMAT_R32_UINT lacks "
++          "VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT for buffer views");
++    }
++  } else {
++    REXGPU_INFO(
++        "Vulkan vertex fetch texel buffer disabled: maxTexelBufferElements={} is below the "
++        "{} elements needed for the shared memory",
++        device_properties.maxTexelBufferElements,
++        SpirvShaderTranslator::kSharedMemoryTexelBufferElements);
++  }
++
++  // Create the R32_UINT texel buffer view of the whole shared memory for
++  // vertex fetches. If creation fails, fall back cleanly to storage buffer
++  // loads by leaving the static "created" flag false (the shader translator
++  // reads it when building Features, so translated shaders and this descriptor
++  // set layout always agree).
++  if (shared_memory_texel_buffer_used_) {
++    VkBufferViewCreateInfo shared_memory_texel_buffer_view_create_info;
++    shared_memory_texel_buffer_view_create_info.sType =
++        VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO;
++    shared_memory_texel_buffer_view_create_info.pNext = nullptr;
++    shared_memory_texel_buffer_view_create_info.flags = 0;
++    shared_memory_texel_buffer_view_create_info.buffer = shared_memory_->buffer();
++    shared_memory_texel_buffer_view_create_info.format = VK_FORMAT_R32_UINT;
++    shared_memory_texel_buffer_view_create_info.offset = 0;
++    shared_memory_texel_buffer_view_create_info.range = SharedMemory::kBufferSize;
++    if (dfn.vkCreateBufferView(device, &shared_memory_texel_buffer_view_create_info, nullptr,
++                               &shared_memory_texel_buffer_view_) == VK_SUCCESS) {
++      REXGPU_INFO(
++          "Vulkan vertex fetch texel buffer view of the {} MiB shared memory created",
++          SharedMemory::kBufferSize >> 20);
++    } else {
++      REXGPU_ERROR(
++          "Vulkan vertex fetch texel buffer: failed to create the R32_UINT view of the "
++          "shared memory - falling back to storage buffer loads for vertex fetches");
++      shared_memory_texel_buffer_used_ = false;
++      ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyBufferView, device,
++                                             shared_memory_texel_buffer_view_);
++    }
++  }
++  SpirvShaderTranslator::shared_memory_texel_buffer_view_created =
++      shared_memory_texel_buffer_used_;
++
+   uint32_t draw_resolution_scale_x, draw_resolution_scale_y;
+   bool draw_resolution_scale_not_clamped =
+       TextureCache::GetConfigDrawResolutionScale(draw_resolution_scale_x, draw_resolution_scale_y);
+@@ -1268,7 +1333,11 @@
+   // Shared memory and EDRAM descriptor set layout.
+   bool edram_fragment_shader_interlock =
+       render_target_cache_->GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
+-  VkDescriptorSetLayoutBinding shared_memory_and_edram_descriptor_set_layout_bindings[2];
++  // Binding 2: R32_UINT texel buffer view of the whole shared memory for
++  // vertex fetches (Phase 4.4), when the runtime created one. Binding 1 is the
++  // EDRAM storage buffer in the fragment shader interlock path, so the texel
++  // buffer gets a separate binding index to coexist with it.
++  VkDescriptorSetLayoutBinding shared_memory_and_edram_descriptor_set_layout_bindings[3];
+   shared_memory_and_edram_descriptor_set_layout_bindings[0].binding = 0;
+   shared_memory_and_edram_descriptor_set_layout_bindings[0].descriptorType =
+       VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+@@ -1276,6 +1345,17 @@
+       shared_memory_binding_count;
+   shared_memory_and_edram_descriptor_set_layout_bindings[0].stageFlags = guest_shader_stages;
+   shared_memory_and_edram_descriptor_set_layout_bindings[0].pImmutableSamplers = nullptr;
++  uint32_t shared_memory_and_edram_descriptor_set_layout_binding_count = 1;
++  if (shared_memory_texel_buffer_used_) {
++    VkDescriptorSetLayoutBinding& texel_binding =
++        shared_memory_and_edram_descriptor_set_layout_bindings
++            [shared_memory_and_edram_descriptor_set_layout_binding_count++];
++    texel_binding.binding = 2;
++    texel_binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
++    texel_binding.descriptorCount = 1;
++    texel_binding.stageFlags = guest_shader_vertex_stages_;
++    texel_binding.pImmutableSamplers = nullptr;
++  }
+   VkDescriptorSetLayoutCreateInfo shared_memory_and_edram_descriptor_set_layout_create_info;
+   shared_memory_and_edram_descriptor_set_layout_create_info.sType =
+       VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+@@ -1285,17 +1365,22 @@
+       shared_memory_and_edram_descriptor_set_layout_bindings;
+   if (edram_fragment_shader_interlock) {
+     // EDRAM.
+-    shared_memory_and_edram_descriptor_set_layout_bindings[1].binding = 1;
+-    shared_memory_and_edram_descriptor_set_layout_bindings[1].descriptorType =
++    shared_memory_and_edram_descriptor_set_layout_bindings
++        [shared_memory_and_edram_descriptor_set_layout_binding_count].binding = 1;
++    shared_memory_and_edram_descriptor_set_layout_bindings
++        [shared_memory_and_edram_descriptor_set_layout_binding_count].descriptorType =
+         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+-    shared_memory_and_edram_descriptor_set_layout_bindings[1].descriptorCount = 1;
+-    shared_memory_and_edram_descriptor_set_layout_bindings[1].stageFlags =
++    shared_memory_and_edram_descriptor_set_layout_bindings
++        [shared_memory_and_edram_descriptor_set_layout_binding_count].descriptorCount = 1;
++    shared_memory_and_edram_descriptor_set_layout_bindings
++        [shared_memory_and_edram_descriptor_set_layout_binding_count].stageFlags =
+         VK_SHADER_STAGE_FRAGMENT_BIT;
+-    shared_memory_and_edram_descriptor_set_layout_bindings[1].pImmutableSamplers = nullptr;
+-    shared_memory_and_edram_descriptor_set_layout_create_info.bindingCount = 2;
+-  } else {
+-    shared_memory_and_edram_descriptor_set_layout_create_info.bindingCount = 1;
++    shared_memory_and_edram_descriptor_set_layout_bindings
++        [shared_memory_and_edram_descriptor_set_layout_binding_count].pImmutableSamplers = nullptr;
++    ++shared_memory_and_edram_descriptor_set_layout_binding_count;
+   }
++  shared_memory_and_edram_descriptor_set_layout_create_info.bindingCount =
++      shared_memory_and_edram_descriptor_set_layout_binding_count;
+   if (dfn.vkCreateDescriptorSetLayout(
+           device, &shared_memory_and_edram_descriptor_set_layout_create_info, nullptr,
+           &descriptor_set_layout_shared_memory_and_edram_) != VK_SUCCESS) {
+@@ -1322,16 +1407,18 @@
+   }
+ 
+   // Shared memory and EDRAM common bindings.
+-  VkDescriptorPoolSize descriptor_pool_sizes[1];
++  VkDescriptorPoolSize descriptor_pool_sizes[2];
+   descriptor_pool_sizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+   descriptor_pool_sizes[0].descriptorCount =
+       shared_memory_binding_count + uint32_t(edram_fragment_shader_interlock);
++  descriptor_pool_sizes[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
++  descriptor_pool_sizes[1].descriptorCount = uint32_t(shared_memory_texel_buffer_used_);
+   VkDescriptorPoolCreateInfo descriptor_pool_create_info;
+   descriptor_pool_create_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+   descriptor_pool_create_info.pNext = nullptr;
+   descriptor_pool_create_info.flags = 0;
+   descriptor_pool_create_info.maxSets = 1;
+-  descriptor_pool_create_info.poolSizeCount = 1;
++  descriptor_pool_create_info.poolSizeCount = shared_memory_texel_buffer_used_ ? 2 : 1;
+   descriptor_pool_create_info.pPoolSizes = descriptor_pool_sizes;
+   if (dfn.vkCreateDescriptorPool(device, &descriptor_pool_create_info, nullptr,
+                                  &shared_memory_and_edram_descriptor_pool_) != VK_SUCCESS) {
+@@ -1364,7 +1451,7 @@
+     shared_memory_descriptor_buffer_info.offset = shared_memory_binding_range * i;
+     shared_memory_descriptor_buffer_info.range = shared_memory_binding_range;
+   }
+-  VkWriteDescriptorSet write_descriptor_sets[2];
++  VkWriteDescriptorSet write_descriptor_sets[3];
+   VkWriteDescriptorSet& write_descriptor_set_shared_memory = write_descriptor_sets[0];
+   write_descriptor_set_shared_memory.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+   write_descriptor_set_shared_memory.pNext = nullptr;
+@@ -1376,12 +1463,31 @@
+   write_descriptor_set_shared_memory.pImageInfo = nullptr;
+   write_descriptor_set_shared_memory.pBufferInfo = shared_memory_descriptor_buffers_info;
+   write_descriptor_set_shared_memory.pTexelBufferView = nullptr;
++  uint32_t write_descriptor_set_count = 1;
++  // Vertex fetch texel buffer view (Phase 4.4) at binding 2 - only when the
++  // layout has the binding and translated shaders reference it.
++  if (shared_memory_texel_buffer_used_) {
++    VkWriteDescriptorSet& write_descriptor_set_shared_memory_texel =
++        write_descriptor_sets[write_descriptor_set_count++];
++    write_descriptor_set_shared_memory_texel.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
++    write_descriptor_set_shared_memory_texel.pNext = nullptr;
++    write_descriptor_set_shared_memory_texel.dstSet = shared_memory_and_edram_descriptor_set_;
++    write_descriptor_set_shared_memory_texel.dstBinding = 2;
++    write_descriptor_set_shared_memory_texel.dstArrayElement = 0;
++    write_descriptor_set_shared_memory_texel.descriptorCount = 1;
++    write_descriptor_set_shared_memory_texel.descriptorType =
++        VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
++    write_descriptor_set_shared_memory_texel.pImageInfo = nullptr;
++    write_descriptor_set_shared_memory_texel.pBufferInfo = nullptr;
++    write_descriptor_set_shared_memory_texel.pTexelBufferView =
++        &shared_memory_texel_buffer_view_;
++  }
+   VkDescriptorBufferInfo edram_descriptor_buffer_info;
+   if (edram_fragment_shader_interlock) {
+     edram_descriptor_buffer_info.buffer = render_target_cache_->edram_buffer();
+     edram_descriptor_buffer_info.offset = 0;
+     edram_descriptor_buffer_info.range = VK_WHOLE_SIZE;
+-    VkWriteDescriptorSet& write_descriptor_set_edram = write_descriptor_sets[1];
++    VkWriteDescriptorSet& write_descriptor_set_edram = write_descriptor_sets[write_descriptor_set_count++];
+     write_descriptor_set_edram.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+     write_descriptor_set_edram.pNext = nullptr;
+     write_descriptor_set_edram.dstSet = shared_memory_and_edram_descriptor_set_;
+@@ -1393,8 +1499,8 @@
+     write_descriptor_set_edram.pBufferInfo = &edram_descriptor_buffer_info;
+     write_descriptor_set_edram.pTexelBufferView = nullptr;
+   }
+-  dfn.vkUpdateDescriptorSets(device, 1 + uint32_t(edram_fragment_shader_interlock),
+-                             write_descriptor_sets, 0, nullptr);
++  dfn.vkUpdateDescriptorSets(device, write_descriptor_set_count, write_descriptor_sets, 0,
++                             nullptr);
+ 
+   // Swap objects.
+ 
+@@ -2380,6 +2486,9 @@
+ 
+   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyDescriptorPool, device,
+                                          shared_memory_and_edram_descriptor_pool_);
++  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyBufferView, device,
++                                         shared_memory_texel_buffer_view_);
++  SpirvShaderTranslator::shared_memory_texel_buffer_view_created = false;
+ 
+   texture_cache_.reset();
+ 
+--- a/src/graphics/vulkan/shared_memory.cpp
++++ b/src/graphics/vulkan/shared_memory.cpp
+@@ -64,7 +64,8 @@
+   buffer_create_info.flags = sparse_flags;
+   buffer_create_info.size = kBufferSize;
+   buffer_create_info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+-                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
++                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
++                             VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT;
+   buffer_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+   buffer_create_info.queueFamilyIndexCount = 0;
+   buffer_create_info.pQueueFamilyIndices = nullptr;
+--- a/src/ui/vulkan/vulkan_device.cpp
++++ b/src/ui/vulkan/vulkan_device.cpp
+@@ -631,6 +631,7 @@
+   XE_UI_VULKAN_LIMIT(maxImageDimensionCube)
+   XE_UI_VULKAN_LIMIT(maxImageArrayLayers)
+   XE_UI_VULKAN_LIMIT(maxStorageBufferRange)
++  XE_UI_VULKAN_LIMIT(maxTexelBufferElements)
+   XE_UI_VULKAN_LIMIT(maxSamplerAllocationCount)
+   XE_UI_VULKAN_LIMIT(maxPerStageDescriptorSamplers)
+   XE_UI_VULKAN_LIMIT(maxPerStageDescriptorStorageBuffers)
