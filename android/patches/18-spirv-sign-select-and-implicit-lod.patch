@@ -1,0 +1,150 @@
+--- a/src/graphics/pipeline/shader/spirv_translator.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator.cpp
+@@ -22,11 +22,15 @@
+ #include <fmt/format.h>
+ 
+ #include <rex/assert.h>
++#include <rex/cvar.h>
+ #include <rex/graphics/pipeline/shader/spirv.h>
+ #include <rex/graphics/pipeline/shader/spirv_translator.h>
+ #include <rex/math.h>
+ #include <rex/string/buffer.h>
+ 
++REXCVAR_DECLARE(bool, spirv_texture_sign_branch);
++REXCVAR_DECLARE(bool, vulkan_texture_fetch_implicit_lod);
++
+ namespace rex::graphics {
+ 
+ SpirvShaderTranslator::Features::Features(bool all)
+@@ -78,7 +82,7 @@
+       "vkspv:v1;mod={};spirv={};ssbo={};full_index={};vertex_atomics={};fragment_atomics={};"
+       "clip={};cull={};swizzle={};signed_zero={};denorm={};rte={};interlock={};demote={};"
+       "sample_rate={};native_with_attachments={};native_no_attachments={};fsi={};"
+-      "draw={}/{};eighths={}/{}",
++      "draw={}/{};eighths={}/{};sign_branch={};implicit_lod={}",
+       Modification::kVersion, features_.spirv_version, features_.max_storage_buffer_range,
+       features_.full_draw_index_uint32, features_.vertex_pipeline_stores_and_atomics,
+       features_.fragment_stores_and_atomics, features_.clip_distance, features_.cull_distance,
+@@ -87,7 +91,9 @@
+       features_.fragment_shader_sample_interlock, features_.demote_to_helper_invocation,
+       features_.sample_rate_shading, native_2x_msaa_with_attachments_,
+       native_2x_msaa_no_attachments_, edram_fragment_shader_interlock_, draw_resolution_scale_x_,
+-      draw_resolution_scale_y_, render_eighths_x_, render_eighths_y_);
++      draw_resolution_scale_y_, render_eighths_x_, render_eighths_y_,
++      REXCVAR_GET(spirv_texture_sign_branch) ? 1 : 0,
++      REXCVAR_GET(vulkan_texture_fetch_implicit_lod) ? 1 : 0);
+ }
+ 
+ bool SpirvShaderTranslator::UseCachedSpirv(SpirvShader& shader, Shader::Translation& translation,
+--- a/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
+@@ -29,6 +29,14 @@
+                      "the sum of the four sampled channels in x, y and z (zero = empty texture)")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+ 
++REXCVAR_DEFINE_BOOL(spirv_texture_sign_branch, false, "GPU/Shader",
++                    "Use per-component OpSwitch branching for texture signedness instead of OpSelect")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++
++REXCVAR_DEFINE_BOOL(vulkan_texture_fetch_implicit_lod, true, "GPU/Shader",
++                    "Use OpImageSampleImplicitLod with bias for eligible pixel-shader 1D/2D/cube fetches")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++
+ namespace rex::graphics {
+ 
+ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
+@@ -1461,12 +1469,17 @@
+               builder_->makeFloatConstant(instr.attributes.lod_bias));
+         }
+ 
++        const bool use_implicit_lod =
++            REXCVAR_GET(vulkan_texture_fetch_implicit_lod) && is_pixel_shader() &&
++            use_computed_lod && !instr.attributes.use_register_gradients &&
++            instr.dimension != xenos::FetchOpDimension::k3DOrStacked;
++
+         // Calculate the gradients for sampling the texture if needed.
+         // 2D vectors for k1D (because 1D images are emulated as 2D arrays),
+         // k2D.
+         // 3D vectors for k3DOrStacked, kCube.
+         spv::Id gradients_h = spv::NoResult, gradients_v = spv::NoResult;
+-        if (use_computed_lod) {
++        if (use_computed_lod && !use_implicit_lod) {
+           // TODO(Triang3l): Gradient exponent adjustment is currently not done
+           // in getCompTexLOD, so not doing it here too for now. Apply the
+           // gradient exponent biases from the word 4 of the fetch constant in
+@@ -1627,9 +1640,13 @@
+ 
+         // Sample the texture.
+         spv::ImageOperandsMask image_operands_mask =
+-            use_computed_lod ? spv::ImageOperandsGradMask : spv::ImageOperandsLodMask;
++            use_implicit_lod ? spv::ImageOperandsBiasMask
++                             : (use_computed_lod ? spv::ImageOperandsGradMask
++                                                 : spv::ImageOperandsLodMask);
+         spv::Id sample_result_unsigned, sample_result_signed;
+-        if (!use_computed_lod) {
++        if (use_implicit_lod) {
++          texture_parameters.bias = lod;
++        } else if (!use_computed_lod) {
+           texture_parameters.lod = lod;
+         }
+         if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
+@@ -1849,7 +1866,7 @@
+           sample_result_signed =
+               if_data_is_3d.createMergePhi(sample_result_signed_3d, sample_result_signed_stacked);
+         } else {
+-          if (use_computed_lod) {
++          if (use_computed_lod && !use_implicit_lod) {
+             texture_parameters.gradX = gradients_h;
+             texture_parameters.gradY = gradients_v;
+           }
+@@ -1951,7 +1968,49 @@
+         // to gamma-correct.
+         spv::Id const_float_2 = builder_->makeFloatConstant(2.0f);
+         spv::Id const_float_minus_1 = builder_->makeFloatConstant(-1.0f);
+-        {
++        if (!REXCVAR_GET(spirv_texture_sign_branch)) {
++          uint32_t result_remaining_components = used_result_nonzero_components;
++          uint32_t result_component_index;
++          while (rex::bit_scan_forward(result_remaining_components, &result_component_index)) {
++            result_remaining_components &= ~(UINT32_C(1) << result_component_index);
++            spv::Id sample_result_component_unsigned =
++                features_.image_view_format_swizzle
++                    ? builder_->createCompositeExtract(sample_result_unsigned, type_float_,
++                                                       result_component_index)
++                    : result[result_component_index];
++            spv::Id component_val = sample_result_component_unsigned;
++            if (features_.image_view_format_swizzle) {
++              spv::Id sample_result_component_signed = builder_->createCompositeExtract(
++                  sample_result_signed, type_float_, result_component_index);
++              spv::Id is_signed = builder_->createBinOp(
++                  spv::OpIEqual, type_bool_, swizzled_signs[result_component_index],
++                  builder_->makeUintConstant(uint32_t(xenos::TextureSign::kSigned)));
++              component_val = builder_->createTriOp(spv::OpSelect, type_float_, is_signed,
++                                                    sample_result_component_signed, component_val);
++            }
++            spv::Id sample_result_component_unsigned_biased = builder_->createNoContractionBinOp(
++                spv::OpFMul, type_float_, sample_result_component_unsigned, const_float_2);
++            sample_result_component_unsigned_biased = builder_->createNoContractionBinOp(
++                spv::OpFAdd, type_float_, sample_result_component_unsigned_biased,
++                const_float_minus_1);
++            spv::Id is_unsigned_biased = builder_->createBinOp(
++                spv::OpIEqual, type_bool_, swizzled_signs[result_component_index],
++                builder_->makeUintConstant(uint32_t(xenos::TextureSign::kUnsignedBiased)));
++            component_val = builder_->createTriOp(
++                spv::OpSelect, type_float_, is_unsigned_biased,
++                sample_result_component_unsigned_biased, component_val);
++            spv::Id is_gamma = builder_->createBinOp(
++                spv::OpIEqual, type_bool_, swizzled_signs[result_component_index],
++                builder_->makeUintConstant(uint32_t(xenos::TextureSign::kGamma)));
++            SpirvBuilder::IfBuilder if_gamma(is_gamma, spv::SelectionControlDontFlattenMask,
++                                               *builder_);
++            spv::Id sample_result_component_gamma =
++                PWLGammaToLinear(sample_result_component_unsigned, false);
++            if_gamma.makeEndIf();
++            result[result_component_index] =
++                if_gamma.createMergePhi(sample_result_component_gamma, component_val);
++          }
++        } else {
+           uint32_t result_remaining_components = used_result_nonzero_components;
+           uint32_t result_component_index;
+           while (rex::bit_scan_forward(result_remaining_components, &result_component_index)) {

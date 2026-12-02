@@ -1,0 +1,432 @@
+--- a/include/rex/graphics/vulkan/command_processor.h
++++ b/include/rex/graphics/vulkan/command_processor.h
+@@ -639,6 +639,42 @@
+                      TextureDescriptorSetLayoutKey::Hasher>
+       texture_transient_descriptor_sets_free_;
+ 
++  // Per-frame constant-buffer upload deduplication (Phase 6.3).
++  uint64_t constant_dedup_frame_ = UINT64_MAX;
++  bool last_system_constants_valid_ = false;
++  SpirvShaderTranslator::SystemConstants last_system_constants_{};
++  bool last_bool_loop_constants_valid_ = false;
++  uint32_t last_bool_loop_constants_[40]{};
++  bool last_fetch_constants_valid_ = false;
++  uint32_t last_fetch_constants_[6 * 32]{};
++
++  // Per-frame memoization for texture/sampler descriptor sets (Phase 6.3).
++  static constexpr uint32_t kTextureDescriptorMemoBuckets = 1024;
++  static constexpr uint32_t kTextureDescriptorMemoMaxEntries = 512;
++  struct TextureDescriptorMemoEntry {
++    uint64_t hash;
++    uint32_t handle_offset;
++    uint16_t texture_count;
++    uint16_t sampler_count;
++    bool is_vertex;
++    VkDescriptorSet set;
++  };
++  uint64_t texture_descriptor_memo_frame_ = UINT64_MAX;
++  std::vector<int32_t> texture_descriptor_memo_buckets_;
++  std::vector<TextureDescriptorMemoEntry> texture_descriptor_memo_entries_;
++  std::vector<uint64_t> texture_descriptor_memo_handles_;
++  std::vector<uint64_t> texture_descriptor_memo_scratch_;
++  void ResetTextureDescriptorMemo();
++  VkDescriptorSet LookupTextureDescriptorMemo(
++      bool is_vertex, uint32_t texture_count, uint32_t sampler_count,
++      const VkDescriptorImageInfo* texture_image_info,
++      const VkDescriptorImageInfo* sampler_image_info, uint64_t& out_hash);
++  void InsertTextureDescriptorMemo(bool is_vertex, uint32_t texture_count,
++                                   uint32_t sampler_count,
++                                   const VkDescriptorImageInfo* texture_image_info,
++                                   const VkDescriptorImageInfo* sampler_image_info,
++                                   uint64_t hash, VkDescriptorSet set);
++
+   std::unique_ptr<VulkanSharedMemory> shared_memory_;
+ 
+   std::unique_ptr<VulkanPrimitiveProcessor> primitive_processor_;
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -107,6 +107,14 @@
+     .range(1, 3)
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ 
++REXCVAR_DEFINE_BOOL(vulkan_descriptor_memo, true, "GPU/Vulkan",
++                    "Memoize texture/sampler descriptor sets within each frame")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
++REXCVAR_DEFINE_BOOL(vulkan_constant_dedup, true, "GPU/Vulkan",
++                    "Skip re-uploading unchanged System/BoolLoop/Fetch constant buffers")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
+ REXCVAR_DEFINE_DOUBLE(gpu_traco_quadro_s, 0.0, "GPU/Vulkan",
+                       "Debug: seconds after start at which the draws and resolves of one or more "
+                       "frames are written to the log (0 = never)")
+@@ -6768,6 +6776,7 @@
+ void VulkanCommandProcessor::ClearTransientDescriptorPools() {
+   texture_transient_descriptor_sets_free_.clear();
+   texture_transient_descriptor_sets_used_.clear();
++  ResetTextureDescriptorMemo();
+   transient_descriptor_allocator_textures_.Reset();
+ 
+   constants_transient_descriptors_free_.clear();
+@@ -7717,28 +7726,47 @@
+   constexpr uint32_t kAllConstantBuffersMask =
+       (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferCount) - 1;
+   assert_zero(current_constant_buffers_up_to_date_ & ~kAllConstantBuffersMask);
++  const bool use_constant_dedup = REXCVAR_GET(vulkan_constant_dedup);
++  if (!use_constant_dedup || constant_dedup_frame_ != frame_current_) {
++    last_system_constants_valid_ = false;
++    last_bool_loop_constants_valid_ = false;
++    last_fetch_constants_valid_ = false;
++    constant_dedup_frame_ = frame_current_;
++  }
+   if ((current_constant_buffers_up_to_date_ & kAllConstantBuffersMask) != kAllConstantBuffersMask) {
+-    current_graphics_descriptor_set_values_up_to_date_ &=
+-        ~(UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants);
++    bool any_constant_buffer_updated = false;
+     size_t uniform_buffer_alignment =
+         size_t(vulkan_device->properties().minUniformBufferOffsetAlignment);
+     // System constants.
+     if (!(current_constant_buffers_up_to_date_ &
+           (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferSystem))) {
+-      VkDescriptorBufferInfo& buffer_info =
+-          current_constant_buffer_infos_[SpirvShaderTranslator::kConstantBufferSystem];
+-      uint8_t* mapping = uniform_buffer_pool_->Request(
+-          frame_current_, sizeof(SpirvShaderTranslator::SystemConstants), uniform_buffer_alignment,
+-          buffer_info.buffer, buffer_info.offset);
+-      if (!mapping) {
+-        return false;
++      if (use_constant_dedup && last_system_constants_valid_ &&
++          std::memcmp(&last_system_constants_, &system_constants_,
++                      sizeof(SpirvShaderTranslator::SystemConstants)) == 0) {
++        current_constant_buffers_up_to_date_ |= UINT32_C(1)
++                                                << SpirvShaderTranslator::kConstantBufferSystem;
++      } else {
++        VkDescriptorBufferInfo& buffer_info =
++            current_constant_buffer_infos_[SpirvShaderTranslator::kConstantBufferSystem];
++        uint8_t* mapping = uniform_buffer_pool_->Request(
++            frame_current_, sizeof(SpirvShaderTranslator::SystemConstants),
++            uniform_buffer_alignment, buffer_info.buffer, buffer_info.offset);
++        if (!mapping) {
++          return false;
++        }
++        buffer_info.range = sizeof(SpirvShaderTranslator::SystemConstants);
++        std::memcpy(mapping, &system_constants_, sizeof(SpirvShaderTranslator::SystemConstants));
++        if (use_constant_dedup) {
++          std::memcpy(&last_system_constants_, &system_constants_,
++                      sizeof(SpirvShaderTranslator::SystemConstants));
++          last_system_constants_valid_ = true;
++        }
++        perf_baseline.Add(rex::core::PerformanceMetric::kUploadBytesSystem,
++                          sizeof(SpirvShaderTranslator::SystemConstants));
++        current_constant_buffers_up_to_date_ |= UINT32_C(1)
++                                                << SpirvShaderTranslator::kConstantBufferSystem;
++        any_constant_buffer_updated = true;
+       }
+-      buffer_info.range = sizeof(SpirvShaderTranslator::SystemConstants);
+-      std::memcpy(mapping, &system_constants_, sizeof(SpirvShaderTranslator::SystemConstants));
+-      perf_baseline.Add(rex::core::PerformanceMetric::kUploadBytesSystem,
+-                        sizeof(SpirvShaderTranslator::SystemConstants));
+-      current_constant_buffers_up_to_date_ |= UINT32_C(1)
+-                                              << SpirvShaderTranslator::kConstantBufferSystem;
+     }
+     // Vertex shader float constants.
+     if (!(current_constant_buffers_up_to_date_ &
+@@ -7774,6 +7802,7 @@
+       }
+       current_constant_buffers_up_to_date_ |= UINT32_C(1)
+                                               << SpirvShaderTranslator::kConstantBufferFloatVertex;
++      any_constant_buffer_updated = true;
+     }
+     // Pixel shader float constants.
+     if (!(current_constant_buffers_up_to_date_ &
+@@ -7804,43 +7833,75 @@
+       }
+       current_constant_buffers_up_to_date_ |= UINT32_C(1)
+                                               << SpirvShaderTranslator::kConstantBufferFloatPixel;
++      any_constant_buffer_updated = true;
+     }
+     // Bool and loop constants.
+     if (!(current_constant_buffers_up_to_date_ &
+           (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferBoolLoop))) {
+-      VkDescriptorBufferInfo& buffer_info =
+-          current_constant_buffer_infos_[SpirvShaderTranslator::kConstantBufferBoolLoop];
+       constexpr size_t kBoolLoopConstantsSize = sizeof(uint32_t) * (8 + 32);
+-      uint8_t* mapping = uniform_buffer_pool_->Request(frame_current_, kBoolLoopConstantsSize,
+-                                                       uniform_buffer_alignment, buffer_info.buffer,
+-                                                       buffer_info.offset);
+-      if (!mapping) {
+-        return false;
++      if (use_constant_dedup && last_bool_loop_constants_valid_ &&
++          std::memcmp(last_bool_loop_constants_, &regs[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031],
++                      kBoolLoopConstantsSize) == 0) {
++        current_constant_buffers_up_to_date_ |= UINT32_C(1)
++                                                << SpirvShaderTranslator::kConstantBufferBoolLoop;
++      } else {
++        VkDescriptorBufferInfo& buffer_info =
++            current_constant_buffer_infos_[SpirvShaderTranslator::kConstantBufferBoolLoop];
++        uint8_t* mapping = uniform_buffer_pool_->Request(
++            frame_current_, kBoolLoopConstantsSize, uniform_buffer_alignment, buffer_info.buffer,
++            buffer_info.offset);
++        if (!mapping) {
++          return false;
++        }
++        buffer_info.range = VkDeviceSize(kBoolLoopConstantsSize);
++        std::memcpy(mapping, &regs[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031],
++                    kBoolLoopConstantsSize);
++        if (use_constant_dedup) {
++          std::memcpy(last_bool_loop_constants_, &regs[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031],
++                      kBoolLoopConstantsSize);
++          last_bool_loop_constants_valid_ = true;
++        }
++        perf_baseline.Add(rex::core::PerformanceMetric::kUploadBytesBoolLoop,
++                          kBoolLoopConstantsSize);
++        current_constant_buffers_up_to_date_ |= UINT32_C(1)
++                                                << SpirvShaderTranslator::kConstantBufferBoolLoop;
++        any_constant_buffer_updated = true;
+       }
+-      buffer_info.range = VkDeviceSize(kBoolLoopConstantsSize);
+-      std::memcpy(mapping, &regs[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031], kBoolLoopConstantsSize);
+-      perf_baseline.Add(rex::core::PerformanceMetric::kUploadBytesBoolLoop,
+-                        kBoolLoopConstantsSize);
+-      current_constant_buffers_up_to_date_ |= UINT32_C(1)
+-                                              << SpirvShaderTranslator::kConstantBufferBoolLoop;
+     }
+     // Fetch constants.
+     if (!(current_constant_buffers_up_to_date_ &
+           (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferFetch))) {
+-      VkDescriptorBufferInfo& buffer_info =
+-          current_constant_buffer_infos_[SpirvShaderTranslator::kConstantBufferFetch];
+       constexpr size_t kFetchConstantsSize = sizeof(uint32_t) * 6 * 32;
+-      uint8_t* mapping = uniform_buffer_pool_->Request(frame_current_, kFetchConstantsSize,
+-                                                       uniform_buffer_alignment, buffer_info.buffer,
+-                                                       buffer_info.offset);
+-      if (!mapping) {
+-        return false;
+-      }
+-      buffer_info.range = VkDeviceSize(kFetchConstantsSize);
+-      std::memcpy(mapping, &regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0], kFetchConstantsSize);
+-      perf_baseline.Add(rex::core::PerformanceMetric::kUploadBytesFetch, kFetchConstantsSize);
+-      current_constant_buffers_up_to_date_ |= UINT32_C(1)
+-                                              << SpirvShaderTranslator::kConstantBufferFetch;
++      if (use_constant_dedup && last_fetch_constants_valid_ &&
++          std::memcmp(last_fetch_constants_, &regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0],
++                      kFetchConstantsSize) == 0) {
++        current_constant_buffers_up_to_date_ |= UINT32_C(1)
++                                                << SpirvShaderTranslator::kConstantBufferFetch;
++      } else {
++        VkDescriptorBufferInfo& buffer_info =
++            current_constant_buffer_infos_[SpirvShaderTranslator::kConstantBufferFetch];
++        uint8_t* mapping = uniform_buffer_pool_->Request(frame_current_, kFetchConstantsSize,
++                                                         uniform_buffer_alignment,
++                                                         buffer_info.buffer, buffer_info.offset);
++        if (!mapping) {
++          return false;
++        }
++        buffer_info.range = VkDeviceSize(kFetchConstantsSize);
++        std::memcpy(mapping, &regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0], kFetchConstantsSize);
++        if (use_constant_dedup) {
++          std::memcpy(last_fetch_constants_, &regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0],
++                      kFetchConstantsSize);
++          last_fetch_constants_valid_ = true;
++        }
++        perf_baseline.Add(rex::core::PerformanceMetric::kUploadBytesFetch, kFetchConstantsSize);
++        current_constant_buffers_up_to_date_ |= UINT32_C(1)
++                                                << SpirvShaderTranslator::kConstantBufferFetch;
++        any_constant_buffer_updated = true;
++      }
++    }
++    if (any_constant_buffer_updated) {
++      current_graphics_descriptor_set_values_up_to_date_ &=
++          ~(UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants);
+     }
+   }
+ 
+@@ -7870,10 +7931,11 @@
+       ~((UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetTexturesVertex) |
+         (UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetTexturesPixel));
+ 
+-  // Make sure new descriptor sets are bound to the command buffer.
+-
+-  current_graphics_descriptor_sets_bound_up_to_date_ &=
+-      current_graphics_descriptor_set_values_up_to_date_;
++  const bool use_descriptor_memo = REXCVAR_GET(vulkan_descriptor_memo);
++  if (use_descriptor_memo && texture_descriptor_memo_frame_ != frame_current_) {
++    ResetTextureDescriptorMemo();
++    texture_descriptor_memo_frame_ = frame_current_;
++  }
+ 
+   // Fill the texture and sampler write image infos.
+ 
+@@ -7930,6 +7992,52 @@
+     }
+   }
+ 
++  uint64_t vertex_memo_hash = 0;
++  uint64_t pixel_memo_hash = 0;
++  if (use_descriptor_memo) {
++    if (write_vertex_textures) {
++      VkDescriptorSet cached = LookupTextureDescriptorMemo(
++          true, texture_count_vertex, sampler_count_vertex,
++          descriptor_write_image_info_.data() + vertex_texture_image_info_offset,
++          descriptor_write_image_info_.data() + vertex_sampler_image_info_offset, vertex_memo_hash);
++      if (cached != VK_NULL_HANDLE) {
++        write_vertex_textures = false;
++        current_graphics_descriptor_set_values_up_to_date_ |=
++            UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetTexturesVertex;
++        if (current_graphics_descriptor_sets_[SpirvShaderTranslator::kDescriptorSetTexturesVertex] !=
++            cached) {
++          current_graphics_descriptor_sets_[SpirvShaderTranslator::kDescriptorSetTexturesVertex] =
++              cached;
++          current_graphics_descriptor_sets_bound_up_to_date_ &=
++              ~(UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetTexturesVertex);
++        }
++      }
++    }
++    if (write_pixel_textures) {
++      VkDescriptorSet cached = LookupTextureDescriptorMemo(
++          false, texture_count_pixel, sampler_count_pixel,
++          descriptor_write_image_info_.data() + pixel_texture_image_info_offset,
++          descriptor_write_image_info_.data() + pixel_sampler_image_info_offset, pixel_memo_hash);
++      if (cached != VK_NULL_HANDLE) {
++        write_pixel_textures = false;
++        current_graphics_descriptor_set_values_up_to_date_ |=
++            UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetTexturesPixel;
++        if (current_graphics_descriptor_sets_[SpirvShaderTranslator::kDescriptorSetTexturesPixel] !=
++            cached) {
++          current_graphics_descriptor_sets_[SpirvShaderTranslator::kDescriptorSetTexturesPixel] =
++              cached;
++          current_graphics_descriptor_sets_bound_up_to_date_ &=
++              ~(UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetTexturesPixel);
++        }
++      }
++    }
++  }
++
++  // Make sure new descriptor sets are bound to the command buffer.
++
++  current_graphics_descriptor_sets_bound_up_to_date_ &=
++      current_graphics_descriptor_set_values_up_to_date_;
++
+   // Write the new descriptor sets.
+ 
+   // Consecutive bindings updated via a single VkWriteDescriptorSet must have
+@@ -7997,6 +8105,13 @@
+     write_descriptor_set_bits |= UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetTexturesVertex;
+     current_graphics_descriptor_sets_[SpirvShaderTranslator::kDescriptorSetTexturesVertex] =
+         write_textures[0].dstSet;
++    if (use_descriptor_memo) {
++      InsertTextureDescriptorMemo(
++          true, texture_count_vertex, sampler_count_vertex,
++          descriptor_write_image_info_.data() + vertex_texture_image_info_offset,
++          descriptor_write_image_info_.data() + vertex_sampler_image_info_offset,
++          vertex_memo_hash, write_textures[0].dstSet);
++    }
+   }
+   // Pixel shader textures and samplers.
+   if (write_pixel_textures) {
+@@ -8015,6 +8130,13 @@
+     write_descriptor_set_bits |= UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetTexturesPixel;
+     current_graphics_descriptor_sets_[SpirvShaderTranslator::kDescriptorSetTexturesPixel] =
+         write_textures[0].dstSet;
++    if (use_descriptor_memo) {
++      InsertTextureDescriptorMemo(
++          false, texture_count_pixel, sampler_count_pixel,
++          descriptor_write_image_info_.data() + pixel_texture_image_info_offset,
++          descriptor_write_image_info_.data() + pixel_sampler_image_info_offset,
++          pixel_memo_hash, write_textures[0].dstSet);
++    }
+   }
+   // Write.
+   if (write_descriptor_set_count) {
+@@ -8056,6 +8178,91 @@
+   return true;
+ }
+ 
++void VulkanCommandProcessor::ResetTextureDescriptorMemo() {
++  if (texture_descriptor_memo_buckets_.size() != kTextureDescriptorMemoBuckets) {
++    texture_descriptor_memo_buckets_.assign(kTextureDescriptorMemoBuckets, -1);
++  } else if (!texture_descriptor_memo_entries_.empty()) {
++    std::fill(texture_descriptor_memo_buckets_.begin(), texture_descriptor_memo_buckets_.end(), -1);
++  }
++  texture_descriptor_memo_entries_.clear();
++  texture_descriptor_memo_handles_.clear();
++}
++
++VkDescriptorSet VulkanCommandProcessor::LookupTextureDescriptorMemo(
++    bool is_vertex, uint32_t texture_count, uint32_t sampler_count,
++    const VkDescriptorImageInfo* texture_image_info,
++    const VkDescriptorImageInfo* sampler_image_info, uint64_t& out_hash) {
++  const uint32_t total = texture_count + sampler_count;
++  texture_descriptor_memo_scratch_.resize(total);
++  uint64_t h = 14695981039346656037ULL;
++  auto mix = [&](uint64_t v) {
++    h ^= v;
++    h *= 1099511628211ULL;
++  };
++  mix((uint64_t(is_vertex) << 32) | (uint64_t(texture_count) << 16) | sampler_count);
++  for (uint32_t i = 0; i < texture_count; ++i) {
++    uint64_t v = uint64_t(texture_image_info[i].imageView);
++    texture_descriptor_memo_scratch_[i] = v;
++    mix(v);
++  }
++  for (uint32_t i = 0; i < sampler_count; ++i) {
++    uint64_t v = uint64_t(sampler_image_info[i].sampler);
++    texture_descriptor_memo_scratch_[texture_count + i] = v;
++    mix(v);
++  }
++  out_hash = h;
++
++  if (texture_descriptor_memo_buckets_.size() != kTextureDescriptorMemoBuckets) {
++    return VK_NULL_HANDLE;
++  }
++  const uint32_t mask = kTextureDescriptorMemoBuckets - 1;
++  uint32_t slot = uint32_t(h) & mask;
++  for (uint32_t probe = 0; probe < kTextureDescriptorMemoBuckets; ++probe) {
++    int32_t idx = texture_descriptor_memo_buckets_[slot];
++    if (idx < 0) {
++      return VK_NULL_HANDLE;
++    }
++    const TextureDescriptorMemoEntry& entry = texture_descriptor_memo_entries_[idx];
++    if (entry.hash == h && entry.is_vertex == is_vertex &&
++        entry.texture_count == texture_count && entry.sampler_count == sampler_count &&
++        (total == 0 ||
++         std::memcmp(texture_descriptor_memo_handles_.data() + entry.handle_offset,
++                     texture_descriptor_memo_scratch_.data(), total * sizeof(uint64_t)) == 0)) {
++      return entry.set;
++    }
++    slot = (slot + 1) & mask;
++  }
++  return VK_NULL_HANDLE;
++}
++
++void VulkanCommandProcessor::InsertTextureDescriptorMemo(
++    bool is_vertex, uint32_t texture_count, uint32_t sampler_count,
++    const VkDescriptorImageInfo* texture_image_info,
++    const VkDescriptorImageInfo* sampler_image_info, uint64_t hash, VkDescriptorSet set) {
++  if (texture_descriptor_memo_entries_.size() >= kTextureDescriptorMemoMaxEntries ||
++      texture_descriptor_memo_buckets_.size() != kTextureDescriptorMemoBuckets) {
++    return;
++  }
++  const uint32_t total = texture_count + sampler_count;
++  const uint32_t offset = uint32_t(texture_descriptor_memo_handles_.size());
++  texture_descriptor_memo_handles_.reserve(offset + total);
++  for (uint32_t i = 0; i < texture_count; ++i) {
++    texture_descriptor_memo_handles_.push_back(uint64_t(texture_image_info[i].imageView));
++  }
++  for (uint32_t i = 0; i < sampler_count; ++i) {
++    texture_descriptor_memo_handles_.push_back(uint64_t(sampler_image_info[i].sampler));
++  }
++  const int32_t new_idx = int32_t(texture_descriptor_memo_entries_.size());
++  texture_descriptor_memo_entries_.push_back(TextureDescriptorMemoEntry{
++      hash, offset, uint16_t(texture_count), uint16_t(sampler_count), is_vertex, set});
++  const uint32_t mask = kTextureDescriptorMemoBuckets - 1;
++  uint32_t slot = uint32_t(hash) & mask;
++  while (texture_descriptor_memo_buckets_[slot] >= 0) {
++    slot = (slot + 1) & mask;
++  }
++  texture_descriptor_memo_buckets_[slot] = new_idx;
++}
++
+ uint32_t VulkanCommandProcessor::WriteTransientTextureBindings(
+     bool is_vertex, uint32_t texture_count, uint32_t sampler_count,
+     VkDescriptorSetLayout descriptor_set_layout, const VkDescriptorImageInfo* texture_image_info,
