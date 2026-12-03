@@ -701,6 +701,15 @@ BL2 already uploads only used float constants. **Status (2026-12-01): implemente
 - **Input-latency defaults (`f42cb11`, `android/patches/16-vulkan-max-frames-in-flight.patch`):** `vulkan_max_frames_in_flight` (default `1`, hot-reloadable), `vsync` default `false`, `TouchControlsView` path reuse + 60 Hz stick-redraw throttle, and `tools/menu_dpad_baseline.py` improved `MAIN MENU` cadence from `11.9 FPS` (`83.8 ms`) to `14.4–14.8 FPS` (`67.5–68.4 ms`) and passed `gameplay-hud` ABBA (4/4).
 - **EDRAM resolve/upload profile (`gpu_cronometro`, `30c1f958`):** With `desenho` reduced to `16.4–18.1 ms` (`MAIN MENU`) / `22.3 ms` (`gameplay-hud`), `dump + copia + cargas de textura` accounts for `19.6 ms/frame` (`22` EDRAM-resolved RT reloads, `10.6–12.3 Mpx/frame`). `gpu_atalho_resolve=true` (keeping the `0x139EE000u` depth guard) rendered `MAIN MENU` cleanly at `15.8–16.0 FPS` (`44.9 ms` GPU, net `1.7 ms` saved); lifting the `0x139EE000u` guard caused horizontal shadow-band lines on `k_24_8` targets and was reverted.
 
+### 6.3c Direct GPU-to-GPU EDRAM resolve & texture-upload elimination
+
+- [x] Prototyped `gpu_atalho_direct_copy` (`vkCmdCopyImage` for matching 1× color RT resolves) and A/B-tested `gpu_atalho_resolve=true` on `MAIN MENU` (`30c1f958`).
+- [ ] Fix pre-existing R↔B channel swap in `gpu_atalho_resolve` (`atalho_conversao.cs.glsl` / `render_target_cache.cpp:3633`) before enabling `gpu_atalho_resolve` or `gpu_atalho_direct_copy`.
+
+**Status (2026-12-03): screened on `MAIN MENU` (`30c1f958`); reverted due to R↔B swap.** `gpu_atalho_resolve=true` + `gpu_atalho_direct_copy=true` increased atalho resolves from `6.0` to `10.0/frame` (`GPU por quadro` `44.5–45.0 ms` vs. `46.2–47.7 ms` control, `ft_p50` `62.1–65.3 ms` / `16.0–16.2 FPS`), but visual inspection of `final_candidate.png` showed an R↔B channel swap (blue `CONTINUE`, orange sky) that persisted even with `gpu_atalho_direct_copy=false`. Experimental patch `27` was reverted; `gpu_atalho_resolve` remains `false`.
+
+Targets: `tools/rexglue-sdk-android/src/graphics/vulkan/render_target_cache.cpp:3350-3640`, `tools/rexglue-sdk-android/src/graphics/shaders/atalho_conversao.cs.glsl`.
+
 ### 6.4 Allocation, draw merging, and vertex-order research
 
 - [ ] Profile per-draw allocations and destruction first; introduce stable command/descriptor slots only if they are a measured hotspot.
