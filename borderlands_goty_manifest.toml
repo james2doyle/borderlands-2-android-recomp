@@ -3022,6 +3022,155 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# gameplay vtable 0x83474F00
+[entrypoint.functions.0x83474F00]
+name = "sub_83474F00"
+
+[entrypoint.functions.0x83474F20]
+name = "sub_83474F20"
+
+[entrypoint.functions.0x83474F38]
+name = "sub_83474F38"
+
+[entrypoint.functions.0x83474F40]
+name = "sub_83474F40"
+
+[entrypoint.functions.0x83474F80]
+name = "sub_83474F80"
+
+[entrypoint.functions.0x83474F88]
+name = "sub_83474F88"
+
+[entrypoint.functions.0x83474FC8]
+name = "sub_83474FC8"
+
+[entrypoint.functions.0x83475010]
+name = "sub_83475010"
+
+[entrypoint.functions.0x83475060]
+name = "sub_83475060"
+
+[entrypoint.functions.0x834750A8]
+name = "sub_834750A8"
+
+[entrypoint.functions.0x834750F8]
+name = "sub_834750F8"
+
+[entrypoint.functions.0x83475108]
+name = "sub_83475108"
+
+[entrypoint.functions.0x83475120]
+name = "sub_83475120"
+
+[entrypoint.functions.0x83475130]
+name = "sub_83475130"
+
+[entrypoint.functions.0x83475140]
+name = "sub_83475140"
+
+[entrypoint.functions.0x83475150]
+name = "sub_83475150"
+
+[entrypoint.functions.0x83475160]
+name = "sub_83475160"
+
+[entrypoint.functions.0x83475170]
+name = "sub_83475170"
+
+[entrypoint.functions.0x83475180]
+name = "sub_83475180"
+
+[entrypoint.functions.0x834751A0]
+name = "sub_834751A0"
+
+[entrypoint.functions.0x834751C0]
+name = "sub_834751C0"
+
+[entrypoint.functions.0x834751E0]
+name = "sub_834751E0"
+
+[entrypoint.functions.0x83475200]
+name = "sub_83475200"
+
+[entrypoint.functions.0x83475220]
+name = "sub_83475220"
+
+[entrypoint.functions.0x83475240]
+name = "sub_83475240"
+
+[entrypoint.functions.0x83475248]
+name = "sub_83475248"
+
+[entrypoint.functions.0x83475250]
+name = "sub_83475250"
+
+[entrypoint.functions.0x83475258]
+name = "sub_83475258"
+
+[entrypoint.functions.0x83475298]
+name = "sub_83475298"
+
+[entrypoint.functions.0x834752D0]
+name = "sub_834752D0"
+
+[entrypoint.functions.0x83475308]
+name = "sub_83475308"
+
+[entrypoint.functions.0x83475310]
+name = "sub_83475310"
+
+[entrypoint.functions.0x83475318]
+name = "sub_83475318"
+
+[entrypoint.functions.0x83475320]
+name = "sub_83475320"
+
+[entrypoint.functions.0x83475328]
+name = "sub_83475328"
+
+[entrypoint.functions.0x83475360]
+name = "sub_83475360"
+
+[entrypoint.functions.0x83475368]
+name = "sub_83475368"
+
+[entrypoint.functions.0x83475370]
+name = "sub_83475370"
+
+[entrypoint.functions.0x83475378]
+name = "sub_83475378"
+
+[entrypoint.functions.0x83475380]
+name = "sub_83475380"
+
+[entrypoint.functions.0x83475388]
+name = "sub_83475388"
+
+[entrypoint.functions.0x83475390]
+name = "sub_83475390"
+
+[entrypoint.functions.0x83475398]
+name = "sub_83475398"
+
+[entrypoint.functions.0x834753A0]
+name = "sub_834753A0"
+
+[entrypoint.functions.0x834753A8]
+name = "sub_834753A8"
+
+[entrypoint.functions.0x834753B0]
+name = "sub_834753B0"
+
+[entrypoint.functions.0x834753B8]
+name = "sub_834753B8"
+
+[entrypoint.functions.0x834753C0]
+name = "sub_834753C0"
+
+[entrypoint.functions.0x83475830]
+name = "sub_83475830"
+
+
 # save/quit vtable + 0x82DC3618
 [entrypoint.functions.0x82DC3618]
 name = "sub_82DC3618"
