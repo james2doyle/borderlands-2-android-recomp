@@ -705,7 +705,7 @@ BL2 already uploads only used float constants. **Status (2026-12-01): implemente
 
 - [x] Fix R↔B channel swap in `gpu_atalho_resolve` (`android/patches/27-vulkan-atalho-rb-swap-fix.patch`): added `gpu_atalho_invert_swap` (default `true`) for `k_8_8_8_8` (`1F5F8000` uses `swap=1, endian=0`, where the normal `LoadTexture` path applies `k8in32` + view swizzle).
 - [x] Verify `gpu_atalho_resolve=true` visually on `MAIN MENU` (`/tmp/menu_atalho_inv`: blue sky, yellow `CONTINUE`, `ft_p50 = 62.5–63.4 ms`, `81 frames / 5 s = 16.2 FPS`, `GPU por quadro = 44.8–45.6 ms`) and `gameplay-hud` (`/tmp/hud_atalho_rbfix`: `hud_ready`, `gameplay_hud.png` clean, `0` `MISSING_FUNC`).
-- [ ] Re-test direct `vkCmdCopyImage` for matching float formats (`k_16_16_FLOAT`, `k_16_16_16_16_FLOAT`, `k_32_FLOAT`) on top of `27-vulkan-atalho-rb-swap-fix.patch` and run a repeated ABBA before promoting `gpu_atalho_resolve=true`.
+- [x] Re-tested float-only `vkCmdCopyImage` (`gpu_atalho_direct_copy`) for `k_16_16_FLOAT`, `k_16_16_16_16_FLOAT`, `k_32_FLOAT` on top of `27-vulkan-atalho-rb-swap-fix.patch`: `0` resolves matched the float-only direct-copy eligibility on `MAIN MENU` (`ft_p50` `63.23 ms` vs. `63.00 ms` control, `6.0` resolves/frame unchanged), so the `gpu_atalho_direct_copy` prototype was reverted; `gpu_atalho_resolve` remains default `false` pending a repeated ABBA.
 
 Targets: `tools/rexglue-sdk-android/src/graphics/vulkan/render_target_cache.cpp:3586`.
 
