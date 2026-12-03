@@ -703,12 +703,11 @@ BL2 already uploads only used float constants. **Status (2026-12-01): implemente
 
 ### 6.3c Direct GPU-to-GPU EDRAM resolve & texture-upload elimination
 
-- [x] Prototyped `gpu_atalho_direct_copy` (`vkCmdCopyImage` for matching 1× color RT resolves) and A/B-tested `gpu_atalho_resolve=true` on `MAIN MENU` (`30c1f958`).
-- [ ] Fix pre-existing R↔B channel swap in `gpu_atalho_resolve` (`atalho_conversao.cs.glsl` / `render_target_cache.cpp:3633`) before enabling `gpu_atalho_resolve` or `gpu_atalho_direct_copy`.
+- [x] Fix R↔B channel swap in `gpu_atalho_resolve` (`android/patches/27-vulkan-atalho-rb-swap-fix.patch`): added `gpu_atalho_invert_swap` (default `true`) for `k_8_8_8_8` (`1F5F8000` uses `swap=1, endian=0`, where the normal `LoadTexture` path applies `k8in32` + view swizzle).
+- [x] Verify `gpu_atalho_resolve=true` visually on `MAIN MENU` (`/tmp/menu_atalho_inv`: blue sky, yellow `CONTINUE`, `ft_p50 = 62.5–63.4 ms`, `81 frames / 5 s = 16.2 FPS`, `GPU por quadro = 44.8–45.6 ms`) and `gameplay-hud` (`/tmp/hud_atalho_rbfix`: `hud_ready`, `gameplay_hud.png` clean, `0` `MISSING_FUNC`).
+- [ ] Re-test direct `vkCmdCopyImage` for matching float formats (`k_16_16_FLOAT`, `k_16_16_16_16_FLOAT`, `k_32_FLOAT`) on top of `27-vulkan-atalho-rb-swap-fix.patch` and run a repeated ABBA before promoting `gpu_atalho_resolve=true`.
 
-**Status (2026-12-03): screened on `MAIN MENU` (`30c1f958`); reverted due to R↔B swap.** `gpu_atalho_resolve=true` + `gpu_atalho_direct_copy=true` increased atalho resolves from `6.0` to `10.0/frame` (`GPU por quadro` `44.5–45.0 ms` vs. `46.2–47.7 ms` control, `ft_p50` `62.1–65.3 ms` / `16.0–16.2 FPS`), but visual inspection of `final_candidate.png` showed an R↔B channel swap (blue `CONTINUE`, orange sky) that persisted even with `gpu_atalho_direct_copy=false`. Experimental patch `27` was reverted; `gpu_atalho_resolve` remains `false`.
-
-Targets: `tools/rexglue-sdk-android/src/graphics/vulkan/render_target_cache.cpp:3350-3640`, `tools/rexglue-sdk-android/src/graphics/shaders/atalho_conversao.cs.glsl`.
+Targets: `tools/rexglue-sdk-android/src/graphics/vulkan/render_target_cache.cpp:3586`.
 
 ### 6.4 Allocation, draw merging, and vertex-order research
 

@@ -1,0 +1,41 @@
+--- a/src/graphics/vulkan/render_target_cache.cpp
++++ b/src/graphics/vulkan/render_target_cache.cpp
+@@ -83,6 +83,9 @@
+                     "the render target straight into that texture (at the render scale), skipping the EDRAM dump, "
+                     "the copy to guest memory and the texture load at 1x (VulkanTextureCache::Atalho)")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++REXCVAR_DEFINE_BOOL(gpu_atalho_invert_swap, true, "GPU",
++                    "Invert copy_dest_swap in Atalho shader for k_8_8_8_8")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+ REXCVAR_DEFINE_BOOL(gpu_probe_m44_native, false, "GPU/Vulkan",
+                     "BL2 M44: bracket the first frame-linked 132B0000 scene-color resolve")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+@@ -3517,12 +3520,13 @@
+         if (is_swap) ++s_atlsw_logged;
+         REXGPU_INFO(
+             "[PROBE][atalhotake] n={} call={} dest={:08X} {}x{} mode={} kind={} rtfmt={} dstfmt={} "
+-            "swap={} exp={} rtx={} rty={} rtbase={} forced={} aw={} ah={} rt={:p} img={:p} "
++            "swap={} endian={} exp={} rtx={} rty={} rtbase={} forced={} aw={} ah={} rt={:p} img={:p} "
+             "rtkey={}:p{}:f{}",
+             s_atl_logged, s_atl, atalho.dest_base, atalho.host_width, atalho.host_height,
+             atalho_mode, atalho_source_kind, uint32_t(atalho_rt->key().GetColorFormat()),
+             uint32_t(resolve_info.copy_dest_info.copy_dest_format),
+             resolve_info.copy_dest_info.copy_dest_swap ? 1 : 0,
++            uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
+             int32_t(resolve_info.copy_dest_info.copy_dest_exp_bias), atalho_rt_x, atalho_rt_y,
+             atalho_rt->key().base_tiles, force_vdswap_atalho ? 1 : 0, atalho.width,
+             atalho.height, static_cast<const void*>(atalho_rt),
+@@ -3583,7 +3587,12 @@
+       atalho_constants.exp_factor = atalho_exp_factor;
+       atalho_constants.mode = atalho_mode;
+       atalho_constants.pitch = atalho.host_width;
+-      atalho_constants.swap = resolve_info.copy_dest_info.copy_dest_swap ? 1 : 0;
++      bool swap_rb = resolve_info.copy_dest_info.copy_dest_swap != 0;
++      if (REXCVAR_GET(gpu_atalho_invert_swap) &&
++          atalho.format == xenos::TextureFormat::k_8_8_8_8) {
++        swap_rb = !swap_rb;
++      }
++      atalho_constants.swap = swap_rb ? 1 : 0;
+       atalho_constants.source_kind = atalho_source_kind;
+       atalho_constants.sample_index = atalho_sample_index;
+       command_buffer.CmdVkPushConstants(atalho_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
