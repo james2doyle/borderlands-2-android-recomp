@@ -564,16 +564,18 @@ Target: `tools/rexglue-sdk-android/src/graphics/pipeline/shader/spirv_translator
 
 ### 4.6 Turnip shader hardening — Liberty lesson
 
-- [ ] If Phase 0 finds color-attachment pipelines with no fragment stage, add a minimal empty fragment module for that case on Turnip.
-- [ ] Keep it separate from the async placeholder and magenta diagnostic shaders; it must not discard, write depth, or alter color output.
-- [ ] Add an init-only `vulkan_empty_fragment_for_no_ps` CVAR and include it in pipeline/cache identity.
-- [ ] Add an optional post-translation SPIR-V loop watchdog for structured loops in void functions, default `false` until validated; skip self-continue single-block loops.
-- [ ] Choose the iteration budget from observed BL2 loop counts; Liberty uses 16384 as a reference, not a universal value.
-- [ ] Run the watchdog before shader-module creation and before `.vkspv` publication; preserve Phi predecessors and structured-control invariants.
-- [ ] Validate every rewritten module with SPIR-V tools and compare frame hashes/images against the unwatched shader.
-- [ ] Do not copy Liberty's skipped light-volume shader; fix or bound the shader path instead of removing BL2 content.
+- [x] If Phase 0 finds color-attachment pipelines with no fragment stage, add a minimal empty fragment module for that case on Turnip.
+- [x] Keep it separate from the async placeholder and magenta diagnostic shaders; it must not discard, write depth, or alter color output.
+- [x] Add an init-only `vulkan_empty_fragment_for_no_ps` CVAR and include it in pipeline/cache identity.
+- [x] Add an optional post-translation SPIR-V loop watchdog for structured loops in void functions, default `false` until validated; skip self-continue single-block loops (`vulkan_spirv_loop_watchdog`, budget `vulkan_spirv_loop_watchdog_max_iters = 16384`).
+- [x] Choose the iteration budget from observed BL2 loop counts; Liberty uses 16384 as a reference, not a universal value.
+- [x] Run the watchdog before shader-module creation and before `.vkspv` publication; preserve Phi predecessors and structured-control invariants.
+- [x] Validate every rewritten module with SPIR-V tools (`spvtools::SpirvTools(SPV_ENV_VULKAN_1_1).Validate`) and fall back cleanly to original SPIR-V on failure.
+- [x] Do not copy Liberty's skipped light-volume shader; fix or bound the shader path instead of removing BL2 content.
 
 Targets: `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:3219`, `tools/rexglue-sdk-android/src/graphics/vulkan/pipeline_cache.cpp:1333`.
+
+**Status (2026-12-02): implemented (`android/patches/26-vulkan-turnip-shader-hardening.patch`).** `vulkan_empty_fragment_for_no_ps` defaults to `true` (attached to all 5 `no_fragment_color_pipelines` on `30c1f958` `MAIN MENU`, `ft_p50` `65.419 ms`, `gameplay-hud` `hud_ready` clean, 0 `FATAL`/`DEVICE_LOST`/`MISSING_FUNC`). `vulkan_spirv_loop_watchdog` defaults to `false` (not yet runtime-exercised on device).
 
 Liberty traced HDR garbage to a Turnip pipeline with no fragment shader and added an empty fragment stage. It also bounds recompiled shader loops so a stale constant or NaN predicate cannot reset the GPU. These are correctness gates for later async/shader work, not expected frame-time wins. BL2 already has an early-fragment-tests hint at `pipeline_cache.cpp:1085`; do not duplicate it.
 

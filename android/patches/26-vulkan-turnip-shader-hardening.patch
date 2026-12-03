@@ -1,0 +1,486 @@
+--- a/include/rex/graphics/vulkan/pipeline_cache.h
++++ b/include/rex/graphics/vulkan/pipeline_cache.h
+@@ -203,12 +203,13 @@
+     xenos::StencilOp stencil_back_depth_fail_op : 3;     // 6
+     xenos::CompareFunction stencil_back_compare_op : 3;  // 9
+     uint32_t sample_rate_shading : 1;                    // 10
++    uint32_t empty_fragment_for_no_ps : 1;               // 11
+ 
+     // Filled only for the attachments present in the render pass object.
+     PipelineRenderTarget render_targets[xenos::kMaxColorRenderTargets];
+ 
+     // Including all the padding, for a stable hash.
+-    static constexpr uint32_t kVersion = 0x20260228;
++    static constexpr uint32_t kVersion = 0x20261202;
+     PipelineDescription() {
+       Reset();
+     }
+@@ -445,6 +446,8 @@
+   // shader interlock when no Xenos pixel shader provided.
+   VkShaderModule depth_only_fragment_shader_ = VK_NULL_HANDLE;
+   VkShaderModule placeholder_pixel_shader_ = VK_NULL_HANDLE;
++  // No-output fragment stage for color pipelines with no guest pixel shader.
++  VkShaderModule empty_fragment_for_no_ps_ = VK_NULL_HANDLE;
+   VkShaderModule paint_magenta_pixel_shader_ = VK_NULL_HANDLE;
+   // Depth-only shaders for float24 emulation when no Xenos pixel shader is
+   // provided in host render target mode.
+--- a/include/rex/graphics/vulkan/shader.h
++++ b/include/rex/graphics/vulkan/shader.h
+@@ -40,6 +40,19 @@
+     }
+ 
+     VkShaderModule GetOrCreateShaderModule();
++    bool SetBackendTranslatedBinary(std::vector<uint8_t> binary) {
++      std::lock_guard<std::mutex> lock(backend_binary_mutex_);
++      if (backend_binary_set_.load(std::memory_order_relaxed)) return false;
++      backend_binary_ = std::move(binary);
++      backend_binary_set_.store(true, std::memory_order_release);
++      return true;
++    }
++    const std::vector<uint8_t>& backend_translated_binary() const {
++      return backend_binary_set_.load(std::memory_order_acquire) ? backend_binary_ : translated_binary();
++    }
++    bool has_backend_translated_binary() const {
++      return backend_binary_set_.load(std::memory_order_acquire);
++    }
+     VkShaderModule shader_module() const {
+       return shader_module_.load(std::memory_order_acquire);
+     }
+@@ -62,6 +75,9 @@
+ 
+    private:
+     mutable std::mutex shader_module_mutex_;
++    mutable std::mutex backend_binary_mutex_;
++    std::vector<uint8_t> backend_binary_;
++    std::atomic<bool> backend_binary_set_{false};
+     std::atomic<VkShaderModule> shader_module_{VK_NULL_HANDLE};
+     std::atomic<bool> backend_ready_{false};
+     std::atomic<bool> backend_failed_{false};
+--- a/src/graphics/CMakeLists.txt
++++ b/src/graphics/CMakeLists.txt
+@@ -148,6 +148,7 @@
+     target_link_libraries(rexgpu-xenos PRIVATE
+         Vulkan::Headers
+         glslang::SPIRV
++        SPIRV-Tools-static
+         GPUOpen::VulkanMemoryAllocator
+         glslang
+         MachineIndependent
+--- a/src/graphics/pipeline/shader/spirv_loop_watchdog.h
++++ b/src/graphics/pipeline/shader/spirv_loop_watchdog.h
+@@ -0,0 +1,193 @@
++#pragma once
++
++#include <cstdint>
++#include <initializer_list>
++#include <optional>
++#include <unordered_map>
++#include <vector>
++
++namespace rex::graphics {
++
++struct SpirvLoopWatchdogResult {
++  std::vector<uint32_t> words;
++  uint32_t guarded_loops = 0;
++};
++
++// Bound structured loops in void functions. Self-continue single-block loops
++// are skipped because their header is also in the continue construct. A
++// conditional header is split into a guard block and a branch block; Phi inputs
++// that named the original header are updated to name the new branch block.
++inline std::optional<SpirvLoopWatchdogResult> AddSpirvLoopWatchdog(
++    const std::vector<uint32_t>& in, uint32_t budget) {
++  constexpr uint16_t kOpTypeVoid = 19, kOpTypeBool = 20, kOpTypeInt = 21,
++                     kOpTypePointer = 32, kOpConstant = 43, kOpFunction = 54,
++                     kOpFunctionEnd = 56, kOpVariable = 59, kOpLoad = 61,
++                     kOpStore = 62, kOpIAdd = 128, kOpULessThan = 176,
++                     kOpLoopMerge = 246, kOpPhi = 245, kOpBranch = 249,
++                     kOpBranchConditional = 250, kOpReturn = 253, kOpLabel = 248;
++  constexpr uint32_t kStorageFunction = 7;
++  if (in.size() < 5 || in[0] != 0x07230203u) return std::nullopt;
++
++  struct LoopGuard {
++    uint32_t function_id;
++    uint32_t guard_label;
++  };
++  struct PhiRename {
++    uint32_t original_predecessor;
++    uint32_t new_predecessor;
++  };
++  uint32_t bound = in[3];
++  uint32_t void_type = 0, uint_type = 0, bool_type = 0, uint_function_pointer = 0;
++  size_t first_function = 0;
++  uint32_t current_function = 0, current_label = 0;
++  bool current_function_is_void = false;
++  std::unordered_map<size_t, LoopGuard> loop_guards;
++  std::unordered_map<uint32_t, bool> guarded_functions;
++  std::unordered_map<uint32_t, PhiRename> phi_renames;
++
++  for (size_t i = 5; i < in.size();) {
++    const uint32_t count = in[i] >> 16;
++    const uint16_t op = uint16_t(in[i] & 0xFFFF);
++    if (!count || i + count > in.size()) return std::nullopt;
++    const uint32_t* w = in.data() + i;
++    if (op == kOpTypeVoid) void_type = w[1];
++    if (op == kOpTypeInt && w[2] == 32 && w[3] == 0 && !uint_type) uint_type = w[1];
++    if (op == kOpTypeBool && !bool_type) bool_type = w[1];
++    if (op == kOpTypePointer && w[2] == kStorageFunction && uint_type && w[3] == uint_type)
++      uint_function_pointer = w[1];
++    if (op == kOpFunction) {
++      if (!first_function) first_function = i;
++      current_function = w[2];
++      current_function_is_void = void_type && w[1] == void_type;
++    } else if (op == kOpFunctionEnd) {
++      current_function = 0;
++      current_function_is_void = false;
++    }
++    if (op == kOpLabel) current_label = w[1];
++    if (op == kOpLoopMerge && current_function_is_void && w[2] != current_label &&
++        i + count < in.size()) {
++      const uint32_t* terminator = in.data() + i + count;
++      const uint32_t terminator_count = terminator[0] >> 16;
++      const uint16_t terminator_op = uint16_t(terminator[0] & 0xFFFF);
++      if (terminator_op == kOpBranch && terminator_count == 2) {
++        loop_guards.emplace(i, LoopGuard{current_function, 0});
++        guarded_functions[current_function] = true;
++      } else if (terminator_op == kOpBranchConditional &&
++                 (terminator_count == 4 || terminator_count == 6) &&
++                 i + count + terminator_count < in.size()) {
++        const uint32_t guard_label = bound++;
++        loop_guards.emplace(i, LoopGuard{current_function, guard_label});
++        guarded_functions[current_function] = true;
++        phi_renames[terminator[2]] = {current_label, guard_label};
++        phi_renames[terminator[3]] = {current_label, guard_label};
++      }
++    }
++    i += count;
++  }
++  if (loop_guards.empty() || !first_function) return std::nullopt;
++
++  std::vector<uint32_t> globals;
++  auto emit = [](std::vector<uint32_t>& out, uint16_t op,
++                 std::initializer_list<uint32_t> operands) {
++    out.push_back((uint32_t(operands.size() + 1) << 16) | op);
++    out.insert(out.end(), operands);
++  };
++  if (!uint_type) {
++    uint_type = bound++;
++    emit(globals, kOpTypeInt, {uint_type, 32, 0});
++  }
++  if (!bool_type) {
++    bool_type = bound++;
++    emit(globals, kOpTypeBool, {bool_type});
++  }
++  if (!uint_function_pointer) {
++    uint_function_pointer = bound++;
++    emit(globals, kOpTypePointer, {uint_function_pointer, kStorageFunction, uint_type});
++  }
++  const uint32_t zero = bound++, one = bound++, limit = bound++;
++  emit(globals, kOpConstant, {uint_type, zero, 0});
++  emit(globals, kOpConstant, {uint_type, one, 1});
++  emit(globals, kOpConstant, {uint_type, limit, budget});
++
++  SpirvLoopWatchdogResult result;
++  result.words.reserve(in.size() + in.size() / 6 + globals.size() + 64);
++  std::vector<uint32_t>& out = result.words;
++  out.insert(out.end(), in.begin(), in.begin() + 5);
++  uint32_t active_function = 0, counter = 0;
++  bool in_function = false, has_watchdog = false, initialize_counter = false;
++  current_label = 0;
++  for (size_t i = 5; i < in.size();) {
++    const uint32_t count = in[i] >> 16;
++    const uint16_t op = uint16_t(in[i] & 0xFFFF);
++    const uint32_t* w = in.data() + i;
++    if (i == first_function) out.insert(out.end(), globals.begin(), globals.end());
++    if (op == kOpFunction) {
++      in_function = true;
++      active_function = w[2];
++      has_watchdog = guarded_functions[active_function];
++      counter = 0;
++      initialize_counter = false;
++    } else if (op == kOpFunctionEnd) {
++      in_function = false;
++      active_function = 0;
++      has_watchdog = false;
++      counter = 0;
++    }
++    if (in_function && initialize_counter && op != kOpVariable) {
++      emit(out, kOpStore, {counter, zero});
++      initialize_counter = false;
++    }
++    if (op == kOpLoopMerge && has_watchdog && counter) {
++      const auto loop = loop_guards.find(i);
++      if (loop != loop_guards.end() && loop->second.function_id == active_function) {
++        const uint32_t* terminator = in.data() + i + count;
++        const uint32_t terminator_count = terminator[0] >> 16;
++        const uint32_t value = bound++, next = bound++, below_limit = bound++, expired = bound++;
++        emit(out, kOpLoad, {uint_type, value, counter});
++        emit(out, kOpIAdd, {uint_type, next, value, one});
++        emit(out, kOpStore, {counter, next});
++        emit(out, kOpULessThan, {bool_type, below_limit, next, limit});
++        out.insert(out.end(), w, w + count);
++        if (loop->second.guard_label) {
++          emit(out, kOpBranchConditional,
++               {below_limit, loop->second.guard_label, expired});
++          emit(out, kOpLabel, {loop->second.guard_label});
++          out.insert(out.end(), terminator, terminator + terminator_count);
++        } else {
++          emit(out, kOpBranchConditional, {below_limit, terminator[1], expired});
++        }
++        emit(out, kOpLabel, {expired});
++        emit(out, kOpReturn, {});
++        ++result.guarded_loops;
++        i += count + terminator_count;
++        continue;
++      }
++    }
++    if (op == kOpLabel) current_label = w[1];
++    if (op == kOpPhi) {
++      const auto rename = phi_renames.find(current_label);
++      if (rename != phi_renames.end()) {
++        const size_t start = out.size();
++        out.insert(out.end(), w, w + count);
++        for (size_t parent = start + 4; parent < out.size(); parent += 2) {
++          if (out[parent] == rename->second.original_predecessor)
++            out[parent] = rename->second.new_predecessor;
++        }
++        i += count;
++        continue;
++      }
++    }
++    out.insert(out.end(), w, w + count);
++    if (op == kOpLabel && in_function && has_watchdog && !counter) {
++      counter = bound++;
++      emit(out, kOpVariable, {uint_function_pointer, counter, kStorageFunction});
++      initialize_counter = true;
++    }
++    i += count;
++  }
++  if (!result.guarded_loops) return std::nullopt;
++  out[3] = bound;
++  return result;
++}
++
++}  // namespace rex::graphics
+--- a/src/graphics/vulkan/pipeline_cache.cpp
++++ b/src/graphics/vulkan/pipeline_cache.cpp
+@@ -15,6 +15,7 @@
+ #include <chrono>
+ #include <cstdint>
+ #include <cstring>
++#include <initializer_list>
+ #include <memory>
+ #include <optional>
+ #include <set>
+@@ -25,6 +26,7 @@
+ #include <vector>
+ 
+ #include <fmt/format.h>
++#include <spirv-tools/libspirv.hpp>
+ 
+ #include <rex/assert.h>
+ #include <rex/cvar.h>
+@@ -59,6 +61,19 @@
+ #include "../../core/threading_switch.h"
+ #endif
+ 
++#include "../pipeline/shader/spirv_loop_watchdog.h"
++
++REXCVAR_DEFINE_BOOL(vulkan_empty_fragment_for_no_ps, true, "GPU/Vulkan",
++                    "Attach a no-output fragment shader for color pipelines without a pixel shader")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++REXCVAR_DEFINE_BOOL(vulkan_spirv_loop_watchdog, false, "GPU/Vulkan",
++                    "Bound structured SPIR-V loops in void shader functions")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++REXCVAR_DEFINE_INT32(vulkan_spirv_loop_watchdog_max_iters, 16384, "GPU/Vulkan",
++                     "Maximum loop iterations before a void shader invocation returns")
++    .range(1, 1048576)
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++
+ REXCVAR_DEFINE_INT32(
+     vulkan_pipeline_creation_threads, -1, "GPU/Vulkan",
+     "Number of pipeline creation threads for Vulkan async pipeline creation (-1 for auto)")
+@@ -405,6 +420,30 @@
+     }
+   }
+ 
++  placeholder_pixel_shader_ = VK_NULL_HANDLE;
++  paint_magenta_pixel_shader_ = VK_NULL_HANDLE;
++  if (REXCVAR_GET(vulkan_empty_fragment_for_no_ps)) {
++    // OpCapability Shader through OpFunctionEnd: no inputs, outputs, stores, or discard.
++    constexpr uint32_t kEmptyFragmentSpirv[] = {
++        0x07230203u, 0x00010000u, 0u, 5u, 0u,
++        0x00020011u, 1u,
++        0x0003000Eu, 0u, 1u,
++        0x0005000Fu, 4u, 3u, 0x6E69616Du, 0u,
++        0x00030010u, 3u, 7u,
++        0x00020013u, 1u,
++        0x00030021u, 2u, 1u,
++        0x00050036u, 1u, 3u, 0u, 2u,
++        0x000200F8u, 4u,
++        0x000100FDu,
++        0x00010038u,
++    };
++    empty_fragment_for_no_ps_ = ui::vulkan::util::CreateShaderModule(
++        vulkan_device, kEmptyFragmentSpirv, sizeof(kEmptyFragmentSpirv));
++    if (empty_fragment_for_no_ps_ == VK_NULL_HANDLE) {
++      REXGPU_WARN("VulkanPipelineCache: Failed to create empty fragment module for no-PS color pipelines");
++    }
++  }
++
+   std::vector<uint32_t> placeholder_pixel_shader_spirv;
+   std::string placeholder_pixel_shader_compile_error;
+   if (command_processor_.CompileGlslToSpirv(
+@@ -578,7 +617,9 @@
+   }
+   // 'XEPS'.
+   const uint32_t pipeline_storage_magic = 0x53504558;
+-  const uint32_t pipeline_storage_magic_api = edram_fragment_shader_interlock ? 1u : 0u;
++  const uint32_t pipeline_storage_magic_api =
++      (edram_fragment_shader_interlock ? 1u : 0u) |
++      (REXCVAR_GET(vulkan_empty_fragment_for_no_ps) ? 2u : 0u);
+   const uint32_t pipeline_storage_version_swapped = rex::byte_swap(
+       std::max(PipelineDescription::kVersion, SpirvShaderTranslator::Modification::kVersion));
+   struct {
+@@ -813,8 +854,12 @@
+                                  .count();
+   const auto spirv_cache_file_path =
+       shader_storage_shareable_root / fmt::format("{:08X}.vkspv", title_id);
+-  const std::string spirv_cache_fingerprint_string =
+-      shader_translator_->GetCacheFingerprintString();
++  const std::string spirv_cache_fingerprint_string = fmt::format(
++        "{};empty_fragment_for_no_ps={};loop_watchdog={};loop_watchdog_max_iters={}",
++        shader_translator_->GetCacheFingerprintString(),
++      REXCVAR_GET(vulkan_empty_fragment_for_no_ps) ? 1 : 0,
++      REXCVAR_GET(vulkan_spirv_loop_watchdog) ? 1 : 0,
++      REXCVAR_GET(vulkan_spirv_loop_watchdog_max_iters));
+   spirv_cache_fingerprint_ =
+       XXH3_64bits(spirv_cache_fingerprint_string.data(), spirv_cache_fingerprint_string.size());
+   std::error_code spirv_cache_exists_ec;
+@@ -1338,6 +1383,8 @@
+   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
+                                          placeholder_pixel_shader_);
+   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
++                                         empty_fragment_for_no_ps_);
++  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
+                                          paint_magenta_pixel_shader_);
+   if (tessellation_indexed_vertex_shader_ != VK_NULL_HANDLE) {
+     dfn.vkDestroyShaderModule(device, tessellation_indexed_vertex_shader_, nullptr);
+@@ -1999,6 +2046,34 @@
+     return false;
+   }
+   auto create_shader_module = [&]() {
++    if (REXCVAR_GET(vulkan_spirv_loop_watchdog) && !translation.has_backend_translated_binary()) {
++      const std::vector<uint8_t>& binary = translation.translated_binary();
++      if (binary.size() >= 5 * sizeof(uint32_t) && binary.size() % sizeof(uint32_t) == 0) {
++        static std::atomic<uint32_t> warning_count{0};
++        std::vector<uint32_t> original(binary.size() / sizeof(uint32_t));
++        std::memcpy(original.data(), binary.data(), binary.size());
++        auto rewritten = AddSpirvLoopWatchdog(
++            original, uint32_t(REXCVAR_GET(vulkan_spirv_loop_watchdog_max_iters)));
++        if (rewritten && rewritten->guarded_loops) {
++          spvtools::SpirvTools tools(SPV_ENV_VULKAN_1_1);
++          if (tools.IsValid() && tools.Validate(rewritten->words)) {
++            std::vector<uint8_t> guarded(rewritten->words.size() * sizeof(uint32_t));
++            std::memcpy(guarded.data(), rewritten->words.data(), guarded.size());
++            if (translation.SetBackendTranslatedBinary(std::move(guarded))) {
++              static std::atomic<uint32_t> log_count{0};
++              if (log_count.fetch_add(1, std::memory_order_relaxed) < 8) {
++                REXGPU_INFO("[vulkan_spirv_loop_watchdog] guarded shader={:016X} loops={} budget={}",
++                            shader.ucode_data_hash(), rewritten->guarded_loops,
++                            REXCVAR_GET(vulkan_spirv_loop_watchdog_max_iters));
++              }
++            }
++          } else if (warning_count.fetch_add(1, std::memory_order_relaxed) < 8) {
++            REXGPU_WARN("[vulkan_spirv_loop_watchdog] validation/rewrite failed for shader={:016X}; using original SPIR-V",
++                        shader.ucode_data_hash());
++          }
++        }
++      }
++    }
+     const auto start = std::chrono::steady_clock::now();
+     const VkShaderModule module = translation.GetOrCreateShaderModule();
+     if (shader_module_time_ns) {
+@@ -2133,7 +2208,7 @@
+   if (!spirv_cache_file_ || shader.ucode_data_hash() == 0) {
+     return;
+   }
+-  const auto& binary = translation.translated_binary();
++  const auto& binary = translation.backend_translated_binary();
+   if (binary.empty() || binary.size() % sizeof(uint32_t) != 0 ||
+       binary.size() > borderlands::spirv_cache::kMaxRecordBytes -
+                            borderlands::spirv_cache::kRecordBytes) {
+@@ -2320,6 +2395,10 @@
+       description_out.vertex_shader_modification);
+   Shader::HostVertexShaderType host_vertex_shader_type =
+       vertex_shader_modification.vertex.host_vertex_shader_type;
++  description_out.sample_rate_shading =
++      !pixel_shader && REXCVAR_GET(vulkan_empty_fragment_for_no_ps) &&
++      (render_pass_key.depth_and_color_used >> 1) != 0;
++  description_out.empty_fragment_for_no_ps = description_out.sample_rate_shading;
+   if (pixel_shader) {
+     description_out.pixel_shader_hash = pixel_shader->shader().ucode_data_hash();
+     description_out.pixel_shader_modification = pixel_shader->modification();
+@@ -4103,9 +4182,8 @@
+         return false;
+       }
+     }
+-  }
+-  if (shader_stage_fragment.module == VK_NULL_HANDLE) {
+-    if ((description.render_pass_key.depth_and_color_used >> 1) != 0) {
++    if (shader_stage_fragment.module == VK_NULL_HANDLE &&
++        (description.render_pass_key.depth_and_color_used >> 1) != 0) {
+       rex::core::GetPerformanceBaseline().Add(
+           rex::core::PerformanceMetric::kNoFragmentColorPipelines);
+       static std::atomic<uint32_t> logged_no_fragment{0};
+@@ -4117,7 +4195,20 @@
+             description.vertex_shader_hash, description.pixel_shader_hash,
+             description.render_pass_key.key, description.render_pass_key.depth_and_color_used >> 1);
+       }
++      if (REXCVAR_GET(vulkan_empty_fragment_for_no_ps) &&
++          empty_fragment_for_no_ps_ != VK_NULL_HANDLE) {
++        shader_stage_fragment.module = empty_fragment_for_no_ps_;
++        static std::atomic<uint32_t> logged_empty_attachment{0};
++        if (logged_empty_attachment.fetch_add(1, std::memory_order_relaxed) < 8) {
++          REXGPU_INFO("[vulkan_empty_fragment_for_no_ps] attached vs={:016X} "
++                      "render_pass_key=0x{:08X} color_mask=0x{:X}",
++                      description.vertex_shader_hash, description.render_pass_key.key,
++                      description.render_pass_key.depth_and_color_used >> 1);
++        }
++      }
+     }
++  }
++  if (shader_stage_fragment.module == VK_NULL_HANDLE) {
+     --shader_stage_count;
+   }
+ 
+--- a/src/graphics/vulkan/shader.cpp
++++ b/src/graphics/vulkan/shader.cpp
+@@ -56,8 +56,9 @@
+   shader_module_create_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+   shader_module_create_info.pNext = nullptr;
+   shader_module_create_info.flags = 0;
+-  shader_module_create_info.codeSize = translated_binary().size();
+-  shader_module_create_info.pCode = reinterpret_cast<const uint32_t*>(translated_binary().data());
++  const std::vector<uint8_t>& binary = backend_translated_binary();
++  shader_module_create_info.codeSize = binary.size();
++  shader_module_create_info.pCode = reinterpret_cast<const uint32_t*>(binary.data());
+   VkShaderModule created_shader_module = VK_NULL_HANDLE;
+   std::lock_guard<std::mutex> device_lock(g_shader_module_creation_mutex);
+   if (vulkan_device->functions().vkCreateShaderModule(vulkan_device->device(),
+--- a/thirdparty/CMakeLists.txt
++++ b/thirdparty/CMakeLists.txt
+@@ -350,6 +350,13 @@
+         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/spirv-tools/include>
+         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+ 
++    # The runtime watchdog validates rewritten shader modules in-process.
++    set(SPIRV_SKIP_EXECUTABLES ON CACHE BOOL "" FORCE)
++    set(SPIRV_TOOLS_BUILD_STATIC ON CACHE BOOL "" FORCE)
++    set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
++    set(SPIRV_TOOLS_USE_MIMALLOC OFF CACHE BOOL "" FORCE)
++    add_subdirectory(spirv-tools)
++
+     # glslang/SPIRV - SPIR-V code generation for shader translation
+     set(ENABLE_GLSLANG_BINARIES OFF CACHE BOOL "" FORCE)
+     set(ENABLE_SPVREMAPPER OFF CACHE BOOL "" FORCE)
