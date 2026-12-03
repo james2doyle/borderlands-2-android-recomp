@@ -1,6 +1,12 @@
 --- a/src/graphics/vulkan/render_target_cache.cpp
 +++ b/src/graphics/vulkan/render_target_cache.cpp
-@@ -83,6 +83,9 @@
+@@ -78,11 +78,14 @@
+ 
+ REXCVAR_DECLARE(int32_t, gpu_sonda_faixas);
+ 
+-REXCVAR_DEFINE_BOOL(gpu_atalho_resolve, false, "GPU",
++REXCVAR_DEFINE_BOOL(gpu_atalho_resolve, true, "GPU",
+                     "Resolve shortcut: a resolve read back only by one texture of the same format and size copies "
                      "the render target straight into that texture (at the render scale), skipping the EDRAM dump, "
                      "the copy to guest memory and the texture load at 1x (VulkanTextureCache::Atalho)")
      .lifecycle(rex::cvar::Lifecycle::kInitOnly);
