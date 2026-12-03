@@ -3022,6 +3022,122 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# save/quit vtable + 0x82DC3618
+[entrypoint.functions.0x82DC3618]
+name = "sub_82DC3618"
+
+[entrypoint.functions.0x833FBA88]
+name = "sub_833FBA88"
+
+[entrypoint.functions.0x833FBC58]
+name = "sub_833FBC58"
+
+[entrypoint.functions.0x833FC928]
+name = "sub_833FC928"
+
+[entrypoint.functions.0x833FC958]
+name = "sub_833FC958"
+
+[entrypoint.functions.0x833FD868]
+name = "sub_833FD868"
+
+[entrypoint.functions.0x8341D7C0]
+name = "sub_8341D7C0"
+
+[entrypoint.functions.0x8341D7C8]
+name = "sub_8341D7C8"
+
+[entrypoint.functions.0x8341D7D0]
+name = "sub_8341D7D0"
+
+[entrypoint.functions.0x8341D7D8]
+name = "sub_8341D7D8"
+
+[entrypoint.functions.0x83420A58]
+name = "sub_83420A58"
+
+[entrypoint.functions.0x83420A68]
+name = "sub_83420A68"
+
+[entrypoint.functions.0x83420A78]
+name = "sub_83420A78"
+
+[entrypoint.functions.0x83420AA0]
+name = "sub_83420AA0"
+
+[entrypoint.functions.0x83420AC8]
+name = "sub_83420AC8"
+
+[entrypoint.functions.0x83420AF0]
+name = "sub_83420AF0"
+
+[entrypoint.functions.0x83420B10]
+name = "sub_83420B10"
+
+[entrypoint.functions.0x83420B18]
+name = "sub_83420B18"
+
+[entrypoint.functions.0x83420B58]
+name = "sub_83420B58"
+
+[entrypoint.functions.0x83420B90]
+name = "sub_83420B90"
+
+[entrypoint.functions.0x83420BA0]
+name = "sub_83420BA0"
+
+[entrypoint.functions.0x83420BB8]
+name = "sub_83420BB8"
+
+[entrypoint.functions.0x83420BC0]
+name = "sub_83420BC0"
+
+[entrypoint.functions.0x83420BE0]
+name = "sub_83420BE0"
+
+[entrypoint.functions.0x83420C00]
+name = "sub_83420C00"
+
+[entrypoint.functions.0x83420C38]
+name = "sub_83420C38"
+
+[entrypoint.functions.0x83420C70]
+name = "sub_83420C70"
+
+[entrypoint.functions.0x83420CA8]
+name = "sub_83420CA8"
+
+[entrypoint.functions.0x83420CD8]
+name = "sub_83420CD8"
+
+[entrypoint.functions.0x83420D18]
+name = "sub_83420D18"
+
+[entrypoint.functions.0x83420D48]
+name = "sub_83420D48"
+
+[entrypoint.functions.0x83420D78]
+name = "sub_83420D78"
+
+[entrypoint.functions.0x83420DA8]
+name = "sub_83420DA8"
+
+[entrypoint.functions.0x83420F28]
+name = "sub_83420F28"
+
+[entrypoint.functions.0x83420F48]
+name = "sub_83420F48"
+
+[entrypoint.functions.0x83420F78]
+name = "sub_83420F78"
+
+[entrypoint.functions.0x83420FA0]
+name = "sub_83420FA0"
+
+[entrypoint.functions.0x83420FC8]
+name = "sub_83420FC8"
+
+
 # runtime-proven MISSING_FUNC in gameplay
 [entrypoint.functions.0x83474B98]
 name = "sub_83474B98"
