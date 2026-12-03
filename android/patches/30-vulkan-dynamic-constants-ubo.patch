@@ -1,0 +1,324 @@
+diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -111,6 +111,10 @@
+                     "Memoize texture/sampler descriptor sets within each frame")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ 
++REXCVAR_DEFINE_BOOL(vulkan_dynamic_constants_ubo, true, "GPU",
++                    "Use dynamic uniform-buffer descriptors and memoize constant descriptor sets")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++
+ REXCVAR_DEFINE_BOOL(vulkan_constant_dedup, true, "GPU/Vulkan",
+                     "Skip re-uploading unchanged System/BoolLoop/Fetch constant buffers")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+@@ -868,6 +872,9 @@
+ const VkDescriptorPoolSize VulkanCommandProcessor::kDescriptorPoolSizeUniformBuffer = {
+     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+     SpirvShaderTranslator::kConstantBufferCount* kLinkedTypeDescriptorPoolSetCount};
++const VkDescriptorPoolSize VulkanCommandProcessor::kDescriptorPoolSizeUniformBufferDynamic = {
++    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
++    SpirvShaderTranslator::kConstantBufferCount* kLinkedTypeDescriptorPoolSetCount};
+ 
+ const VkDescriptorPoolSize VulkanCommandProcessor::kDescriptorPoolSizeStorageBuffer = {
+     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * kLinkedTypeDescriptorPoolSetCount};
+@@ -888,6 +895,10 @@
+           static_cast<const ui::vulkan::VulkanProvider*>(graphics_system->provider())
+               ->vulkan_device(),
+           &kDescriptorPoolSizeUniformBuffer, 1, kLinkedTypeDescriptorPoolSetCount),
++      transient_descriptor_allocator_uniform_buffer_dynamic_(
++          static_cast<const ui::vulkan::VulkanProvider*>(graphics_system->provider())
++              ->vulkan_device(),
++          &kDescriptorPoolSizeUniformBufferDynamic, 1, kLinkedTypeDescriptorPoolSetCount),
+       transient_descriptor_allocator_storage_buffer_(
+           static_cast<const ui::vulkan::VulkanProvider*>(graphics_system->provider())
+               ->vulkan_device(),
+@@ -1127,12 +1138,27 @@
+     return false;
+   }
+   // Guest draw constants.
++  constant_buffers_dynamic_ = REXCVAR_GET(vulkan_dynamic_constants_ubo);
++  if (constant_buffers_dynamic_) {
++    VkPhysicalDeviceProperties physical_device_properties = {};
++    vulkan_device->vulkan_instance()->functions().vkGetPhysicalDeviceProperties(
++        vulkan_device->physical_device(), &physical_device_properties);
++    const VkPhysicalDeviceLimits& limits = physical_device_properties.limits;
++    if (limits.maxDescriptorSetUniformBuffersDynamic < SpirvShaderTranslator::kConstantBufferCount ||
++        limits.maxPerStageDescriptorUniformBuffers < SpirvShaderTranslator::kConstantBufferCount) {
++      REXGPU_WARN("Dynamic constant UBO descriptors requested, but device limits are insufficient; "
++                  "using regular uniform buffers");
++      constant_buffers_dynamic_ = false;
++    }
++  }
+   VkDescriptorSetLayoutBinding
+       descriptor_set_layout_bindings_constants[SpirvShaderTranslator::kConstantBufferCount] = {};
+   for (uint32_t i = 0; i < SpirvShaderTranslator::kConstantBufferCount; ++i) {
+     VkDescriptorSetLayoutBinding& constants_binding = descriptor_set_layout_bindings_constants[i];
+     constants_binding.binding = i;
+-    constants_binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
++    constants_binding.descriptorType =
++        constant_buffers_dynamic_ ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC
++                                  : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+     constants_binding.descriptorCount = 1;
+     constants_binding.pImmutableSamplers = nullptr;
+   }
+@@ -6600,6 +6626,7 @@
+     frame_open_ = true;
+     frame_used_async_placeholder_pipeline_ = false;
+     frame_used_pending_pipeline_ = false;
++    constant_descriptor_memo_.clear();
+ 
+     // Reset bindings that depend on transient data.
+     std::memset(current_float_constant_map_vertex_, 0, sizeof(current_float_constant_map_vertex_));
+@@ -6941,6 +6968,7 @@
+ 
+   constants_transient_descriptors_free_.clear();
+   constants_transient_descriptors_used_.clear();
++  constant_descriptor_memo_.clear();
+   for (std::vector<VkDescriptorSet>& transient_descriptors_free :
+        single_transient_descriptors_free_) {
+     transient_descriptors_free.clear();
+@@ -6949,6 +6977,7 @@
+   transient_descriptor_allocator_storage_buffer_.Reset();
+   transient_descriptor_allocator_storage_image_.Reset();
+   transient_descriptor_allocator_uniform_buffer_.Reset();
++  transient_descriptor_allocator_uniform_buffer_dynamic_.Reset();
+ }
+ 
+ void VulkanCommandProcessor::SplitPendingBarrier() {
+@@ -8061,8 +8090,14 @@
+       }
+     }
+     if (any_constant_buffer_updated) {
++      // Dynamic offsets are not part of the descriptor-set identity.
+       current_graphics_descriptor_set_values_up_to_date_ &=
+           ~(UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants);
++      if (constant_buffers_dynamic_) {
++        // Offset state must be rebound even when lookup returns the same set.
++        current_graphics_descriptor_sets_bound_up_to_date_ &=
++            ~(UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants);
++      }
+     }
+   }
+ 
+@@ -8214,40 +8249,87 @@
+   // Constant buffers.
+   if (!(current_graphics_descriptor_set_values_up_to_date_ &
+         (UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants))) {
+-    VkDescriptorSet constants_descriptor_set;
+-    if (!constants_transient_descriptors_free_.empty()) {
+-      constants_descriptor_set = constants_transient_descriptors_free_.back();
+-      constants_transient_descriptors_free_.pop_back();
+-    } else {
+-      VkDescriptorPoolSize constants_descriptor_count;
+-      constants_descriptor_count.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+-      constants_descriptor_count.descriptorCount = SpirvShaderTranslator::kConstantBufferCount;
+-      constants_descriptor_set = transient_descriptor_allocator_uniform_buffer_.Allocate(
+-          descriptor_set_layout_constants_, &constants_descriptor_count, 1);
+-      if (constants_descriptor_set == VK_NULL_HANDLE) {
+-        return false;
++    ConstantDescriptorKey key;
++    for (uint32_t i = 0; i < SpirvShaderTranslator::kConstantBufferCount; ++i) {
++      key.buffers[i] = current_constant_buffer_infos_[i].buffer;
++      key.ranges[i] = current_constant_buffer_infos_[i].range;
++      const VkDeviceSize offset = current_constant_buffer_infos_[i].offset;
++      assert_true(offset <= UINT32_MAX);
++      current_constant_buffer_dynamic_offsets_[i] = uint32_t(offset);
++    }
++
++    VkDescriptorSet constants_descriptor_set = VK_NULL_HANDLE;
++    if (constant_buffers_dynamic_) {
++      auto memo_it = constant_descriptor_memo_.find(key);
++      if (memo_it != constant_descriptor_memo_.end()) {
++        constants_descriptor_set = memo_it->second;
++      }
++    }
++    bool write_constants = constants_descriptor_set == VK_NULL_HANDLE;
++    if (write_constants) {
++      if (!constants_transient_descriptors_free_.empty()) {
++        constants_descriptor_set = constants_transient_descriptors_free_.back();
++        constants_transient_descriptors_free_.pop_back();
++      } else {
++        VkDescriptorPoolSize constants_descriptor_count;
++        constants_descriptor_count.type = constant_buffers_dynamic_
++                                               ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC
++                                               : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
++        constants_descriptor_count.descriptorCount = SpirvShaderTranslator::kConstantBufferCount;
++        ui::vulkan::LinkedTypeDescriptorSetAllocator& allocator =
++            constant_buffers_dynamic_ ? transient_descriptor_allocator_uniform_buffer_dynamic_
++                                      : transient_descriptor_allocator_uniform_buffer_;
++        constants_descriptor_set = allocator.Allocate(descriptor_set_layout_constants_,
++                                                       &constants_descriptor_count, 1);
++        if (constants_descriptor_set == VK_NULL_HANDLE) {
++          return false;
++        }
++      }
++      constants_transient_descriptors_used_.emplace_back(frame_current_, constants_descriptor_set);
++      // Dynamic descriptor offsets are supplied at bind time, so all descriptor
++      // base offsets are zero and the buffer/range pair is stable across draws.
++      for (uint32_t i = 0; i < SpirvShaderTranslator::kConstantBufferCount; ++i) {
++        constant_descriptor_buffer_infos_[i] = current_constant_buffer_infos_[i];
++        if (constant_buffers_dynamic_) {
++          constant_descriptor_buffer_infos_[i].offset = 0;
++        }
++      }
++      for (uint32_t i = 0; i < SpirvShaderTranslator::kConstantBufferCount; ++i) {
++        VkWriteDescriptorSet& write_constants = write_descriptor_sets[write_descriptor_set_count++];
++        write_constants.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
++        write_constants.pNext = nullptr;
++        write_constants.dstSet = constants_descriptor_set;
++        write_constants.dstBinding = i;
++        write_constants.dstArrayElement = 0;
++        write_constants.descriptorCount = 1;
++        write_constants.descriptorType = constant_buffers_dynamic_
++                                            ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC
++                                            : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
++        write_constants.pImageInfo = nullptr;
++        write_constants.pBufferInfo = &constant_descriptor_buffer_infos_[i];
++        write_constants.pTexelBufferView = nullptr;
++      }
++      descriptor_write_count += SpirvShaderTranslator::kConstantBufferCount;
++      write_descriptor_set_bits |= UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants;
++      if (constant_buffers_dynamic_) {
++        constant_descriptor_memo_.emplace(key, constants_descriptor_set);
+       }
++    } else {
++      // No writes are needed for a memo hit; only the dynamic offsets can differ.
++      current_graphics_descriptor_set_values_up_to_date_ |=
++          UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants;
++    }
++    if (current_graphics_descriptor_sets_[SpirvShaderTranslator::kDescriptorSetConstants] !=
++        constants_descriptor_set) {
++      current_graphics_descriptor_sets_[SpirvShaderTranslator::kDescriptorSetConstants] =
++          constants_descriptor_set;
++      current_graphics_descriptor_sets_bound_up_to_date_ &=
++          ~(UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants);
++    }
++    if (constant_buffers_dynamic_) {
++      current_graphics_descriptor_sets_bound_up_to_date_ &=
++          ~(UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants);
+     }
+-    constants_transient_descriptors_used_.emplace_back(frame_current_, constants_descriptor_set);
+-    // Consecutive bindings updated via a single VkWriteDescriptorSet must have
+-    // identical stage flags, but for the constants they vary.
+-    for (uint32_t i = 0; i < SpirvShaderTranslator::kConstantBufferCount; ++i) {
+-      VkWriteDescriptorSet& write_constants = write_descriptor_sets[write_descriptor_set_count++];
+-      write_constants.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+-      write_constants.pNext = nullptr;
+-      write_constants.dstSet = constants_descriptor_set;
+-      write_constants.dstBinding = i;
+-      write_constants.dstArrayElement = 0;
+-      write_constants.descriptorCount = 1;
+-      write_constants.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+-      write_constants.pImageInfo = nullptr;
+-      write_constants.pBufferInfo = &current_constant_buffer_infos_[i];
+-      write_constants.pTexelBufferView = nullptr;
+-    }
+-    descriptor_write_count += SpirvShaderTranslator::kConstantBufferCount;
+-    write_descriptor_set_bits |= UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants;
+-    current_graphics_descriptor_sets_[SpirvShaderTranslator::kDescriptorSetConstants] =
+-        constants_descriptor_set;
+   }
+   // Vertex shader textures and samplers.
+   if (write_vertex_textures) {
+@@ -8324,11 +8406,29 @@
+   while (rex::bit_scan_forward(descriptor_sets_remaining, &descriptor_set_index)) {
+     uint32_t descriptor_set_mask_tzcnt =
+         rex::tzcnt(~(descriptor_sets_remaining | ((UINT32_C(1) << descriptor_set_index) - 1)));
+-    deferred_command_buffer_.CmdVkBindDescriptorSets(
+-        VK_PIPELINE_BIND_POINT_GRAPHICS,
+-        current_guest_graphics_pipeline_layout_->GetPipelineLayout(), descriptor_set_index,
+-        descriptor_set_mask_tzcnt - descriptor_set_index,
+-        current_graphics_descriptor_sets_ + descriptor_set_index, 0, nullptr);
++    if (constant_buffers_dynamic_) {
++      const uint32_t constants_set = SpirvShaderTranslator::kDescriptorSetConstants;
++      if (descriptor_set_index <= constants_set && constants_set < descriptor_set_mask_tzcnt) {
++        deferred_command_buffer_.CmdVkBindDescriptorSets(
++            VK_PIPELINE_BIND_POINT_GRAPHICS,
++            current_guest_graphics_pipeline_layout_->GetPipelineLayout(), descriptor_set_index,
++            descriptor_set_mask_tzcnt - descriptor_set_index,
++            current_graphics_descriptor_sets_ + descriptor_set_index,
++            SpirvShaderTranslator::kConstantBufferCount, current_constant_buffer_dynamic_offsets_);
++      } else {
++        deferred_command_buffer_.CmdVkBindDescriptorSets(
++            VK_PIPELINE_BIND_POINT_GRAPHICS,
++            current_guest_graphics_pipeline_layout_->GetPipelineLayout(), descriptor_set_index,
++            descriptor_set_mask_tzcnt - descriptor_set_index,
++            current_graphics_descriptor_sets_ + descriptor_set_index, 0, nullptr);
++      }
++    } else {
++      deferred_command_buffer_.CmdVkBindDescriptorSets(
++          VK_PIPELINE_BIND_POINT_GRAPHICS,
++          current_guest_graphics_pipeline_layout_->GetPipelineLayout(), descriptor_set_index,
++          descriptor_set_mask_tzcnt - descriptor_set_index,
++          current_graphics_descriptor_sets_ + descriptor_set_index, 0, nullptr);
++    }
+     if (descriptor_set_mask_tzcnt >= 32) {
+       break;
+     }
+diff --git a/include/rex/graphics/vulkan/command_processor.h b/include/rex/graphics/vulkan/command_processor.h
+--- a/include/rex/graphics/vulkan/command_processor.h
++++ b/include/rex/graphics/vulkan/command_processor.h
+@@ -604,6 +604,29 @@
+   std::vector<VkDescriptorImageInfo> descriptor_write_image_info_;
+ 
+   std::unique_ptr<ui::vulkan::VulkanUploadBufferPool> uniform_buffer_pool_;
++  bool constant_buffers_dynamic_ = false;
++
++  // Descriptor sets keyed by their constant-buffer resources, excluding their
++  // dynamic offsets. This memo is reset for each guest frame.
++  struct ConstantDescriptorKey {
++    std::array<VkBuffer, SpirvShaderTranslator::kConstantBufferCount> buffers{};
++    std::array<VkDeviceSize, SpirvShaderTranslator::kConstantBufferCount> ranges{};
++    bool operator==(const ConstantDescriptorKey& other) const {
++      return buffers == other.buffers && ranges == other.ranges;
++    }
++    struct Hasher {
++      size_t operator()(const ConstantDescriptorKey& key) const {
++        size_t hash = 0;
++        for (size_t i = 0; i < key.buffers.size(); ++i) {
++          hash ^= std::hash<VkBuffer>{}(key.buffers[i]) + size_t(0x9e3779b9) + (hash << 6) + (hash >> 2);
++          hash ^= std::hash<VkDeviceSize>{}(key.ranges[i]) + size_t(0x9e3779b9) + (hash << 6) + (hash >> 2);
++        }
++        return hash;
++      }
++    };
++  };
++  std::unordered_map<ConstantDescriptorKey, VkDescriptorSet, ConstantDescriptorKey::Hasher>
++      constant_descriptor_memo_;
+ 
+   // Descriptor set layouts used by different shaders.
+   VkDescriptorSetLayout descriptor_set_layout_empty_ = VK_NULL_HANDLE;
+@@ -624,10 +647,12 @@
+   // Direct3D 12 PIX warnings.
+   static constexpr uint32_t kLinkedTypeDescriptorPoolSetCount = 32768;
+   static const VkDescriptorPoolSize kDescriptorPoolSizeUniformBuffer;
++  static const VkDescriptorPoolSize kDescriptorPoolSizeUniformBufferDynamic;
+   static const VkDescriptorPoolSize kDescriptorPoolSizeStorageBuffer;
+   static const VkDescriptorPoolSize kDescriptorPoolSizeStorageImage;
+   static const VkDescriptorPoolSize kDescriptorPoolSizeTextures[2];
+   ui::vulkan::LinkedTypeDescriptorSetAllocator transient_descriptor_allocator_uniform_buffer_;
++  ui::vulkan::LinkedTypeDescriptorSetAllocator transient_descriptor_allocator_uniform_buffer_dynamic_;
+   ui::vulkan::LinkedTypeDescriptorSetAllocator transient_descriptor_allocator_storage_buffer_;
+   ui::vulkan::LinkedTypeDescriptorSetAllocator transient_descriptor_allocator_storage_image_;
+   std::deque<UsedSingleTransientDescriptor> single_transient_descriptors_used_;
+@@ -891,6 +916,8 @@
+   // Whether up-to-date data has been written to constant (uniform) buffers, and
+   // the buffer infos in current_constant_buffer_infos_ point to them.
+   uint32_t current_constant_buffers_up_to_date_;
++  uint32_t current_constant_buffer_dynamic_offsets_[SpirvShaderTranslator::kConstantBufferCount] = {};
++  VkDescriptorBufferInfo constant_descriptor_buffer_infos_[SpirvShaderTranslator::kConstantBufferCount] = {};
+   VkDescriptorSet current_graphics_descriptor_sets_[SpirvShaderTranslator::kDescriptorSetCount];
+   // Whether descriptor sets in current_graphics_descriptor_sets_ point to
+   // up-to-date data.
+diff --git a/include/rex/graphics/cp_times.h b/include/rex/graphics/cp_times.h
+--- a/include/rex/graphics/cp_times.h
++++ b/include/rex/graphics/cp_times.h
+@@ -43,6 +43,7 @@
+   // Ownership transfers between render targets: calls with transfers or clears, and transfer draws.
+   std::atomic<uint32_t> transfer_calls{0};
+   std::atomic<uint32_t> transfer_draws{0};
++  std::atomic<uint32_t> transfer_render_passes{0};
+ };
+ 
+ extern CpTimes g_cp_times;
