@@ -1,0 +1,22 @@
+--- a/src/graphics/vulkan/render_target_cache.cpp
++++ b/src/graphics/vulkan/render_target_cache.cpp
+@@ -89,6 +89,9 @@
+ REXCVAR_DEFINE_BOOL(gpu_atalho_image_store, true, "GPU",
+                     "Write resolve shortcut directly via compute imageStore instead of SSBO + CopyBufferToImage")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++REXCVAR_DEFINE_BOOL(gpu_atalho_all_depth, true, "GPU/Vulkan",
++                    "Allow Atalho resolve shortcut for all k_24_8/k_24_8_FLOAT depth resolves")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ REXCVAR_DEFINE_BOOL(gpu_probe_m44_native, false, "GPU/Vulkan",
+                     "BL2 M44: bracket the first frame-linked 132B0000 scene-color resolve")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+@@ -3398,7 +3401,8 @@
+   if (REXCVAR_GET(gpu_atalho_resolve) && atalho_pipeline_ != VK_NULL_HANDLE &&
+       resolve_info.copy_dest_extent_length && !skip_copies && GetPath() == Path::kHostRenderTargets &&
+       !draw_resolution_scaled &&
+-      (!resolve_info.IsCopyingDepth() || resolve_info.copy_dest_base == 0x139EE000u)) {
++      (!resolve_info.IsCopyingDepth() || resolve_info.copy_dest_base == 0x139EE000u ||
++       REXCVAR_GET(gpu_atalho_all_depth))) {
+     const bool is_depth = resolve_info.IsCopyingDepth();
+     const draw_util::ResolveEdramInfo edram =
+         is_depth ? resolve_info.depth_edram_info : resolve_info.color_edram_info;
