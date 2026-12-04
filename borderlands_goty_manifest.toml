@@ -3022,6 +3022,107 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# long-play vtables 0x82532748..0x83411778
+[entrypoint.functions.0x82532348]
+name = "sub_82532348"
+
+[entrypoint.functions.0x82532350]
+name = "sub_82532350"
+
+[entrypoint.functions.0x82532438]
+name = "sub_82532438"
+
+[entrypoint.functions.0x825324A8]
+name = "sub_825324A8"
+
+[entrypoint.functions.0x825324B0]
+name = "sub_825324B0"
+
+[entrypoint.functions.0x82532598]
+name = "sub_82532598"
+
+[entrypoint.functions.0x82532748]
+name = "sub_82532748"
+
+[entrypoint.functions.0x82532750]
+name = "sub_82532750"
+
+[entrypoint.functions.0x82532758]
+name = "sub_82532758"
+
+[entrypoint.functions.0x82532840]
+name = "sub_82532840"
+
+[entrypoint.functions.0x82532CC0]
+name = "sub_82532CC0"
+
+[entrypoint.functions.0x82532CC8]
+name = "sub_82532CC8"
+
+[entrypoint.functions.0x82532D48]
+name = "sub_82532D48"
+
+[entrypoint.functions.0x82730740]
+name = "sub_82730740"
+
+[entrypoint.functions.0x82981F80]
+name = "sub_82981F80"
+
+[entrypoint.functions.0x82984E78]
+name = "sub_82984E78"
+
+[entrypoint.functions.0x82984EC8]
+name = "sub_82984EC8"
+
+[entrypoint.functions.0x82984F10]
+name = "sub_82984F10"
+
+[entrypoint.functions.0x82985698]
+name = "sub_82985698"
+
+[entrypoint.functions.0x829860A8]
+name = "sub_829860A8"
+
+[entrypoint.functions.0x82986118]
+name = "sub_82986118"
+
+[entrypoint.functions.0x82988A48]
+name = "sub_82988A48"
+
+[entrypoint.functions.0x829971A0]
+name = "sub_829971A0"
+
+[entrypoint.functions.0x82BA11B0]
+name = "sub_82BA11B0"
+
+[entrypoint.functions.0x82BA11C0]
+name = "sub_82BA11C0"
+
+[entrypoint.functions.0x82BA11D0]
+name = "sub_82BA11D0"
+
+[entrypoint.functions.0x82BD2C10]
+name = "sub_82BD2C10"
+
+[entrypoint.functions.0x82BD2D68]
+name = "sub_82BD2D68"
+
+[entrypoint.functions.0x82BD4718]
+name = "sub_82BD4718"
+
+[entrypoint.functions.0x82ED7038]
+name = "sub_82ED7038"
+
+[entrypoint.functions.0x82ED75D8]
+name = "sub_82ED75D8"
+
+[entrypoint.functions.0x82ED75F0]
+name = "sub_82ED75F0"
+
+[entrypoint.functions.0x83411778]
+name = "sub_83411778"
+
+
 # gameplay vtables 0x82BA20A8 + 0x82CC96F0
 [entrypoint.functions.0x829BD528]
 name = "sub_829BD528"
