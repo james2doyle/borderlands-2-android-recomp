@@ -1,0 +1,47 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Borderlands 2",
+  "system": "Xbox 360",
+  "type": "recomp",
+  "original": {
+    "region": "USA",
+    "serial": "5454087C"
+  },
+  "project": "borderlands-2-android-recomp",
+  "status": "released",
+  "targets": [
+    "Android"
+  ],
+  "toolchain": [
+    "ReXGlue",
+    "SDL3",
+    "Vulkan"
+  ],
+  "approach": "Static PowerPC-to-C++ recompilation with ReXGlue 0.10.0 and Vulkan Xenos GPU emulation on Android arm64",
+  "maintainers": [
+    {
+      "name": "james2doyle",
+      "link": "https://github.com/james2doyle"
+    }
+  ],
+  "links": [
+    {
+      "label": "GitHub",
+      "url": "https://github.com/james2doyle/borderlands-2-android-recomp"
+    }
+  ],
+  "help": [
+    "Reporting MISSING_FUNC addresses from gameplay",
+    "Testing on non-Turnip / Mali Vulkan drivers"
+  ],
+  "tags": [
+    "xbox-360",
+    "android",
+    "arm64",
+    "vulkan",
+    "turnip",
+    "rexglue",
+    "static-recompilation"
+  ],
+  "notes": "Bring-your-own-game: no game data or generated code in the repository. On-device .iso import (XISO/XGD2/XGD3) verifies default.xex (Title ID 0x5454087C, SHA-256 0C30B8D4...). Boot, Main Menu, Class Select, Windshear Waste intro, and gameplay HUD entry work on Turnip Adreno GPUs; incremental MISSING_FUNC closure is ongoing."
+}
