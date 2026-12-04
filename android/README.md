@@ -113,6 +113,43 @@ logcat, and the capture itself is not proof that the title screen was reached.
 For automated NEW GAME navigation, complete run-log collection, config restoration,
 and milestone verdicts, use the [state-driven gameplay-entry harness](../docs/ANDROID_GAMEPLAY_ENTRY_PLAN.md#3-state-driven-gameplay-entry-test).
 
+## 5. Creating a signed release
+
+Release APKs are built and signed **locally** (where `game/default.xex` already
+lives for codegen) and uploaded to GitHub Releases with `gh`. Using a single
+persistent release keystore ensures Android allows in-place upgrades over
+previous releases without wiping `files/game/` or saves.
+
+1. **Generate a release keystore once** in the repo root (`release.jks` is
+   gitignored and blocked by `scripts/check-publish.sh` — never commit it):
+
+   ```sh
+   keytool -genkeypair -v -keystore release.jks -alias borderlands \
+     -keyalg RSA -keysize 2048 -validity 10000
+   ```
+
+2. **Tag and push the release commit:**
+
+   ```sh
+   git tag v1.0.0
+   git push origin v1.0.0
+   ```
+
+3. **Build, sign, and publish to GitHub Releases:**
+
+   ```sh
+   ANDROID_HOME=/opt/android-sdk \
+   ANDROID_NDK_HOME=/opt/android-sdk/ndk/29.0.14206865 \
+     bash android/release_apk.sh v1.0.0
+   ```
+
+`android/release_apk.sh` runs `tools/run_java_tests.sh` and
+`scripts/check-publish.sh --all`, prompts for the `release.jks` password
+interactively, signs `build/android/borderlands.apk`, writes its `.sha256`, and
+creates (or updates) the GitHub Release via `gh`. Override defaults with
+`ANDROID_KEYSTORE`, `ANDROID_KEY_ALIAS` (default `borderlands`),
+`ANDROID_KEYSTORE_PASS`, and `ANDROID_KEY_PASS` if needed.
+
 ## GPU
 
 The game starts with `--gpu_plugin=xenos` (the emulated Xbox 360 GPU). The

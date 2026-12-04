@@ -1,6 +1,10 @@
 # Borderlands 2 (Xbox 360) — Android arm64 static recompilation (ReXGlue 0.10.0)
 
+> The majority of this project was built using [Ante on Antigma](https://portal.antigma.ai/login?ref=TQXQVTS6):
+
 [![Built with Ante on Antigma](https://github.com/AntigmaLabs/ante/raw/main/docs-site/static/assets/ante-readme-banner-demo2-cinematic-technical-1280x470.png)](https://portal.antigma.ai/login?ref=TQXQVTS6)
+
+---
 
 An Android arm64 static recompilation of the Xbox 360 *Borderlands 2* (Title ID `0x5454087C`). It statically recompiles the game's PowerPC code with the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk).
 
