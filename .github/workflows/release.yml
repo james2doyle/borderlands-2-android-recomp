@@ -87,7 +87,19 @@ jobs:
         run: bash android/codegen_goty.sh
 
       - name: Build Android APK (bring-your-own-ISO)
-        run: JOBS="$(nproc)" bash android/build_apk.sh
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
+            printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
+            trap 'rm -f "$KEYSTORE_FILE"' EXIT
+            export ANDROID_KEYSTORE="$KEYSTORE_FILE"
+          fi
+          JOBS="$(nproc)" bash android/build_apk.sh
 
       - name: Prepare release artifacts
         run: |

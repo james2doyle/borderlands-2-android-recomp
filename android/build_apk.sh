@@ -96,14 +96,23 @@ cp "$BUILD/base.apk" "$BUILD/unaligned.apk"
     zip -q -X -0 -r "$BUILD/unaligned.apk" lib)
 "$BT/zipalign" -f -P 16 4 "$BUILD/unaligned.apk" "$BUILD/aligned.apk"
 
-KEY=$BUILD/debug.keystore
-if [ ! -f "$KEY" ]; then
-    keytool -genkeypair -keystore "$KEY" -storepass android -keypass android \
-        -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-        -dname "CN=Android Debug,O=Android,C=US" >/dev/null
+if [ -n "${ANDROID_KEYSTORE:-}" ]; then
+    "$BT/apksigner" sign \
+        --ks "$ANDROID_KEYSTORE" \
+        --ks-pass "pass:${ANDROID_KEYSTORE_PASS:?ANDROID_KEYSTORE_PASS is required}" \
+        --ks-key-alias "${ANDROID_KEY_ALIAS:?ANDROID_KEY_ALIAS is required}" \
+        --key-pass "pass:${ANDROID_KEY_PASS:-$ANDROID_KEYSTORE_PASS}" \
+        --out "$APK" "$BUILD/aligned.apk"
+else
+    KEY=$BUILD/debug.keystore
+    if [ ! -f "$KEY" ]; then
+        keytool -genkeypair -keystore "$KEY" -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US" >/dev/null
+    fi
+    "$BT/apksigner" sign --ks "$KEY" --ks-pass pass:android --key-pass pass:android \
+        --out "$APK" "$BUILD/aligned.apk"
 fi
-"$BT/apksigner" sign --ks "$KEY" --ks-pass pass:android --key-pass pass:android \
-    --out "$APK" "$BUILD/aligned.apk"
 rm -f "$BUILD/unaligned.apk" "$BUILD/aligned.apk" "$BUILD/base.apk"
 
 ls -lh "$APK"
