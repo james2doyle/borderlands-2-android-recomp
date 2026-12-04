@@ -1,0 +1,49 @@
+--- a/include/rex/graphics/vulkan/pipeline_cache.h
++++ b/include/rex/graphics/vulkan/pipeline_cache.h
+@@ -488,6 +488,7 @@
+   // storage initialization and saved through the storage writer thread when a
+   // new pipeline is compiled.
+   std::filesystem::path pipeline_cache_save_path_;
++  std::chrono::steady_clock::time_point last_pipeline_cache_save_time_{};
+   struct PipelineCacheSave {
+     std::filesystem::path path;
+     std::vector<uint8_t> data;
+--- a/src/graphics/vulkan/pipeline_cache.cpp
++++ b/src/graphics/vulkan/pipeline_cache.cpp
+@@ -1318,10 +1318,15 @@
+   const ui::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+   if (vulkan_device && !pipeline_cache_save_path_.empty() &&
+       vulkan_device->PipelineCacheDirty() && !IsCreatingPipelines()) {
+-    std::vector<uint8_t> cache_data;
+-    if (vulkan_device->GetPipelineCacheData(cache_data) && !cache_data.empty()) {
+-      RequestPipelineCacheSave(pipeline_cache_save_path_, std::move(cache_data));
+-      vulkan_device->ClearPipelineCacheDirty();
++    const auto now = std::chrono::steady_clock::now();
++    if (last_pipeline_cache_save_time_.time_since_epoch().count() == 0 ||
++        now - last_pipeline_cache_save_time_ >= std::chrono::seconds(5)) {
++      std::vector<uint8_t> cache_data;
++      if (vulkan_device->GetPipelineCacheData(cache_data) && !cache_data.empty()) {
++        RequestPipelineCacheSave(pipeline_cache_save_path_, std::move(cache_data));
++        vulkan_device->ClearPipelineCacheDirty();
++        last_pipeline_cache_save_time_ = now;
++      }
+     }
+   }
+ 
+@@ -1355,6 +1360,16 @@
+   }
+   creation_completion_event_.reset();
+ 
++  if (const ui::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
++      vulkan_device && !pipeline_cache_save_path_.empty() &&
++      vulkan_device->PipelineCacheDirty()) {
++    std::vector<uint8_t> cache_data;
++    if (vulkan_device->GetPipelineCacheData(cache_data) && !cache_data.empty()) {
++      RequestPipelineCacheSave(pipeline_cache_save_path_, std::move(cache_data));
++      vulkan_device->ClearPipelineCacheDirty();
++    }
++  }
++
+   ShutdownShaderStorage();
+ 
+   const ui::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
