@@ -662,5 +662,93 @@ class GameplayHudDetectionTests(unittest.TestCase):
                          len(self.gw.EXERCISE_STEPS) - 1)
 
 
+class TestAndroidPerformanceAndManifestLocks(unittest.TestCase):
+    def test_manifest_valid_and_contains_critical_closures(self):
+        import re
+        import tomllib
+
+        manifest_path = REPO_ROOT / "borderlands_goty_manifest.toml"
+        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertNotIn("functions", data)
+        funcs = data["entrypoint"]["functions"]
+        for addr, entry in funcs.items():
+            self.assertRegex(addr, r"^0x[0-9A-Fa-f]{8}$")
+            self.assertRegex(entry["name"], r"^sub_[0-9A-F]{8}$")
+        required_addrs = {
+            "0x82965958",
+            "0x82DC3128",
+            "0x8341D7D8",
+            "0x82DC3618",
+            "0x83474F00",
+            "0x82BA20A8",
+            "0x82CC96F0",
+            "0x82532748",
+            "0x82985698",
+            "0x82BA11D0",
+            "0x82ED75F0",
+            "0x83411778",
+        }
+        missing = required_addrs - set(funcs.keys())
+        self.assertEqual(missing, set())
+
+    def test_perf_patches_and_defaults_locked(self):
+        patches_dir = REPO_ROOT / "android" / "patches"
+        expected = {
+            "28-vulkan-atalho-image-store.patch": [
+                "gpu_atalho_image_store, true",
+            ],
+            "30-vulkan-dynamic-constants-ubo.patch": [
+                "VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC",
+            ],
+            "31-vulkan-readback-max-bytes.patch": [
+                "gpu_readback_max_bytes, 1048576",
+            ],
+            "32-vulkan-pipeline-cache-save-debounce.patch": [
+                "std::chrono::seconds(5)",
+                "ShutdownShaderStorage();",
+            ],
+            "33-vulkan-nonblocking-readback-fif2-paint-thread.patch": [
+                "REXCVAR_DEFINE_BOOL(gpu_readback_nonblocking, true",
+                "REXCVAR_DEFINE_INT32(vulkan_max_frames_in_flight, 2",
+                "#define REX_PRESENT_HILO_PROPIO_DEFAULT true",
+                "dcb_exec_ns",
+            ],
+            "34-vulkan-atalho-all-depth.patch": [
+                "REXCVAR_DEFINE_BOOL(gpu_atalho_all_depth, true",
+                "REXCVAR_GET(gpu_atalho_all_depth)",
+            ],
+        }
+        for patch_name, needles in expected.items():
+            patch_path = patches_dir / patch_name
+            self.assertTrue(patch_path.is_file(), f"Missing patch {patch_name}")
+            text = patch_path.read_text(encoding="utf-8")
+            for needle in needles:
+                self.assertIn(needle, text, f"{needle!r} missing from {patch_name}")
+
+        sdk_dir = REPO_ROOT / "tools" / "rexglue-sdk-android"
+        if sdk_dir.is_dir():
+            cp_cpp = (sdk_dir / "src/graphics/vulkan/command_processor.cpp").read_text(encoding="utf-8")
+            self.assertIn("REXCVAR_DEFINE_BOOL(gpu_readback_nonblocking, true", cp_cpp)
+            self.assertIn("REXCVAR_DEFINE_INT32(gpu_readback_max_bytes, 1048576", cp_cpp)
+            self.assertIn("REXCVAR_DEFINE_INT32(vulkan_max_frames_in_flight, 2", cp_cpp)
+            pres_cpp = (sdk_dir / "src/ui/presenter.cpp").read_text(encoding="utf-8")
+            self.assertIn("#define REX_PRESENT_HILO_PROPIO_DEFAULT true", pres_cpp)
+            rt_cpp = (sdk_dir / "src/graphics/vulkan/render_target_cache.cpp").read_text(encoding="utf-8")
+            self.assertIn("REXCVAR_DEFINE_BOOL(gpu_atalho_all_depth, true", rt_cpp)
+            for patch_name in (
+                "32-vulkan-pipeline-cache-save-debounce.patch",
+                "33-vulkan-nonblocking-readback-fif2-paint-thread.patch",
+                "34-vulkan-atalho-all-depth.patch",
+            ):
+                res = subprocess.run(
+                    ["patch", "-d", str(sdk_dir), "-p1", "-R", "--dry-run"],
+                    input=(patches_dir / patch_name).read_text(encoding="utf-8"),
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 0, f"Reverse dry-run failed for {patch_name}: {res.stdout}\n{res.stderr}")
+
+
 if __name__ == "__main__":
     unittest.main()
