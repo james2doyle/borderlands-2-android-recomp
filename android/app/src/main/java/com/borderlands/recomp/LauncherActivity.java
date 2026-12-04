@@ -46,6 +46,7 @@ public final class LauncherActivity extends Activity {
     private TextView detailText;
     private ProgressBar progressBar;
     private Button pickButton;
+    private Button settingsButton;
     private Button cancelButton;
 
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
@@ -134,6 +135,10 @@ public final class LauncherActivity extends Activity {
         pickButton = makeButton("Select .iso File", 0xFFE07B00, v -> openIsoPicker());
         buttons.addView(pickButton);
 
+        settingsButton = makeButton("Settings", 0xFF2A3440, v ->
+                ConfigOverlayDialog.show(this, new File(baseDir, "home"), false, null, null));
+        buttons.addView(settingsButton);
+
         cancelButton = makeButton("Cancel", 0xFF3A4450, v -> {
             cancelled.set(true);
             cancelButton.setEnabled(false);
@@ -195,6 +200,7 @@ public final class LauncherActivity extends Activity {
 
         pickButton.setEnabled(false);
         pickButton.setVisibility(View.GONE);
+        settingsButton.setVisibility(View.GONE);
         cancelButton.setEnabled(true);
         cancelButton.setVisibility(View.VISIBLE);
         progressBar.setVisibility(View.VISIBLE);
@@ -285,6 +291,7 @@ public final class LauncherActivity extends Activity {
         cancelButton.setVisibility(View.GONE);
         pickButton.setVisibility(View.VISIBLE);
         pickButton.setEnabled(true);
+        settingsButton.setVisibility(View.VISIBLE);
     }
 
     private void launchGame() {

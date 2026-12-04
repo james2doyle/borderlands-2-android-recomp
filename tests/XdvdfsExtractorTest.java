@@ -1,3 +1,4 @@
+import com.borderlands.recomp.ConfigStore;
 import com.borderlands.recomp.XdvdfsExtractor;
 
 import java.io.File;
@@ -32,6 +33,7 @@ public final class XdvdfsExtractorTest {
             testCheckFreeSpace();
             testFinalizeInstallFresh(tmpRoot);
             testFinalizeInstallReplacesReadOnly(tmpRoot);
+            testConfigStoreRoundTripAndPresets(tmpRoot);
             System.out.println("ALL XdvdfsExtractorTest CHECKS PASSED");
         } finally {
             deleteRecursive(tmpRoot);
@@ -194,6 +196,39 @@ public final class XdvdfsExtractorTest {
                 }
             }
         }
+    }
+
+    private static void testConfigStoreRoundTripAndPresets(File tmpRoot) throws Exception {
+        File home = new File(tmpRoot, "cfg-home");
+        home.mkdirs();
+        File toml = new File(home, ConfigStore.FILE_NAME);
+        Files.writeString(toml.toPath(),
+                "# Custom user comment\n"
+                + "custom_cvar = 42\n"
+                + "readback_resolve = \"full\"\n"
+                + "gpu_sin_msaa = false\n",
+                StandardCharsets.UTF_8);
+
+        ConfigStore loaded = ConfigStore.load(home);
+        assertEq("full", loaded.readbackResolve, "parsed readback_resolve");
+        assertEq(false, loaded.noMsaa, "parsed gpu_sin_msaa");
+
+        loaded.applyPreset("performance");
+        assertEq("none", loaded.readbackResolve, "perf preset readback");
+        assertEq(true, loaded.asyncShaders, "perf preset asyncShaders");
+        assertEq(2, loaded.pipelineThreads, "perf preset pipelineThreads");
+        assertEq(true, loaded.threadPlacement, "perf preset threadPlacement");
+
+        loaded.save(home);
+        String saved = Files.readString(toml.toPath(), StandardCharsets.UTF_8);
+        assertTrue(saved.contains("# Custom user comment"), "comment preserved");
+        assertTrue(saved.contains("custom_cvar = 42"), "custom key preserved");
+        assertTrue(saved.contains("readback_resolve = \"none\""), "updated readback saved");
+
+        ConfigStore reloaded = ConfigStore.load(home);
+        assertEq("none", reloaded.readbackResolve, "reloaded readback");
+        assertEq(true, reloaded.asyncShaders, "reloaded asyncShaders");
+        assertEq(2, reloaded.pipelineThreads, "reloaded pipelineThreads");
     }
 
     /**

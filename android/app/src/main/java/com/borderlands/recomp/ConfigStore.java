@@ -1,0 +1,208 @@
+package com.borderlands.recomp;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Pure-Java reader/writer for files/home/borderlands.toml.
+ *
+ * Updates curated keys in place while preserving comments and any
+ * unrecognized/custom keys already in the file.
+ */
+public final class ConfigStore {
+    public static final String FILE_NAME = "borderlands.toml";
+
+    public static final String KEY_RB_SWAP = "gpu_cor_presenta_rb_swap";
+    public static final String KEY_NO_MSAA = "gpu_sin_msaa";
+    public static final String KEY_READBACK = "readback_resolve";
+    public static final String KEY_ASYNC_SHADERS = "async_shader_compilation";
+    public static final String KEY_PIPELINE_THREADS = "vulkan_pipeline_creation_threads";
+    public static final String KEY_THREAD_PLACEMENT = "bl_thread_placement";
+    public static final String KEY_INTRO_SKIP = "bl_intro_skip";
+    public static final String KEY_PERF_BASELINE = "perf_baseline";
+
+    public boolean rbSwap = true;
+    public boolean noMsaa = true;
+    public String readbackResolve = "fast";
+    public boolean asyncShaders = false;
+    public int pipelineThreads = -1;
+    public boolean threadPlacement = false;
+    public boolean introSkip = true;
+    public boolean perfBaseline = false;
+
+    private final List<String> originalLines = new ArrayList<>();
+
+    public static ConfigStore load(File homeDir) {
+        ConfigStore store = new ConfigStore();
+        File file = new File(homeDir, FILE_NAME);
+        if (!file.isFile()) {
+            return store;
+        }
+        try {
+            List<String> lines = Files.readAllLines(file.toPath(), StandardCharsets.UTF_8);
+            store.originalLines.addAll(lines);
+            for (String raw : lines) {
+                String line = raw.trim();
+                if (line.isEmpty() || line.startsWith("#") || line.startsWith("[")) {
+                    continue;
+                }
+                int eq = line.indexOf('=');
+                if (eq <= 0) {
+                    continue;
+                }
+                String key = line.substring(0, eq).trim();
+                String val = stripInlineComment(line.substring(eq + 1)).trim();
+                store.applyParsed(key, val);
+            }
+        } catch (IOException ignored) {
+            // Fall back to defaults if unreadable.
+        }
+        return store;
+    }
+
+    public void applyPreset(String preset) {
+        if ("performance".equals(preset)) {
+            rbSwap = true;
+            noMsaa = true;
+            readbackResolve = "none";
+            asyncShaders = true;
+            pipelineThreads = 2;
+            threadPlacement = true;
+        } else if ("compatibility".equals(preset)) {
+            rbSwap = true;
+            noMsaa = false;
+            readbackResolve = "full";
+            asyncShaders = false;
+            pipelineThreads = 0;
+            threadPlacement = false;
+        } else {
+            // balanced (matches m11_presenta_rb.toml baseline)
+            rbSwap = true;
+            noMsaa = true;
+            readbackResolve = "fast";
+            asyncShaders = false;
+            pipelineThreads = -1;
+            threadPlacement = false;
+        }
+    }
+
+    public void save(File homeDir) throws IOException {
+        if (!homeDir.exists() && !homeDir.mkdirs()) {
+            throw new IOException("Could not create home directory: " + homeDir);
+        }
+        Map<String, String> desired = new LinkedHashMap<>();
+        desired.put(KEY_RB_SWAP, Boolean.toString(rbSwap));
+        desired.put(KEY_NO_MSAA, Boolean.toString(noMsaa));
+        desired.put(KEY_READBACK, "\"" + sanitizeReadback(readbackResolve) + "\"");
+        desired.put(KEY_ASYNC_SHADERS, Boolean.toString(asyncShaders));
+        desired.put(KEY_PIPELINE_THREADS, Integer.toString(pipelineThreads));
+        desired.put(KEY_THREAD_PLACEMENT, Boolean.toString(threadPlacement));
+        desired.put(KEY_INTRO_SKIP, Boolean.toString(introSkip));
+        desired.put(KEY_PERF_BASELINE, Boolean.toString(perfBaseline));
+
+        List<String> outLines = new ArrayList<>();
+        Map<String, Boolean> written = new LinkedHashMap<>();
+
+        for (String raw : originalLines) {
+            String trimmed = raw.trim();
+            if (!trimmed.isEmpty() && !trimmed.startsWith("#") && !trimmed.startsWith("[")) {
+                int eq = trimmed.indexOf('=');
+                if (eq > 0) {
+                    String key = trimmed.substring(0, eq).trim();
+                    if (desired.containsKey(key)) {
+                        if (!written.containsKey(key)) {
+                            outLines.add(key + " = " + desired.get(key));
+                            written.put(key, Boolean.TRUE);
+                        }
+                        continue;
+                    }
+                }
+            }
+            outLines.add(raw);
+        }
+
+        for (Map.Entry<String, String> entry : desired.entrySet()) {
+            if (!written.containsKey(entry.getKey())) {
+                outLines.add(entry.getKey() + " = " + entry.getValue());
+            }
+        }
+
+        StringBuilder sb = new StringBuilder();
+        for (String line : outLines) {
+            sb.append(line).append('\n');
+        }
+        File file = new File(homeDir, FILE_NAME);
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private void applyParsed(String key, String val) {
+        switch (key) {
+            case KEY_RB_SWAP:
+                rbSwap = Boolean.parseBoolean(val);
+                break;
+            case KEY_NO_MSAA:
+                noMsaa = Boolean.parseBoolean(val);
+                break;
+            case KEY_READBACK:
+                readbackResolve = sanitizeReadback(unquote(val));
+                break;
+            case KEY_ASYNC_SHADERS:
+                asyncShaders = Boolean.parseBoolean(val);
+                break;
+            case KEY_PIPELINE_THREADS:
+                try {
+                    pipelineThreads = Integer.parseInt(val);
+                } catch (NumberFormatException ignored) {
+                }
+                break;
+            case KEY_THREAD_PLACEMENT:
+                threadPlacement = Boolean.parseBoolean(val);
+                break;
+            case KEY_INTRO_SKIP:
+                introSkip = Boolean.parseBoolean(val);
+                break;
+            case KEY_PERF_BASELINE:
+                perfBaseline = Boolean.parseBoolean(val);
+                break;
+            default:
+                break;
+        }
+    }
+
+    private static String sanitizeReadback(String v) {
+        if ("none".equals(v) || "full".equals(v) || "fast".equals(v)) {
+            return v;
+        }
+        return "fast";
+    }
+
+    private static String unquote(String v) {
+        if (v.length() >= 2 && ((v.startsWith("\"") && v.endsWith("\""))
+                || (v.startsWith("'") && v.endsWith("'")))) {
+            return v.substring(1, v.length() - 1);
+        }
+        return v;
+    }
+
+    private static String stripInlineComment(String v) {
+        boolean inQuotes = false;
+        for (int i = 0; i < v.length(); i++) {
+            char c = v.charAt(i);
+            if (c == '"') {
+                inQuotes = !inQuotes;
+            } else if (c == '#' && !inQuotes) {
+                return v.substring(0, i);
+            }
+        }
+        return v;
+    }
+}

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Run offline Java unit tests for the Android launcher, XDVDFS extractor, and config store.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+javac --release 17 -d "$TMP" \
+    "$ROOT/android/app/src/main/java/com/borderlands/recomp/XdvdfsExtractor.java" \
+    "$ROOT/android/app/src/main/java/com/borderlands/recomp/ConfigStore.java" \
+    "$ROOT/tests/XdvdfsExtractorTest.java" \
+    "$ROOT/tests/ConfigStoreTest.java"
+
+java -cp "$TMP" XdvdfsExtractorTest
+java -cp "$TMP" ConfigStoreTest

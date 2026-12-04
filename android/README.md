@@ -48,6 +48,17 @@ required for the save/profile and Android stability fixes. Apply them after
 `fetch_sdk.sh` in the order documented in
 [patches/README.md](patches/README.md).
 
+**Why this port stays on the 0.10.0 Android base (instead of rebasing to 0.11):**
+Key 0.11 codegen semantics fixes (FP-to-int64 overflow clamping, atomic
+compare-exchange memory ordering, and shift-carry handling) are already
+backported in `patches/08-rexglue-codegen-0.11-semantics.patch`. Because the
+Android platform layer lives in a 0.10.0-based fork and this port carries
+extensive local runtime hardening, Turnip/Vulkan compatibility, and performance
+patches on top of it, a full rebase onto 0.11 would incur high merge and
+regression risk for little gain. Prefer cherry-picking individual 0.11 fixes as
+patches unless an Android-enabled 0.11 tree lands a concrete fix for a blocker
+that cannot be backported cleanly.
+
 ## 2. Generate the recompiled code (host)
 
 Codegen is a host x86-64 tool and is not cross-compiled. Use the **0.10.0**

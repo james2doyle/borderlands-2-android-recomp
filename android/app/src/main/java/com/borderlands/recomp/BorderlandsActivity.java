@@ -147,10 +147,12 @@ public final class BorderlandsActivity extends SDLActivity
     public static native void pgoChdir(String path);
 
     private File gameRoot;
+    private File homeDir;
     private File turnipDir;
     private File pgoDir;
     private String pgoProfilePath;
     private DriverEnvLoader driverEnvLoader;
+    private AlertDialog configDialog;
     // Legacy A/START path (key events + adb hotspots). The full touch pad in
     // TouchControlsView drives the same native state; this mask is merged into it.
     private volatile int touchButtons;
@@ -159,6 +161,8 @@ public final class BorderlandsActivity extends SDLActivity
 
     private TouchControlsView controls;
     private LinearLayout toolbar;
+    private Button homeButton;
+    private boolean gamepadActive;
     private View legacyA;
     private View legacyStart;
     private InputManager inputManager;
@@ -190,7 +194,7 @@ public final class BorderlandsActivity extends SDLActivity
         // (super.onCreate -> loadLibraries -> libmain.so -> Vulkan), because
         // Mesa/Turnip read TU_DEBUG / MESA_* / FD_MESA_DEBUG at driver load.
         driverEnvLoader = new DriverEnvLoader();
-        File homeDir = new File(base, "home");
+        homeDir = new File(base, "home");
         if (!homeDir.exists() && !homeDir.mkdirs()) {
             Log.w(TAG, "Could not create " + homeDir);
         }
@@ -439,11 +443,22 @@ public final class BorderlandsActivity extends SDLActivity
         for (int id : inputManager.getInputDeviceIds()) {
             any |= isGamepad(inputManager.getInputDevice(id));
         }
+        gamepadActive = any;
         if (any) {
             controls.onGamepadActive();
         } else {
             controls.onGamepadGone();
         }
+        updateHomeButtonVisibility();
+    }
+
+    private void updateHomeButtonVisibility() {
+        if (homeButton == null) {
+            return;
+        }
+        boolean editing = controls != null && controls.isEditing();
+        boolean hideForPad = gamepadActive && controls != null && controls.hideWithGamepad;
+        homeButton.setVisibility((editing || hideForPad) ? View.GONE : View.VISIBLE);
     }
 
     @Override
@@ -464,13 +479,21 @@ public final class BorderlandsActivity extends SDLActivity
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (controls != null && isGamepad(event.getDevice())) {
+            gamepadActive = true;
             controls.onGamepadActive();
+            updateHomeButtonVisibility();
         }
         // Enter key -> gamepad START: adb/keyboard Enter advances the UE3
         // title menu, which only listens to gamepad input (XamInput). Route
         // it through the same touch-button state as the overlay START button.
         // Gamepad buttons (e.g. keyevent 108) keep their own path untouched.
         int keyCode = event.getKeyCode();
+        if (keyCode == KeyEvent.KEYCODE_BUTTON_MODE || keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                toggleConfigOverlay();
+            }
+            return true;
+        }
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
             rex_sdl_note_input_event();
         }
@@ -494,7 +517,9 @@ public final class BorderlandsActivity extends SDLActivity
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
         if (controls != null && isGamepad(event.getDevice())) {
+            gamepadActive = true;
             controls.onGamepadActive();
+            updateHomeButtonVisibility();
         }
         return super.dispatchGenericMotionEvent(event);
     }
@@ -507,6 +532,7 @@ public final class BorderlandsActivity extends SDLActivity
             toolbar.setVisibility(editing ? View.VISIBLE : View.GONE);
         }
         int hotspot = editing ? View.GONE : View.VISIBLE;
+        updateHomeButtonVisibility();
         if (legacyA != null) {
             legacyA.setVisibility(hotspot);
         }
@@ -594,8 +620,14 @@ public final class BorderlandsActivity extends SDLActivity
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Control settings")
                 .setView(panel)
-                .setPositiveButton("Close", (d, w) -> controls.save())
-                .setOnDismissListener(d -> controls.save())
+                .setPositiveButton("Close", (d, w) -> {
+                    controls.save();
+                    updateHomeButtonVisibility();
+                })
+                .setOnDismissListener(d -> {
+                    controls.save();
+                    updateHomeButtonVisibility();
+                })
                 .show();
     }
 
@@ -682,6 +714,31 @@ public final class BorderlandsActivity extends SDLActivity
         toolbar.setVisibility(View.GONE);
         mLayout.addView(toolbar, toolbarParams);
 
+        // Bottom-center Home button for opening the config overlay.
+        homeButton = new Button(this);
+        homeButton.setText("HOME");
+        homeButton.setAllCaps(true);
+        homeButton.setTextColor(0xCCFFFFFF);
+        homeButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        homeButton.setMinHeight(0);
+        homeButton.setMinimumHeight(0);
+        homeButton.setMinWidth(0);
+        homeButton.setMinimumWidth(0);
+        homeButton.setPadding(dp(14), dp(6), dp(14), dp(6));
+        GradientDrawable homeBg = new GradientDrawable();
+        homeBg.setColor(0x88121A22);
+        homeBg.setCornerRadius(dp(14));
+        homeBg.setStroke(dp(1), 0x55FFFFFF);
+        homeButton.setBackground(homeBg);
+        homeButton.setOnClickListener(v -> toggleConfigOverlay());
+        RelativeLayout.LayoutParams homeParams = new RelativeLayout.LayoutParams(
+                RelativeLayout.LayoutParams.WRAP_CONTENT,
+                RelativeLayout.LayoutParams.WRAP_CONTENT);
+        homeParams.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM);
+        homeParams.addRule(RelativeLayout.CENTER_HORIZONTAL);
+        homeParams.setMargins(0, 0, 0, dp(10));
+        mLayout.addView(homeButton, homeParams);
+
         // Compatibility hotspots for the menu tools. tools/title_watch.py
         // injects START at display (194,1240) and tools/gameplay_watch.py
         // injects A at (654,1239) / docs cite (686,1230). These two targets
@@ -765,6 +822,44 @@ public final class BorderlandsActivity extends SDLActivity
             rex_sdl_set_touch_gamepad_state((short) 0, (short) 0, (short) 0,
                     (short) 0, (short) 0, (byte) 0, (byte) 0);
         }
+    }
+
+    private void toggleConfigOverlay() {
+        if (configDialog != null && configDialog.isShowing()) {
+            configDialog.dismiss();
+            configDialog = null;
+            return;
+        }
+        releaseTouchState();
+        configDialog = ConfigOverlayDialog.show(
+                this,
+                homeDir,
+                true,
+                new ConfigOverlayDialog.InGameActions() {
+                    @Override
+                    public void onEditTouchLayout() {
+                        if (controls != null) {
+                            controls.setEditing(true);
+                        }
+                    }
+
+                    @Override
+                    public void onControlSettings() {
+                        showSettings();
+                    }
+
+                    @Override
+                    public void onRestartApp() {
+                        android.content.Intent intent = new android.content.Intent(
+                                BorderlandsActivity.this, LauncherActivity.class);
+                        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                                | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                        startActivity(intent);
+                        finish();
+                        System.exit(0);
+                    }
+                },
+                () -> configDialog = null);
     }
 
     private int dp(int v) {
