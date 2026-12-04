@@ -67,6 +67,42 @@ The manifest (`borderlands_goty_manifest.toml`), gap file (`functions_gaps_goty.
 | Android test & log/closure harnesses                                                                                 | [tools/README.md](tools/README.md)                                                                                                                                                                                                                   |
 | Publish guard (Linux/macOS/Windows)                                                                                  | [scripts/check-publish.sh](scripts/check-publish.sh). Enable with `git config core.hooksPath .githooks`                                                                                                                                              |
 
+## Troubleshooting & Reporting Crashes
+
+### `MISSING_FUNC` (unregistered function)
+Because ReXGlue statically recompiles PowerPC functions ahead of time, entering an untested area, menu, skill, or cutscene can hit a function address not yet registered in `borderlands_goty_manifest.toml`. When that happens, the app logs a `MISSING_FUNC` / `unregistered function` line with the 32-bit guest address (e.g. `0x82XXXXXX`).
+
+### Collecting logs
+- **On-device log file:** `/sdcard/Android/data/com.borderlands.recomp/files/home/borderlands.log`
+- **Via `adb`:**
+  ```sh
+  adb logcat -d | grep -E "MISSING_FUNC|unregistered function|FATAL|VK_ERROR_DEVICE_LOST"
+  ```
+
+### How to report a crash or `MISSING_FUNC`
+Open a GitHub Issue and include:
+1. The `MISSING_FUNC` address(es) or `FATAL` lines (plus the last ~50 lines of `borderlands.log` or `logcat`).
+2. Your device model, Android version, and GPU driver (Stock Vulkan or Turnip `.zip` version).
+3. Your `borderlands.toml` preset/settings and what you were doing in-game right before the crash.
+
+For developers registering new `MISSING_FUNC` addresses locally, see [docs/ANDROID_GAP_REPLAY_LOOP.md](docs/ANDROID_GAP_REPLAY_LOOP.md) and `tools/register_closure.py`.
+
+<details>
+<summary>Agent instructions for reporting a crash or <code>MISSING_FUNC</code></summary>
+
+If you are using an AI coding agent with an `adb`-connected device to report a crash or `MISSING_FUNC`, paste these instructions:
+
+```text
+Collect crash diagnostics for com.borderlands.recomp from the connected adb device and draft (or open with gh) a GitHub Issue:
+1. Pull device info: `adb shell getprop ro.product.model` and `adb shell getprop ro.build.version.release`.
+2. Check active GPU driver: check if `/data/data/com.borderlands.recomp/files/drivers/turnip/libvulkan_freedreno.so` exists or check `Borderlands` logcat for Turnip vs stock Vulkan.
+3. Read `/sdcard/Android/data/com.borderlands.recomp/files/home/borderlands.toml` (if present).
+4. Search `/sdcard/Android/data/com.borderlands.recomp/files/home/borderlands.log` and `adb logcat -d` for `MISSING_FUNC`, `unregistered function`, `FATAL`, `SIGSEGV`, `SIGABRT`, or `VK_ERROR_DEVICE_LOST`, and capture only the matching lines plus the last ~50 lines of context (do not dump the full log).
+5. Summarize the exact in-game step before the crash, any `0x82XXXXXX` missing function addresses, device/driver/config details, and open or draft the issue without attaching any game files or personal paths.
+```
+
+</details>
+
 ## Legal
 
 - Borderlands 2 is © Gearbox Software / 2K. This project is not affiliated with them.
