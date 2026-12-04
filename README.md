@@ -1,5 +1,7 @@
 # Borderlands 2 (Xbox 360) — Android arm64 static recompilation (ReXGlue 0.10.0)
 
+[![Built with Antigma](https://github.com/AntigmaLabs/ante/raw/main/docs-site/static/assets/ante-readme-banner-demo2-cinematic-technical-1280x470.png)](https://portal.antigma.ai/login?ref=TQXQVTS6)
+
 An Android arm64 static recompilation of the Xbox 360 *Borderlands 2* (Title ID `0x5454087C`; tested `game/default.xex` SHA-256 `0C30B8D4…`). It statically recompiles the game's PowerPC code with the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk).
 
 **This repository distributes no game code or data.** You need your own legally dumped copy of the game. The current development tree has a local `game.iso` and an extracted `game/` directory; both are ignored by Git. Codegen reads `game/default.xex`, not the ISO.
@@ -8,6 +10,37 @@ An Android arm64 static recompilation of the Xbox 360 *Borderlands 2* (Title ID 
 
 Android arm64 *Borderlands 2* bring-up is active on Turnip Adreno GPUs: boot, title card, Main Menu, Class Select, Windshear Waste intro, and gameplay HUD entry all work, with incremental `MISSING_FUNC` closure ongoing. See [android/README.md](android/README.md) for SDK setup, device deployment, GPU configuration, and current status.
 
+## Features
+
+- **On-device `.iso` setup & extraction:** On first launch, pick your Xbox 360 *Borderlands 2* `.iso` directly on the device via Android's file picker (supports XISO, XGD2, and XGD3). The launcher verifies `default.xex` SHA-256, checks free storage, and extracts game files on-device without needing `adb push`.
+- **Pre-launch & in-game Settings overlay:** One-tap presets (*Balanced*, *Performance*, *Compatibility*) and curated `borderlands.toml` toggles (Turnip R/B color swap fix, disable MSAA, readback resolve, async shader compilation, pipeline compile threads, little-core helper thread placement, startup intro skip, performance baseline logging) with **Save & Restart** and **Re-import .iso**.
+- **Custom Turnip Vulkan driver picker:** Install a custom ARM64 Mesa Turnip driver `.zip` directly from the Settings overlay (or revert to the stock Vulkan driver) with a prompt to restart and apply.
+- **Full Xbox 360 touch overlay & physical gamepad support:** Customizable on-screen Xbox 360 pad (drag to move, resize, show/hide, opacity, haptics) that automatically hides when a USB or Bluetooth controller is connected.
+
+## Controls
+
+### Settings & Overlay
+
+| Action | Touch Screen | Physical Controller | Android / Keyboard |
+|---|---|---|---|
+| Open Settings overlay | Bottom-center **HOME** button (auto-hides with gamepad) | **Home / Guide** (`KEYCODE_BUTTON_MODE`) | **Back** (`KEYCODE_BACK`) |
+| Pre-launch Settings | **Settings** button on setup screen | — | — |
+| Edit touch layout | **Settings → Edit Layout** or top-center gear icon | — | — |
+| Menu / Start shortcut | **START** button | **Start** | `Enter` / `D-Pad Center` |
+
+### Gameplay (Xbox 360 Layout)
+
+| Input | Action | Input | Action |
+|---|---|---|---|
+| Left Stick | Move | Right Stick | Aim |
+| `L3` | Sprint | `R3` | Melee |
+| `A` | Jump | `B` | Crouch |
+| `X` | Use / Reload | `Y` | Swap Weapon |
+| `LB` | Action Skill | `RB` | Grenade |
+| `LT` | Aim Down Sights (ADS) | `RT` | Fire |
+| `BACK` | ECHO Menu | `START` | Pause |
+| D-Pad | Weapon / Menu Navigation | | |
+
 ## Android build
 
 With the extracted game files and Android SDK/NDK prerequisites in place, run:
@@ -15,7 +48,7 @@ With the extracted game files and Android SDK/NDK prerequisites in place, run:
 ```sh
 android/codegen_goty.sh
 android/build_apk.sh install
-android/push_game.sh
+android/push_game.sh   # optional: or pick your .iso directly on the device
 ```
 
 The manifest (`borderlands_goty_manifest.toml`), gap file (`functions_gaps_goty.toml`), and codegen wrapper (`android/codegen_goty.sh`) retain `goty` in their filenames for compatibility, but their target is *Borderlands 2*. See [android/README.md](android/README.md) for details.
