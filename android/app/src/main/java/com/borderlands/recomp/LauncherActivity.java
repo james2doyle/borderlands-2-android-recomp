@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class LauncherActivity extends Activity {
     private static final String TAG = "Borderlands";
     private static final int REQ_PICK_ISO = 1001;
+    private static final int REQ_PICK_TURNIP = 1002;
     private static final long FREE_SPACE_HEADROOM_BYTES = 256L * 1024 * 1024;
     public static final String EXTRA_REIMPORT = "reimport";
 
@@ -136,7 +137,26 @@ public final class LauncherActivity extends Activity {
         buttons.addView(pickButton);
 
         settingsButton = makeButton("Settings", 0xFF2A3440, v ->
-                ConfigOverlayDialog.show(this, new File(baseDir, "home"), false, null, null));
+                ConfigOverlayDialog.show(
+                        this,
+                        new File(baseDir, "home"),
+                        false,
+                        null,
+                        new ConfigOverlayDialog.DriverActions() {
+                            @Override
+                            public void onPickTurnipZip() {
+                                openTurnipPicker();
+                            }
+
+                            @Override
+                            public void onRemoveTurnip() {
+                                TurnipDriverManager.remove(getFilesDir());
+                                android.widget.Toast.makeText(LauncherActivity.this,
+                                        "Reverted to stock Vulkan driver",
+                                        android.widget.Toast.LENGTH_SHORT).show();
+                            }
+                        },
+                        null));
         buttons.addView(settingsButton);
 
         cancelButton = makeButton("Cancel", 0xFF3A4450, v -> {
@@ -177,17 +197,45 @@ public final class LauncherActivity extends Activity {
         startActivityForResult(intent, REQ_PICK_ISO);
     }
 
+    private void openTurnipPicker() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, REQ_PICK_TURNIP);
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQ_PICK_ISO || resultCode != RESULT_OK || data == null) {
+        if (resultCode != RESULT_OK || data == null) {
             return;
         }
         Uri uri = data.getData();
         if (uri == null) {
             return;
         }
-        startExtraction(uri);
+        if (requestCode == REQ_PICK_ISO) {
+            startExtraction(uri);
+        } else if (requestCode == REQ_PICK_TURNIP) {
+            installTurnipFromUri(uri);
+        }
+    }
+
+    private void installTurnipFromUri(Uri uri) {
+        try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) {
+                throw new IllegalStateException("Could not open selected .zip");
+            }
+            String driverName = TurnipDriverManager.installFromZip(in, getFilesDir());
+            android.widget.Toast.makeText(this,
+                    "Turnip driver installed (" + driverName + "). It will be used on launch.",
+                    android.widget.Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Log.e(TAG, "Turnip driver install failed", e);
+            android.widget.Toast.makeText(this,
+                    "Driver install failed: " + e.getMessage(),
+                    android.widget.Toast.LENGTH_LONG).show();
+        }
     }
 
     private void startExtraction(Uri uri) {

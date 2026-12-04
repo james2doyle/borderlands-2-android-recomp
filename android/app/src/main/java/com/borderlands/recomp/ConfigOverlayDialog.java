@@ -38,6 +38,22 @@ public final class ConfigOverlayDialog {
         void onRestartApp();
     }
 
+    public interface DriverActions {
+        void onPickTurnipZip();
+        void onRemoveTurnip();
+    }
+
+    public static void promptRestart(Activity activity, String title, String message, Runnable onRestart) {
+        new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(title)
+                .setMessage(message)
+                .setPositiveButton("Restart Now", (d, w) -> {
+                    if (onRestart != null) onRestart.run();
+                })
+                .setNegativeButton("Later", null)
+                .show();
+    }
+
     private ConfigOverlayDialog() {
     }
 
@@ -45,6 +61,7 @@ public final class ConfigOverlayDialog {
                                    File homeDir,
                                    boolean inGame,
                                    InGameActions actions,
+                                   DriverActions driverActions,
                                    Runnable onDismiss) {
         ConfigStore store = ConfigStore.load(homeDir);
         Context themed = new ContextThemeWrapper(
@@ -142,6 +159,27 @@ public final class ConfigOverlayDialog {
                 .setNegativeButton("Close", null);
 
         AlertDialog[] holder = new AlertDialog[1];
+
+        // GPU Driver section (available both pre-launch and in-game)
+        boolean turnipInstalled = TurnipDriverManager.isInstalled(activity.getFilesDir());
+        panel.addView(sectionHeader(themed, "GPU Driver: "
+                + (turnipInstalled ? "Custom Turnip" : "Stock Vulkan")));
+        LinearLayout driverRow = new LinearLayout(themed);
+        driverRow.setOrientation(LinearLayout.HORIZONTAL);
+        driverRow.setGravity(Gravity.CENTER_HORIZONTAL);
+        if (driverActions != null) {
+            driverRow.addView(smallButton(activity, "Install Turnip (.zip)", 0xFF2A3440, v -> {
+                if (holder[0] != null) holder[0].dismiss();
+                driverActions.onPickTurnipZip();
+            }));
+            if (turnipInstalled) {
+                driverRow.addView(smallButton(activity, "Use Stock Driver", 0xFF4A2C2A, v -> {
+                    if (holder[0] != null) holder[0].dismiss();
+                    driverActions.onRemoveTurnip();
+                }));
+            }
+        }
+        panel.addView(driverRow);
 
         if (inGame) {
             panel.addView(sectionHeader(activity, "Game & Controls"));

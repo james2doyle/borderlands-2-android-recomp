@@ -143,6 +143,7 @@ public final class BorderlandsActivity extends SDLActivity
     private static final String TAG = "Borderlands";
     private static final String TURNIP_ZIP = "Turnip-Rutabaga-v3.zip";
     private static final String TURNIP_LIB = "libvulkan_freedreno.so";
+    private static final int REQ_PICK_TURNIP = 1002;
 
     public static native void pgoChdir(String path);
 
@@ -850,16 +851,71 @@ public final class BorderlandsActivity extends SDLActivity
 
                     @Override
                     public void onRestartApp() {
+                        restartApp();
+                    }
+                },
+                new ConfigOverlayDialog.DriverActions() {
+                    @Override
+                    public void onPickTurnipZip() {
                         android.content.Intent intent = new android.content.Intent(
-                                BorderlandsActivity.this, LauncherActivity.class);
-                        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
-                                | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK);
-                        startActivity(intent);
-                        finish();
-                        System.exit(0);
+                                android.content.Intent.ACTION_OPEN_DOCUMENT);
+                        intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+                        intent.setType("*/*");
+                        startActivityForResult(intent, REQ_PICK_TURNIP);
+                    }
+
+                    @Override
+                    public void onRemoveTurnip() {
+                        TurnipDriverManager.remove(getFilesDir());
+                        ConfigOverlayDialog.promptRestart(
+                                BorderlandsActivity.this,
+                                "Stock Driver Selected",
+                                "Custom Turnip driver removed. Restart now to use the stock Vulkan driver?",
+                                BorderlandsActivity.this::restartApp);
                     }
                 },
                 () -> configDialog = null);
+    }
+
+    private void restartApp() {
+        android.content.Intent intent = new android.content.Intent(
+                BorderlandsActivity.this, LauncherActivity.class);
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        startActivity(intent);
+        finish();
+        System.exit(0);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_TURNIP || resultCode != RESULT_OK || data == null) {
+            return;
+        }
+        android.net.Uri uri = data.getData();
+        if (uri == null) {
+            return;
+        }
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) {
+                throw new IllegalStateException("Could not open selected .zip");
+            }
+            String driverName = TurnipDriverManager.installFromZip(in, getFilesDir());
+            Log.i(TAG, "Installed custom Turnip driver from picker: " + driverName);
+            ConfigOverlayDialog.promptRestart(
+                    this,
+                    "Turnip Driver Installed",
+                    "Installed " + driverName + ". Restart the game now to apply the new Vulkan driver?",
+                    this::restartApp);
+        } catch (Exception e) {
+            Log.e(TAG, "Custom Turnip driver install failed", e);
+            new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("Driver Install Failed")
+                    .setMessage(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName())
+                    .setPositiveButton("OK", null)
+                    .show();
+        }
     }
 
     private int dp(int v) {

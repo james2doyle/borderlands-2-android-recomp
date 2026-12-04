@@ -17,6 +17,12 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
       - name: Install Python test dependencies
         run: python3 -m pip install --no-cache-dir pillow numpy
 
@@ -54,3 +60,4 @@ jobs:
           python3 -B tools/gameplay_watch.py --selftest
           python3 -B tools/despejo_png.py --selftest
           python3 -B tools/textura_png.py --selftest
+          bash tools/run_java_tests.sh
