@@ -1,0 +1,320 @@
+package com.borderlands.recomp;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
+import android.os.StatFs;
+import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Entry activity that checks whether Borderlands 2 game files are already
+ * present under files/game. If ready, it immediately hands off to
+ * BorderlandsActivity. Otherwise it lets the user pick their Xbox 360 .iso
+ * via Storage Access Framework and extracts it on-device.
+ */
+public final class LauncherActivity extends Activity {
+    private static final String TAG = "Borderlands";
+    private static final int REQ_PICK_ISO = 1001;
+    private static final long FREE_SPACE_HEADROOM_BYTES = 256L * 1024 * 1024;
+    public static final String EXTRA_REIMPORT = "reimport";
+
+    private File baseDir;
+    private File gameDir;
+    private File stagingDir;
+
+    private TextView statusText;
+    private TextView detailText;
+    private ProgressBar progressBar;
+    private Button pickButton;
+    private Button cancelButton;
+
+    private final AtomicBoolean cancelled = new AtomicBoolean(false);
+    private volatile boolean extracting = false;
+    private Thread workerThread;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        baseDir = getExternalFilesDir(null);
+        if (baseDir == null) {
+            baseDir = getFilesDir();
+        }
+        gameDir = new File(baseDir, "game");
+        stagingDir = new File(baseDir, "game.tmp");
+
+        boolean forceReimport = getIntent() != null
+                && getIntent().getBooleanExtra(EXTRA_REIMPORT, false);
+
+        if (!forceReimport && XdvdfsExtractor.isGameInstalled(gameDir)) {
+            launchGame();
+            return;
+        }
+
+        // Clean up any partial extraction from a previous interrupted run.
+        deleteRecursive(stagingDir);
+
+        setContentView(buildLayout());
+    }
+
+    private View buildLayout() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setGravity(Gravity.CENTER);
+        root.setBackgroundColor(0xFF0E1318);
+        root.setPadding(dp(36), dp(24), dp(36), dp(24));
+
+        TextView title = new TextView(this);
+        title.setText("Borderlands 2");
+        title.setTextColor(0xFFF2A900);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
+        title.setGravity(Gravity.CENTER);
+        root.addView(title);
+
+        statusText = new TextView(this);
+        statusText.setText("Select your Xbox 360 Borderlands 2 .iso file to install game data on this device.");
+        statusText.setTextColor(0xFFE0E6ED);
+        statusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        statusText.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
+                dp(520), LinearLayout.LayoutParams.WRAP_CONTENT);
+        statusLp.topMargin = dp(12);
+        statusText.setLayoutParams(statusLp);
+        root.addView(statusText);
+
+        progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progressBar.setMax(1000);
+        progressBar.setProgress(0);
+        progressBar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                dp(460), LinearLayout.LayoutParams.WRAP_CONTENT);
+        barLp.topMargin = dp(20);
+        progressBar.setLayoutParams(barLp);
+        root.addView(progressBar);
+
+        detailText = new TextView(this);
+        detailText.setText("");
+        detailText.setTextColor(0xFF9AA8B6);
+        detailText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        detailText.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(
+                dp(520), LinearLayout.LayoutParams.WRAP_CONTENT);
+        detailLp.topMargin = dp(8);
+        detailText.setLayoutParams(detailLp);
+        root.addView(detailText);
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams btnRowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        btnRowLp.topMargin = dp(24);
+        buttons.setLayoutParams(btnRowLp);
+
+        pickButton = makeButton("Select .iso File", 0xFFE07B00, v -> openIsoPicker());
+        buttons.addView(pickButton);
+
+        cancelButton = makeButton("Cancel", 0xFF3A4450, v -> {
+            cancelled.set(true);
+            cancelButton.setEnabled(false);
+            statusText.setText("Cancelling...");
+        });
+        cancelButton.setVisibility(View.GONE);
+        buttons.addView(cancelButton);
+
+        root.addView(buttons);
+        return root;
+    }
+
+    private Button makeButton(String label, int color, View.OnClickListener onClick) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        b.setPadding(dp(24), dp(12), dp(24), dp(12));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(10));
+        b.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(8), 0, dp(8), 0);
+        b.setLayoutParams(lp);
+        b.setOnClickListener(onClick);
+        return b;
+    }
+
+    private void openIsoPicker() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, REQ_PICK_ISO);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_ISO || resultCode != RESULT_OK || data == null) {
+            return;
+        }
+        Uri uri = data.getData();
+        if (uri == null) {
+            return;
+        }
+        startExtraction(uri);
+    }
+
+    private void startExtraction(Uri uri) {
+        if (extracting) {
+            return;
+        }
+        extracting = true;
+        cancelled.set(false);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        pickButton.setEnabled(false);
+        pickButton.setVisibility(View.GONE);
+        cancelButton.setEnabled(true);
+        cancelButton.setVisibility(View.VISIBLE);
+        progressBar.setVisibility(View.VISIBLE);
+        progressBar.setIndeterminate(true);
+        statusText.setText("Inspecting ISO and verifying default.xex...");
+        detailText.setText("");
+
+        workerThread = new Thread(() -> runExtraction(uri), "iso-extract");
+        workerThread.start();
+    }
+
+    private void runExtraction(Uri uri) {
+        long[] lastUiUpdate = {0L};
+        try (ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r")) {
+            if (pfd == null) {
+                throw new IllegalStateException("Could not open selected file.");
+            }
+            try (FileInputStream fis = new FileInputStream(pfd.getFileDescriptor());
+                 FileChannel channel = fis.getChannel()) {
+
+                XdvdfsExtractor.ExtractionPlan plan =
+                        XdvdfsExtractor.inspect(channel, XdvdfsExtractor.EXPECTED_XEX_SHA256);
+
+                long availBytes = new StatFs(baseDir.getAbsolutePath()).getAvailableBytes();
+                XdvdfsExtractor.checkFreeSpace(availBytes, plan.totalBytes, FREE_SPACE_HEADROOM_BYTES);
+
+                XdvdfsExtractor.deleteRecursive(stagingDir);
+                runOnUiThread(() -> {
+                    progressBar.setIndeterminate(false);
+                    progressBar.setProgress(0);
+                    statusText.setText("Extracting game files...");
+                });
+
+                XdvdfsExtractor.extract(channel, plan, stagingDir, cancelled,
+                        (bytesDone, totalBytes, filesDone, totalFiles, currentFile) -> {
+                            long now = System.currentTimeMillis();
+                            if (now - lastUiUpdate[0] < 100 && bytesDone < totalBytes) {
+                                return;
+                            }
+                            lastUiUpdate[0] = now;
+                            int permille = totalBytes > 0
+                                    ? (int) Math.min(1000L, (bytesDone * 1000L) / totalBytes)
+                                    : 1000;
+                            String detail = String.format(Locale.US,
+                                    "%.1f / %.1f MB  (%d / %d files)\n%s",
+                                    bytesDone / (1024.0 * 1024.0),
+                                    totalBytes / (1024.0 * 1024.0),
+                                    filesDone, totalFiles, currentFile);
+                            runOnUiThread(() -> {
+                                progressBar.setProgress(permille);
+                                detailText.setText(detail);
+                            });
+                        });
+
+                XdvdfsExtractor.finalizeInstall(baseDir, stagingDir, gameDir, plan.xexSha256);
+
+                Log.i(TAG, "ISO extracted successfully: " + plan.files.size()
+                        + " files, " + plan.totalBytes + " bytes");
+                runOnUiThread(() -> {
+                    finishExtractionUi();
+                    launchGame();
+                });
+            }
+        } catch (XdvdfsExtractor.CancelledException e) {
+            Log.i(TAG, "ISO extraction cancelled by user");
+            deleteRecursive(stagingDir);
+            runOnUiThread(() -> {
+                finishExtractionUi();
+                statusText.setText("Extraction cancelled. Select your Borderlands 2 .iso to try again.");
+                detailText.setText("");
+            });
+        } catch (Exception e) {
+            Log.e(TAG, "ISO extraction failed", e);
+            deleteRecursive(stagingDir);
+            String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            runOnUiThread(() -> {
+                finishExtractionUi();
+                statusText.setText("Import failed: " + msg);
+                detailText.setText("");
+            });
+        }
+    }
+
+    private void finishExtractionUi() {
+        extracting = false;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        progressBar.setVisibility(View.GONE);
+        cancelButton.setVisibility(View.GONE);
+        pickButton.setVisibility(View.VISIBLE);
+        pickButton.setEnabled(true);
+    }
+
+    private void launchGame() {
+        Intent intent = new Intent(this, BorderlandsActivity.class);
+        startActivity(intent);
+        finish();
+    }
+
+    @Override
+    protected void onDestroy() {
+        cancelled.set(true);
+        super.onDestroy();
+    }
+
+    private static void deleteRecursive(File f) {
+        if (f == null || !f.exists()) {
+            return;
+        }
+        if (f.isDirectory()) {
+            File[] children = f.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursive(child);
+                }
+            }
+        }
+        f.delete();
+    }
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+}
