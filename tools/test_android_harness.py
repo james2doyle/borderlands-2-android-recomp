@@ -716,7 +716,7 @@ class TestAndroidPerformanceAndManifestLocks(unittest.TestCase):
                 "ShutdownShaderStorage();",
             ],
             "33-vulkan-nonblocking-readback-fif2-paint-thread.patch": [
-                "REXCVAR_DEFINE_BOOL(gpu_readback_nonblocking, true",
+                "REXCVAR_DEFINE_BOOL(gpu_readback_nonblocking, false",
                 "REXCVAR_DEFINE_INT32(vulkan_max_frames_in_flight, 2",
                 "#define REX_PRESENT_HILO_PROPIO_DEFAULT true",
                 "dcb_exec_ns",
@@ -736,7 +736,7 @@ class TestAndroidPerformanceAndManifestLocks(unittest.TestCase):
         sdk_dir = REPO_ROOT / "tools" / "rexglue-sdk-android"
         if sdk_dir.is_dir():
             cp_cpp = (sdk_dir / "src/graphics/vulkan/command_processor.cpp").read_text(encoding="utf-8")
-            self.assertIn("REXCVAR_DEFINE_BOOL(gpu_readback_nonblocking, true", cp_cpp)
+            self.assertIn("REXCVAR_DEFINE_BOOL(gpu_readback_nonblocking, false", cp_cpp)
             self.assertIn("REXCVAR_DEFINE_INT32(gpu_readback_max_bytes, 1048576", cp_cpp)
             self.assertIn("REXCVAR_DEFINE_INT32(vulkan_max_frames_in_flight, 2", cp_cpp)
             pres_cpp = (sdk_dir / "src/ui/presenter.cpp").read_text(encoding="utf-8")
