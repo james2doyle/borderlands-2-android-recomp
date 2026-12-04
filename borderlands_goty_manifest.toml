@@ -3022,6 +3022,14 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# Dying / combat MISSING_FUNC closure (2026-12-03)
+[entrypoint.functions.0x82965958]
+name = "sub_82965958"
+
+[entrypoint.functions.0x82DC3128]
+name = "sub_82DC3128"
+
+
 # long-play vtables 0x82532748..0x83411778
 [entrypoint.functions.0x82532348]
 name = "sub_82532348"
