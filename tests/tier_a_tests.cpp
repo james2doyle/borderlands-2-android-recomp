@@ -17,6 +17,7 @@
 #include <fstream>
 #include <iterator>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -824,6 +825,286 @@ void TestPipelineCacheStorage() {
   std::filesystem::remove_all(dir);
 }
 
+// ---------------------------------------------------------------------------
+// Guest string edge cases beyond the hook-level behavior above
+// ---------------------------------------------------------------------------
+
+void TestGuestStringEdgeCases() {
+  using borderlands::strings::BasenameEqualsCI;
+  using borderlands::strings::EqualsCI;
+  using borderlands::strings::Hex;
+  using borderlands::strings::IsValidUtf8;
+  using borderlands::strings::MovieBasename;
+  using borderlands::strings::RewriteOpenPath;
+  using borderlands::strings::RewritePolicy;
+  using borderlands::strings::TrimGuestPath;
+
+  CHECK(EqualsCI("", ""));
+  CHECK(EqualsCI("AbC", "aBc"));
+  CHECK_EQ(EqualsCI("abc", "abcd"), false);
+  const std::string with_nul("a\0", 2);
+  CHECK_EQ(EqualsCI(with_nul, "a"), false);  // EqualsCI does not trim; lengths differ.
+
+  // Basename match ignores the directory (either separator) and guest padding,
+  // but the .bik suffix stays part of the basename.
+  CHECK(BasenameEqualsCI(R"(D:\WillowGame\Movies\Attract.BIK)", "attract.bik"));
+  CHECK(BasenameEqualsCI("D:/WillowGame/Movies/MegaIntro", "megaintro"));
+  CHECK(BasenameEqualsCI(std::string("  name.bik \0", 13), "name.bik"));
+  CHECK_EQ(BasenameEqualsCI("Attract.bik", "attract"), false);
+  CHECK_EQ(BasenameEqualsCI(R"(D:\Movies\Attract.bik)", "Movies"), false);
+
+  CHECK_EQ(TrimGuestPath("\t\r\n name.bik\n\t"), "name.bik");
+  CHECK_EQ(TrimGuestPath("a b"), "a b");  // interior whitespace is kept
+
+  // UTF-8 range boundaries: smallest/largest valid code points per length, and
+  // overlong or truncated forms just below them.
+  CHECK(IsValidUtf8("\xE0\xA0\x80"));              // U+0800, smallest 3-byte
+  CHECK(IsValidUtf8("\xEF\xBF\xBF"));              // U+FFFF
+  CHECK(IsValidUtf8("\xF0\x90\x80\x80"));          // U+10000, smallest 4-byte
+  CHECK(IsValidUtf8("\xF4\x8F\xBF\xBF"));          // U+10FFFF, largest
+  CHECK_EQ(IsValidUtf8("\xC1\xBF"), false);        // overlong U+007F
+  CHECK_EQ(IsValidUtf8("\xE0\x9F\xBF"), false);    // overlong U+07FF
+  CHECK_EQ(IsValidUtf8("\xF0\x8F\xBF\xBF"), false);  // overlong U+FFFF
+  CHECK_EQ(IsValidUtf8("\xF0\x9F\x98"), false);    // truncated 4-byte
+  CHECK_EQ(IsValidUtf8("\xC2"), false);            // lead byte at end of string
+  CHECK_EQ(IsValidUtf8("\xC2\xC2\x80"), false);    // second byte is not a continuation
+  CHECK(IsValidUtf8("ok\xC2\x80ok"));              // U+0080 embedded in ASCII
+
+  CHECK_EQ(Hex("\xFF"), "FF");
+  CHECK_EQ(Hex(std::string(63, 'A')).size(), 63u * 3u - 1u);
+  CHECK(Hex(std::string(63, 'A')).find("...") == std::string::npos);
+
+  CHECK_EQ(MovieBasename("Movies\\"), "");
+  CHECK_EQ(MovieBasename(R"(a\b/c.bik)"), "c");
+  CHECK_EQ(MovieBasename(".bik"), "");
+
+  // Rewrites: root-level directory, case-insensitive movie tree, padded input,
+  // and CookedXbox360 detection with mixed case or a forward slash.
+  const RewritePolicy both{true, true};
+  CHECK_EQ(RewriteOpenPath("/MenuMap.umap", both),
+           std::optional<std::string>("/CookedXbox360/Menumap.xxx"));
+  CHECK_EQ(RewriteOpenPath(R"(D:\Movies\MenuMap.umap)", both),
+           std::optional<std::string>(R"(D:\Movies\CookedXbox360\Menumap.xxx)"));
+  CHECK_EQ(RewriteOpenPath(R"(D:\MOVIES\.BIK)", both),
+           std::optional<std::string>(R"(D:\MOVIES\Attract.bik)"));
+  const std::string padded = std::string(R"(D:\WillowGame\Movies\.bik)") + std::string(" \0", 2);
+  CHECK_EQ(RewriteOpenPath(padded, both),
+           std::optional<std::string>(R"(D:\WillowGame\Movies\Attract.bik)"));
+  CHECK_EQ(RewriteOpenPath(R"(D:\WillowGame\COOKEDXBOX360\MenuMap.umap)", both),
+           std::optional<std::string>(R"(D:\WillowGame\COOKEDXBOX360\Menumap.xxx)"));
+  // An empty basename inside CookedXbox360 is not a movie open: the movie tree gate fails.
+  CHECK_EQ(RewriteOpenPath(R"(D:\WillowGame\CookedXbox360\.bik)", both),
+           std::optional<std::string>{});
+  CHECK_EQ(RewriteOpenPath(R"(D:\WillowGame\Movies\.bik)", {false, false}),
+           std::optional<std::string>{});
+}
+
+void TestFieldAddressBoundaries() {
+  using borderlands::FieldAddress;
+  uint32_t address = 0xDEADBEEFu;
+
+  // The largest representable address is accepted; one past it is rejected.
+  CHECK(FieldAddress(0xFFFFFFF0u, 0xFu, address));
+  CHECK_EQ(address, 0xFFFFFFFFu);
+  CHECK_EQ(FieldAddress(0xFFFFFFF0u, 0x10u, address), false);
+  CHECK_EQ(FieldAddress(0x10000u, 0xFFFEFFFFu, address), true);
+  CHECK_EQ(address, 0xFFFFFFFFu);
+  CHECK_EQ(FieldAddress(0x10000u, 0xFFFF0000u, address), false);
+
+  // Base just below the guard boundary is rejected even with a zero offset.
+  CHECK_EQ(FieldAddress(0xFFFFu, 0u, address), false);
+
+  // Rejected calls never write the output.
+  address = 0xDEADBEEFu;
+  CHECK_EQ(FieldAddress(0x0u, 0x10u, address), false);
+  CHECK_EQ(address, 0xDEADBEEFu);
+  CHECK_EQ(FieldAddress(0xFFFFFFFFu, 0x1u, address), false);
+  CHECK_EQ(address, 0xDEADBEEFu);
+}
+
+void TestThreadAffinityEdgeCases() {
+  using borderlands::CpuCapacity;
+  using borderlands::LittleCoreMask;
+  using borderlands::MatchesThreadPrefix;
+
+  // Empty CPU list and a single allowed CPU cannot form two clusters.
+  CHECK_EQ(LittleCoreMask({}, 0xFFull), uint64_t{0});
+  CHECK_EQ(LittleCoreMask({{0, 100}, {1, 300}}, 0x1ull), uint64_t{0});
+
+  // Entries that are out of range or disallowed are ignored, including a
+  // zero-capacity disallowed CPU that would otherwise zero the whole result.
+  CHECK_EQ(LittleCoreMask({{-1, 50}, {64, 50}, {0, 100}, {1, 200}}, 0x3ull), uint64_t{0x1});
+  CHECK_EQ(LittleCoreMask({{0, 100}, {1, 0}, {2, 300}}, 0x5ull), uint64_t{0x1});
+
+  // Several CPUs share the slowest capacity: all of them are little.
+  CHECK_EQ(LittleCoreMask({{0, 100}, {1, 100}, {2, 300}}, 0x7ull), uint64_t{0x3});
+  // Index 63 is the highest mask bit the policy supports.
+  CHECK_EQ(LittleCoreMask({{63, 100}, {0, 300}}, (uint64_t{1} << 63) | 0x1ull),
+           uint64_t{1} << 63);
+
+  // Prefix lists tolerate blank entries, padding, and case-sensitive matches.
+  constexpr std::string_view kPrefixes = "  Audio Worker  , ,XMA";
+  CHECK(MatchesThreadPrefix("Audio Worker", kPrefixes));
+  CHECK(MatchesThreadPrefix("XMA", kPrefixes));
+  CHECK_EQ(MatchesThreadPrefix("xma decoder", kPrefixes), false);
+  CHECK_EQ(MatchesThreadPrefix("XM", kPrefixes), false);  // name shorter than prefix
+  CHECK_EQ(MatchesThreadPrefix("anything", ""), false);
+  CHECK_EQ(MatchesThreadPrefix("Vulkan", "Vulkan,"), true);
+}
+
+void TestSyncSkipFrameTargetBoundaries() {
+  using borderlands::predicates::SyncSkipFrameTarget;
+  constexpr uint32_t kMarker = 1754380u;
+
+  // Minimum playable frame count and frame index are accepted as sources.
+  CHECK_EQ(SyncSkipFrameTarget(kMarker, 100u, 2u), std::optional<uint32_t>(98u));
+  CHECK_EQ(SyncSkipFrameTarget(kMarker, 100u, 1u), std::optional<uint32_t>{});
+
+  // Largest legal frame count: the target still lands at frame_count - 2.
+  CHECK_EQ(SyncSkipFrameTarget(kMarker, 0xFFFFFFFFu, 2u),
+           std::optional<uint32_t>(0xFFFFFFFDu));
+  CHECK_EQ(SyncSkipFrameTarget(kMarker, 0xFFFFFFFFu, 0xFFFFFFFDu), std::optional<uint32_t>{});
+
+  // A zero marker or a zero frame count never jumps.
+  CHECK_EQ(SyncSkipFrameTarget(0u, 9480u, 5u), std::optional<uint32_t>{});
+  CHECK_EQ(SyncSkipFrameTarget(kMarker, 0u, 5u), std::optional<uint32_t>{});
+}
+
+void TestSpirvCacheHeaderGates() {
+  using borderlands::spirv_cache::Deserialize;
+  using borderlands::spirv_cache::Entry;
+  using borderlands::spirv_cache::Header;
+  using borderlands::spirv_cache::Load;
+  using borderlands::spirv_cache::PackHeaderWithHash;
+  using borderlands::spirv_cache::Save;
+  using borderlands::spirv_cache::Serialize;
+  using borderlands::spirv_cache::Status;
+  using borderlands::spirv_cache::ToString;
+  using borderlands::spirv_cache::UnpackHeader;
+  using borderlands::spirv_cache::kHeaderBytes;
+  using borderlands::spirv_cache::kMaxRecords;
+
+  constexpr uint64_t kFingerprint = 0x0BADC0DEULL;
+
+  // An empty cache is a valid file: header only, zero records.
+  Status status = Status::kIoError;
+  std::vector<uint8_t> empty_bytes = Serialize({}, kFingerprint, &status);
+  CHECK(status == Status::kOk);
+  CHECK_EQ(empty_bytes.size(), kHeaderBytes);
+  auto empty_result = Deserialize(empty_bytes, kFingerprint);
+  CHECK(empty_result.status == Status::kOk);
+  CHECK_EQ(empty_result.entries.size(), 0u);
+
+  // Entries with empty SPIR-V and binding arrays of different sizes round-trip.
+  Entry sparse;
+  sparse.ucode_hash = 0xABCDu;
+  sparse.modification_hash = 0x1234u;
+  sparse.binding_mask = 0x8u;
+  sparse.valid = false;
+  sparse.texture_bindings = {1, 2, 3, 4, 5, 6, 7, 8};
+  std::vector<uint8_t> sparse_bytes = Serialize({sparse}, kFingerprint, &status);
+  CHECK(status == Status::kOk);
+  auto sparse_result = Deserialize(sparse_bytes, kFingerprint);
+  CHECK(sparse_result.status == Status::kOk);
+  CHECK_EQ(sparse_result.entries.size(), 1u);
+  if (!sparse_result.entries.empty()) {
+    CHECK(sparse_result.entries[0].spirv.empty());
+    CHECK(sparse_result.entries[0].sampler_bindings.empty());
+    CHECK(sparse_result.entries[0].texture_bindings == sparse.texture_bindings);
+    CHECK_EQ(sparse_result.entries[0].valid, false);
+  }
+
+  // Build one valid file, then break it in targeted ways.
+  Entry entry;
+  entry.ucode_hash = 0x1111u;
+  entry.modification_hash = 0x2222u;
+  entry.binding_mask = 3u;
+  entry.spirv = {0x07230203u, 0x00010000u};
+  entry.texture_bindings = {0, 0, 0, 0};
+  entry.sampler_bindings = {0, 0, 0, 0};
+  std::vector<uint8_t> bytes = Serialize({entry}, kFingerprint, &status);
+  CHECK(status == Status::kOk);
+  CHECK(Deserialize(bytes, kFingerprint).status == Status::kOk);
+
+  {
+    Header header;
+    header.magic = {'X', 'P', 'S', 'V'};
+    header.fingerprint = kFingerprint;
+    CHECK(Deserialize(PackHeaderWithHash(header), kFingerprint).status == Status::kInvalidMagic);
+  }
+  {
+    Header header;
+    header.version = 2;
+    header.fingerprint = kFingerprint;
+    CHECK(Deserialize(PackHeaderWithHash(header), kFingerprint).status ==
+          Status::kInvalidVersion);
+  }
+  {
+    // A count above the cap is rejected before any record bytes are inspected.
+    Header header;
+    header.fingerprint = kFingerprint;
+    header.record_count = kMaxRecords + 1u;
+    CHECK(Deserialize(PackHeaderWithHash(header), kFingerprint).status ==
+          Status::kTooManyRecords);
+  }
+
+  // Flipping a fingerprint byte without re-hashing the header is caught by the
+  // header hash before the fingerprint comparison runs.
+  std::vector<uint8_t> hash_mismatch = bytes;
+  hash_mismatch[14] ^= 0x01;
+  CHECK(Deserialize(hash_mismatch, kFingerprint).status == Status::kHeaderHashMismatch);
+
+  // A file shorter than the fixed header is truncated, not parsed.
+  CHECK(Deserialize(std::vector<uint8_t>(bytes.begin(), bytes.begin() + 55), kFingerprint)
+            .status == Status::kTruncated);
+
+  // Dropping the last byte leaves the header's payload size stale.
+  std::vector<uint8_t> short_payload = bytes;
+  short_payload.pop_back();
+  CHECK(Deserialize(short_payload, kFingerprint).status == Status::kUnexpectedSize);
+
+  // Extra bytes that the header does account for are trailing garbage after the
+  // last record.
+  {
+    Header header = UnpackHeader(bytes);
+    header.payload_bytes += 4;
+    std::vector<uint8_t> trailing = PackHeaderWithHash(header);
+    trailing.insert(trailing.end(), bytes.begin() + kHeaderBytes, bytes.end());
+    trailing.insert(trailing.end(), 4, 0);
+    CHECK(Deserialize(trailing, kFingerprint).status == Status::kUnexpectedSize);
+  }
+
+  // The last byte is SPIR-V payload, which the per-record hash does not cover.
+  // Only the file-level hash catches it.
+  std::vector<uint8_t> payload_flip = bytes;
+  payload_flip.back() ^= 0x40;
+  auto payload_flip_result = Deserialize(payload_flip, kFingerprint);
+  CHECK(payload_flip_result.status == Status::kCorruptRecord);
+  CHECK(payload_flip_result.error == "file hash mismatch");
+
+  // Every status has a distinct, human-readable label.
+  std::set<std::string> labels;
+  for (int i = 0; i <= static_cast<int>(Status::kInvalidSpirv); ++i) {
+    const std::string label = ToString(static_cast<Status>(i));
+    CHECK(label != "unknown status");
+    labels.insert(label);
+  }
+  CHECK_EQ(labels.size(), static_cast<size_t>(Status::kInvalidSpirv) + 1u);
+
+  // I/O failures are reported as kIoError and leave no partial output behind.
+  const auto dir = std::filesystem::temp_directory_path() / "bl2-spirv-cache-gate-test";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  std::string error;
+  std::vector<Entry> loaded;
+  CHECK(Load(dir / "missing.spirv", kFingerprint, &loaded, &error) == Status::kIoError);
+  CHECK_EQ(error, "cannot stat file");
+  CHECK(Save(dir / "no-such-dir" / "cache.spirv", {entry}, kFingerprint, &error) ==
+        Status::kIoError);
+  CHECK_EQ(error, "cannot open temp file");
+  std::filesystem::remove_all(dir);
+}
+
 }  // namespace
 
 int main() {
@@ -844,6 +1125,11 @@ int main() {
   TestSyncSkipFrameTarget();
   TestSpirvCacheFormat();
   TestPipelineCacheStorage();
+  TestGuestStringEdgeCases();
+  TestFieldAddressBoundaries();
+  TestThreadAffinityEdgeCases();
+  TestSyncSkipFrameTargetBoundaries();
+  TestSpirvCacheHeaderGates();
 
   std::printf("%d passed, %d failed\n", g_passed, g_failed);
   return g_failed == 0 ? 0 : 1;

@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """Offline integration tests for the Android shell gameplay harness."""
 
+import contextlib
+from collections import Counter
+import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
+import tomllib
+from unittest import mock
 import unittest
 
 
@@ -748,6 +755,336 @@ class TestAndroidPerformanceAndManifestLocks(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(res.returncode, 0, f"Reverse dry-run failed for {patch_name}: {res.stdout}\n{res.stderr}")
+
+
+class MenuDpadBaselineParsingTests(unittest.TestCase):
+    PERF_LINE = (
+        "11-22 15:00:01.250 12345 12400 I borderlands: [perf-baseline] "
+        "interval_s=1 frames=72 vblanks=72 presents=71 frame_p50_ms=16.667 "
+        "frame_p99_ms=33.333 frame_1pct_low_fps=30.000 input_events=0 "
+        "input_to_present_p50_ms=0.000 input_to_present_p99_ms=0.000 "
+        "input_to_present_max_ms=0.000\n")
+    INPUT_LINE = (
+        "11-22 15:00:03.250 12345 12400 I borderlands: [perf-baseline] "
+        "interval_s=1 frames=60 vblanks=60 presents=60 frame_p50_ms=16.700 "
+        "frame_p99_ms=40.100 input_events=2 input_to_present_p50_ms=21.500 "
+        "input_to_present_p99_ms=38.250 input_to_present_max_ms=44.000\n")
+    NON_INPUT_TAGGED_LINE = (
+        "[perf-baseline] no_fragment_color_pipeline vs=00000001 ps=00000002\n")
+
+    def setUp(self):
+        import menu_dpad_baseline as mdb
+        self.mdb = mdb
+
+    def test_perf_regex_captures_payload_after_tag(self):
+        match = self.mdb.PERF_RE.search(self.PERF_LINE)
+        self.assertIsNotNone(match)
+        self.assertTrue(match.group(1).startswith("interval_s=1 frames=72 "))
+        self.assertFalse(match.group(1).endswith("\n"))
+
+    def test_perf_regex_rejects_untagged_or_unspaced_lines(self):
+        for line in ("perf-baseline interval_s=1 frames=1\n",
+                     "[perf] frames=1\n",
+                     "[perf-baseline]frames=1\n"):
+            with self.subTest(line=line):
+                self.assertIsNone(self.mdb.PERF_RE.search(line))
+
+    def test_parse_kv_splits_on_first_equals_and_skips_bare_tokens(self):
+        self.assertEqual(
+            self.mdb.parse_kv("a=1 bare b=x=y c="),
+            {"a": "1", "b": "x=y", "c": ""})
+
+    def test_perf_line_numeric_fields_parse_from_kv(self):
+        payload = self.mdb.PERF_RE.search(self.INPUT_LINE).group(1)
+        kv = self.mdb.parse_kv(payload)
+        self.assertEqual(int(kv["frames"]), 60)
+        self.assertEqual(int(kv["input_events"]), 2)
+        self.assertEqual(float(kv["frame_p99_ms"]), 40.1)
+        self.assertEqual(kv["input_to_present_p50_ms"], "21.500")
+
+    def test_patch_toml_replaces_overridden_keys_and_keeps_other_lines(self):
+        original = ("# header\n"
+                    "# perf_baseline = true\n"
+                    "bl_intro_frameskip = false\n"
+                    "perf_baseline = false\n"
+                    "perf_baseline_interval_s = 5\n"
+                    "  perf_baseline_extra = 9\n")
+        patched = self.mdb.patch_toml(
+            original, ["bl_intro_frameskip= true", "perf_baseline=false"])
+        self.assertEqual(
+            patched,
+            "# header\n"
+            "# perf_baseline = true\n"
+            "  perf_baseline_extra = 9\n"
+            "bl_intro_frameskip = true\n"
+            "perf_baseline = false\n"
+            "perf_baseline_interval_s = 1\n")
+
+    def test_patch_toml_defaults_when_original_missing_or_empty(self):
+        expected = "perf_baseline = true\nperf_baseline_interval_s = 1\n"
+        self.assertEqual(self.mdb.patch_toml(None), expected)
+        self.assertEqual(self.mdb.patch_toml(""), expected)
+
+    def test_dpad_coordinates_match_documented_layout(self):
+        # Layout comment: x = 0.113*W and y-centre = 0.38*H on a 3200x1440 screen.
+        self.assertEqual(self.mdb.DPAD_X, round(0.113 * 3200))
+        self.assertGreater(self.mdb.DPAD_DOWN_Y, self.mdb.DPAD_UP_Y)
+        self.assertEqual((self.mdb.DPAD_DOWN_Y + self.mdb.DPAD_UP_Y) // 2,
+                         round(0.38 * 1440))
+
+    def test_main_collects_perf_intervals_and_restores_device_config(self):
+        device_toml = "bl_intro_frameskip = false\nperf_baseline = false\n"
+        with tempfile.TemporaryDirectory(prefix="menu-dpad-test-") as tmp:
+            tmp_path = Path(tmp)
+            out = tmp_path / "out"
+            log_source = tmp_path / "device_log.txt"
+            log_source.write_text(
+                self.PERF_LINE + "unrelated line\n" + self.INPUT_LINE
+                + self.NON_INPUT_TAGGED_LINE, encoding="utf-8")
+            fake = FakeDeviceAdb(
+                toml=device_toml,
+                toml_path=self.mdb.TOML_PATH,
+                device_log_path="/fake/device/borderlands_1.log",
+                local_log_source=log_source)
+            screencap = mock.Mock()
+            screencap.return_value.save = lambda path: Path(path).write_bytes(b"png")
+            stdout = io.StringIO()
+            argv = ["menu_dpad_baseline.py", "--out", str(out),
+                    "--serial", "SERIAL", "--samples", "2", "--interval", "0"]
+            with mock.patch.object(self.mdb, "adb", fake), \
+                    mock.patch.object(self.mdb.subprocess, "run",
+                                      return_value=subprocess.CompletedProcess([], 0)), \
+                    mock.patch.object(self.mdb.time, "sleep"), \
+                    mock.patch.object(self.mdb.title_watch, "screencap", screencap), \
+                    mock.patch.object(sys, "argv", argv), \
+                    contextlib.redirect_stdout(stdout):
+                rc = self.mdb.main()
+
+            self.assertEqual(rc, 0, stdout.getvalue())
+            # The patched TOML is pushed before the run, and the original is pushed back in finally.
+            self.assertEqual(fake.pushed[0],
+                             "bl_intro_frameskip = false\n"
+                             "perf_baseline = true\n"
+                             "perf_baseline_interval_s = 1\n")
+            self.assertEqual(fake.pushed[-1], device_toml)
+            self.assertEqual(fake.toml, device_toml)
+            self.assertIn(("shell", "am", "force-stop", self.mdb.PKG), fake.commands)
+
+            lines = (out / "perf_baseline.txt").read_text().splitlines()
+            self.assertEqual(len(lines), 3)
+            self.assertIn("'input_events': '2'", lines[1])
+            self.assertTrue((out / "borderlands_1.log").is_file())
+            text = stdout.getvalue()
+            self.assertIn("Collected 3 perf-baseline intervals (1 with input)", text)
+            self.assertIn("in2pres_p50=21.500ms", text)
+            self.assertIn("== Restored borderlands.toml ==", text)
+
+    def test_main_refuses_to_run_without_readable_device_toml(self):
+        with tempfile.TemporaryDirectory(prefix="menu-dpad-test-") as tmp:
+            fake = FakeDeviceAdb(toml=None, toml_path=self.mdb.TOML_PATH,
+                                 device_log_path="", local_log_source=Path(tmp))
+            stderr = io.StringIO()
+            argv = ["menu_dpad_baseline.py", "--out", str(Path(tmp) / "out"),
+                    "--serial", "SERIAL"]
+            with mock.patch.object(self.mdb, "adb", fake), \
+                    mock.patch.object(sys, "argv", argv), \
+                    contextlib.redirect_stderr(stderr):
+                rc = self.mdb.main()
+            self.assertEqual(rc, 1)
+            self.assertIn("could not read device borderlands.toml", stderr.getvalue())
+            self.assertEqual(fake.pushed, [])
+
+
+class FakeDeviceAdb:
+    """In-process stand-in for menu_dpad_baseline.adb; never touches a device."""
+
+    def __init__(self, toml, toml_path, device_log_path, local_log_source):
+        self.toml = toml
+        self.toml_path = toml_path
+        self.device_log_path = device_log_path
+        self.local_log_source = Path(local_log_source)
+        self.commands = []
+        self.pushed = []
+
+    def __call__(self, serial, *args, check=True, timeout=20):
+        self.commands.append(args)
+        rc, stdout = 0, ""
+        if args == ("shell", "cat", self.toml_path):
+            if self.toml is None:
+                rc = 1
+            else:
+                stdout = self.toml
+        elif args[:1] == ("shell",) and len(args) > 1 and args[1].startswith("ls -t"):
+            stdout = self.device_log_path + "\n"
+        elif args[:1] == ("pull",):
+            shutil.copyfile(self.local_log_source, args[2])
+        elif args[:1] == ("push",):
+            text = Path(args[1]).read_text()
+            self.pushed.append(text)
+            self.toml = text
+        if check and rc != 0:
+            raise subprocess.CalledProcessError(rc, args)
+        return subprocess.CompletedProcess(args, rc, stdout=stdout, stderr="")
+
+
+SPLIT_SCRIPT = REPO_ROOT / "android" / "split_registry.py"
+SETFUNCTION_RE = re.compile(r"^\s*registrar->SetFunction\(.*\);$", re.MULTILINE)
+
+
+def synthetic_register_cpp(count):
+    calls = "\n".join(
+        f"  registrar->SetFunction(0x{0x82000000 + i * 0x10:08X}, sub_{i:04X});"
+        for i in range(count))
+    return ('#include "borderlands_init.h"\n\n'
+            "void borderlands_RegisterFunctions(rex::runtime::IModuleRegistrar* registrar) {\n"
+            + calls + "\n}\n")
+
+
+class SplitRegistryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="split-registry-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.dir = Path(self.temp.name)
+        self.register = self.dir / "borderlands_register.cpp"
+
+    def run_split(self, path=None):
+        return subprocess.run(
+            [sys.executable, "-B", str(SPLIT_SCRIPT), str(path or self.register)],
+            capture_output=True, text=True, check=False, timeout=30)
+
+    def part_path(self, index):
+        return self.dir / f"borderlands_register_part{index}.cpp"
+
+    def test_splits_calls_round_robin_into_eight_chunks(self):
+        self.register.write_text(synthetic_register_cpp(20))
+        original_calls = SETFUNCTION_RE.findall(self.register.read_text())
+        completed = self.run_split()
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("20 registrations -> 8 chunks", completed.stdout)
+
+        chunk_calls = []
+        for index in range(8):
+            calls = SETFUNCTION_RE.findall(self.part_path(index).read_text())
+            chunk_calls.append([c.strip() for c in calls])
+        self.assertEqual([len(c) for c in chunk_calls], [3, 3, 3, 3, 2, 2, 2, 2])
+        # Every original call lands in exactly one chunk, with nothing duplicated or dropped.
+        combined = Counter(c for chunk in chunk_calls for c in chunk)
+        self.assertEqual(combined, Counter(c.strip() for c in original_calls))
+        # Round-robin: chunk i holds calls[i::8].
+        self.assertEqual(chunk_calls[0][0], original_calls[0].strip())
+        self.assertEqual(chunk_calls[1][0], original_calls[1].strip())
+        self.assertEqual(chunk_calls[0][1], original_calls[8].strip())
+
+    def test_each_chunk_is_a_balanced_translation_unit_with_includes(self):
+        self.register.write_text(synthetic_register_cpp(20))
+        self.assertEqual(self.run_split().returncode, 0)
+        for index in range(8):
+            with self.subTest(part=index):
+                text = self.part_path(index).read_text()
+                self.assertIn('#include "borderlands_init.h"', text)
+                self.assertIn("#include <rex/system/function_dispatcher.h>", text)
+                self.assertIn(
+                    f"void borderlands_RegisterFunctions_part{index}("
+                    "rex::runtime::IModuleRegistrar* registrar) {", text)
+                self.assertEqual(text.count("{"), text.count("}"))
+                self.assertTrue(text.endswith("}\n"))
+
+    def test_entry_point_declares_and_calls_every_chunk_in_order(self):
+        self.register.write_text(synthetic_register_cpp(20))
+        self.assertEqual(self.run_split().returncode, 0)
+        main_text = self.register.read_text()
+        self.assertEqual(SETFUNCTION_RE.findall(main_text), [])
+        self.assertIn("void borderlands_RegisterFunctions(rex::runtime::IModuleRegistrar* registrar) {",
+                      main_text)
+        positions = []
+        for index in range(8):
+            self.assertIn(
+                f"void borderlands_RegisterFunctions_part{index}("
+                "rex::runtime::IModuleRegistrar* registrar);", main_text)
+            positions.append(main_text.index(
+                f"  borderlands_RegisterFunctions_part{index}(registrar);"))
+        self.assertEqual(positions, sorted(positions))
+        self.assertEqual(main_text.count("}"), main_text.count("{"))
+
+    def test_fewer_calls_than_chunks_yields_valid_empty_chunks(self):
+        self.register.write_text(synthetic_register_cpp(3))
+        completed = self.run_split()
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        sizes = [len(SETFUNCTION_RE.findall(self.part_path(i).read_text()))
+                 for i in range(8)]
+        self.assertEqual(sizes, [1, 1, 1, 0, 0, 0, 0, 0])
+        for index in range(8):
+            text = self.part_path(index).read_text()
+            self.assertEqual(text.count("{"), text.count("}"))
+
+    def test_rerun_removes_stale_chunks_and_leaves_unrelated_files(self):
+        self.register.write_text(synthetic_register_cpp(20))
+        stale = self.dir / "borderlands_register_part99.cpp"
+        stale.write_text("// stale\n")
+        unrelated = self.dir / "keep_me.cpp"
+        unrelated.write_text("// keep\n")
+        self.assertEqual(self.run_split().returncode, 0)
+        self.assertFalse(stale.exists())
+        self.assertTrue(unrelated.exists())
+
+    def test_repeated_runs_are_byte_identical(self):
+        # Codegen regenerates the single-file source before each split, so
+        # restore the same source between runs rather than re-splitting output.
+        source = synthetic_register_cpp(20)
+        self.register.write_text(source)
+        self.assertEqual(self.run_split().returncode, 0)
+        first = {p.name: p.read_bytes() for p in sorted(self.dir.glob("*.cpp"))}
+        self.register.write_text(source)
+        self.assertEqual(self.run_split().returncode, 0)
+        second = {p.name: p.read_bytes() for p in sorted(self.dir.glob("*.cpp"))}
+        self.assertEqual(first, second)
+
+    def test_file_without_registrations_fails_without_touching_disk(self):
+        source = "void f() {}\n"
+        self.register.write_text(source)
+        completed = self.run_split()
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("no SetFunction calls", completed.stderr)
+        self.assertEqual(self.register.read_text(), source)
+        self.assertEqual(sorted(p.name for p in self.dir.glob("*.cpp")),
+                         ["borderlands_register.cpp"])
+
+
+class AndroidConfigInvariantTests(unittest.TestCase):
+    def manifest(self):
+        return tomllib.loads(
+            (REPO_ROOT / "borderlands_goty_manifest.toml").read_text(encoding="utf-8"))
+
+    def test_manifest_entry_names_match_their_addresses(self):
+        funcs = self.manifest()["entrypoint"]["functions"]
+        mismatched = [(addr, entry["name"]) for addr, entry in funcs.items()
+                      if entry["name"] != "sub_" + addr[2:].upper()]
+        self.assertEqual(mismatched, [])
+
+    def test_manifest_excludes_null_heap_and_garbage_addresses(self):
+        # AGENTS.md: never register 0x0, 0x94... heap pointers, or 0x417A95A5.
+        funcs = self.manifest()["entrypoint"]["functions"]
+        forbidden = {"0x00000000", "0x417A95A5"}
+        for addr in funcs:
+            with self.subTest(addr=addr):
+                self.assertNotIn(addr.upper(), {f.upper() for f in forbidden})
+                self.assertFalse(addr.upper().startswith("0X94"))
+
+    def test_manifest_includes_resolve_and_exclude_bulk_gap_dumps(self):
+        includes = self.manifest()["entrypoint"]["includes"]
+        self.assertTrue(includes)
+        for name in includes:
+            with self.subTest(include=name):
+                self.assertTrue((REPO_ROOT / name).is_file(), f"missing include {name}")
+                self.assertNotRegex(name, r"functions_gaps_goty_(all|final)\.toml$")
+
+    def test_patch_readme_references_only_existing_patch_files(self):
+        patches_dir = REPO_ROOT / "android" / "patches"
+        readme = (patches_dir / "README.md").read_text(encoding="utf-8")
+        referenced = set(re.findall(r"\b\d\d-[A-Za-z0-9_.-]+\.patch\b", readme))
+        self.assertTrue(referenced)
+        missing = sorted(n for n in referenced if not (patches_dir / n).is_file())
+        self.assertEqual(missing, [])
 
 
 if __name__ == "__main__":
