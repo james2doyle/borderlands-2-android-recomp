@@ -1,4 +1,4 @@
-# Borderlands 2 (Xbox 360) — Android arm64 static recompilation (ReXGlue 0.10.0)
+# Borderlands 2 (Xbox 360) For Android
 
 > The majority of this project was built using [Ante on Antigma](https://portal.antigma.ai/login?ref=TQXQVTS6):
 
