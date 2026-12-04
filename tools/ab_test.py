@@ -828,6 +828,9 @@ def _execute_run(plan_item, args, device, original_path, original_bytes,
 
 
 def _self_tests():
+    import tempfile
+    import unittest.mock
+
     class ABTests(unittest.TestCase):
         def record(self, pair, role, milestones, effective=None, restore=True):
             states = {name: "success" for name in milestones}
@@ -914,18 +917,51 @@ def _self_tests():
             self.assertNotIn("bl_not_a_real_cvar", load_cvar_types())
 
         def test_cvar_registry_contains_typed_sdk_cvars(self):
-            types = load_cvar_types()
-            self.assertEqual(types.get("async_shader_compilation"), "bool")
-            self.assertEqual(types.get("vulkan_pipeline_creation_threads"), "int32")
-            self.assertEqual(types.get("vulkan_pipeline_pressure_log"), "bool")
+            if (ROOT / "tools" / "rexglue-sdk-android" / "src").is_dir():
+                types = load_cvar_types()
+                self.assertEqual(types.get("async_shader_compilation"), "bool")
+                self.assertEqual(types.get("vulkan_pipeline_creation_threads"), "int32")
+                self.assertEqual(types.get("vulkan_pipeline_pressure_log"), "bool")
+                return
+            with tempfile.TemporaryDirectory() as tmp:
+                fake_root = Path(tmp)
+                sdk_src = fake_root / "tools" / "rexglue-sdk-android" / "src"
+                sdk_src.mkdir(parents=True)
+                (sdk_src / "flags.cpp").write_text(
+                    "REXCVAR_DEFINE_BOOL(async_shader_compilation, false, \"gpu\", \"\");\n"
+                    "REXCVAR_DEFINE_INT32(vulkan_pipeline_creation_threads, 0, \"gpu\", \"\");\n"
+                    "REXCVAR_DEFINE_BOOL(vulkan_pipeline_pressure_log, false, \"gpu\", \"\");\n",
+                    encoding="utf-8",
+                )
+                with unittest.mock.patch(f"{__name__}.ROOT", fake_root):
+                    types = load_cvar_types()
+                self.assertEqual(types.get("async_shader_compilation"), "bool")
+                self.assertEqual(types.get("vulkan_pipeline_creation_threads"), "int32")
+                self.assertEqual(types.get("vulkan_pipeline_pressure_log"), "bool")
 
         def test_sdk_cvar_dry_run_is_accepted(self):
             output = io.StringIO()
-            with contextlib.redirect_stdout(output):
-                status = main([
-                    "--cvar", "vulkan_pipeline_creation_threads",
-                    "--treatment-value", "1", "--pairs", "2", "--dry-run",
-                ])
+            if (ROOT / "tools" / "rexglue-sdk-android" / "src").is_dir():
+                with contextlib.redirect_stdout(output):
+                    status = main([
+                        "--cvar", "vulkan_pipeline_creation_threads",
+                        "--treatment-value", "1", "--pairs", "2", "--dry-run",
+                    ])
+            else:
+                with tempfile.TemporaryDirectory() as tmp:
+                    fake_root = Path(tmp)
+                    sdk_src = fake_root / "tools" / "rexglue-sdk-android" / "src"
+                    sdk_src.mkdir(parents=True)
+                    (sdk_src / "flags.cpp").write_text(
+                        "REXCVAR_DEFINE_INT32(vulkan_pipeline_creation_threads, 0, \"gpu\", \"\");\n",
+                        encoding="utf-8",
+                    )
+                    with unittest.mock.patch(f"{__name__}.ROOT", fake_root):
+                        with contextlib.redirect_stdout(output):
+                            status = main([
+                                "--cvar", "vulkan_pipeline_creation_threads",
+                                "--treatment-value", "1", "--pairs", "2", "--dry-run",
+                            ])
             self.assertEqual(status, 0)
             plan = json.loads(output.getvalue())
             self.assertEqual(plan["settings"]["cvar"], "vulkan_pipeline_creation_threads")
@@ -949,7 +985,7 @@ def _self_tests():
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 status = main([
-                    "--cvar", "vulkan_pipeline_cache_bounds",
+                    "--cvar", "bl_thread_placement",
                     "--treatment-value", "true", "--pairs", "2", "--dry-run",
                     "--frame-regression-pct", "7", "--image-mae", "10",
                 ])
@@ -964,7 +1000,7 @@ def _self_tests():
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 status = main([
-                    "--cvar", "vulkan_pipeline_cache_bounds",
+                    "--cvar", "bl_thread_placement",
                     "--treatment-value", "true", "--pairs", "2", "--dry-run",
                     "--target", "gameplay-hud", "--gp-times", "90 150",
                 ])
