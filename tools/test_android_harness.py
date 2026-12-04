@@ -3,6 +3,7 @@
 
 import contextlib
 from collections import Counter
+import importlib.util
 import io
 import json
 import os
@@ -1085,6 +1086,163 @@ class AndroidConfigInvariantTests(unittest.TestCase):
         self.assertTrue(referenced)
         missing = sorted(n for n in referenced if not (patches_dir / n).is_file())
         self.assertEqual(missing, [])
+
+
+SRC_DIR = REPO_ROOT / "src"
+ANDROID_CMAKE = REPO_ROOT / "android" / "app" / "src" / "main" / "cpp" / "CMakeLists.txt"
+CVARS_HEADER = SRC_DIR / "borderlands_cvars.h"
+CVARS_SOURCE = SRC_DIR / "borderlands_cvars.cpp"
+
+
+def load_register_closure():
+    # tools/ is not a package, so load register_closure.py by path. Importing it
+    # has no side effects: main() only runs under __main__.
+    spec = importlib.util.spec_from_file_location(
+        "register_closure", REPO_TOOLS / "register_closure.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class AndroidSrcCMakeWiringTests(unittest.TestCase):
+    # Matches the "${BL_ROOT}/src/<file>.cpp" entries of add_library(main ...).
+    CMAKE_SRC_RE = re.compile(r"\$\{BL_ROOT\}/src/([A-Za-z0-9_]+\.cpp)")
+
+    def setUp(self):
+        text = ANDROID_CMAKE.read_text(encoding="utf-8")
+        self.referenced = self.CMAKE_SRC_RE.findall(text)
+        self.on_disk = sorted(p.name for p in SRC_DIR.glob("*.cpp"))
+
+    def test_cmake_references_src_cpp_files(self):
+        self.assertTrue(self.referenced)
+
+    def test_every_src_cpp_is_built_into_android_libmain(self):
+        # No src/*.cpp is desktop-only today: crash_dump.cpp's _WIN32 blocks are
+        # compiled out on Android, not excluded from the target. If a desktop-only
+        # file is added, exclude it here by name with a reason.
+        self.assertTrue(self.on_disk)
+        self.assertEqual(sorted(set(self.on_disk) - set(self.referenced)), [])
+
+    def test_every_cmake_src_reference_exists_on_disk(self):
+        self.assertEqual(sorted(set(self.referenced) - set(self.on_disk)), [])
+
+    def test_no_src_cpp_is_listed_twice(self):
+        duplicates = sorted({n for n in self.referenced if self.referenced.count(n) > 1})
+        self.assertEqual(duplicates, [])
+
+
+class CvarHeaderSourceParityTests(unittest.TestCase):
+    # Anchored to line start so commented-out or prose mentions are ignored.
+    DECLARE_RE = re.compile(r"^\s*REXCVAR_DECLARE\(\s*\w+\s*,\s*(\w+)\s*\)", re.M)
+    DEFINE_RE = re.compile(r"^\s*REXCVAR_DEFINE_\w+\(\s*(\w+)\s*,", re.M)
+
+    def setUp(self):
+        self.declared = self.DECLARE_RE.findall(CVARS_HEADER.read_text(encoding="utf-8"))
+        self.defined = self.DEFINE_RE.findall(CVARS_SOURCE.read_text(encoding="utf-8"))
+
+    def test_declared_and_defined_cvar_names_match(self):
+        self.assertTrue(self.declared)
+        self.assertEqual(set(self.declared), set(self.defined))
+
+    def test_no_cvar_is_declared_or_defined_twice(self):
+        self.assertEqual(len(self.declared), len(set(self.declared)))
+        self.assertEqual(len(self.defined), len(set(self.defined)))
+
+
+class RegisterClosureOfflineTests(unittest.TestCase):
+    def setUp(self):
+        self.rc = load_register_closure()
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.manifest = self.dir / "borderlands_goty_manifest.toml"
+        self.pe = self.dir / "default_image.pe"
+        self.log = self.dir / "run.log"
+        for name, value in (("ROOT", self.dir), ("MANIFEST", self.manifest),
+                            ("PE_IMAGE", self.pe)):
+            patcher = mock.patch.object(self.rc, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def write_pe(self, size):
+        # Zeroed image: no native tables, vtables, or tail branches to find.
+        self.pe.write_bytes(b"\x00" * size)
+
+    def run_main(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        argv = ["register_closure.py", *args]
+        with mock.patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = self.rc.main()
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_parse_missing_from_log_dedupes_in_first_seen_order(self):
+        self.log.write_text(
+            "boot ok\n"
+            "MISSING_FUNC 0x8234ABCD caller=0x82340000\n"
+            "MISSING_FUNC 0x82340030\n"
+            "retry MISSING_FUNC 0x8234abcd\n"
+            "MISSING_FUNC 0x82340030\n"
+            "unrelated FATAL line\n",
+            encoding="utf-8")
+        self.assertEqual(self.rc.parse_missing_from_log(self.log),
+                         [0x8234ABCD, 0x82340030])
+
+    def test_load_registered_unions_manifest_gap_tomls_and_register_sources(self):
+        self.manifest.write_text(
+            self.rc.ANCHOR + '\n[entrypoint.functions.0x82340030]\nname = "sub_82340030"\n',
+            encoding="utf-8")
+        (self.dir / "functions_gaps_goty.toml").write_text(
+            '[functions.0x82350000]\nname = "sub_82350000"\n', encoding="utf-8")
+        register_dir = self.dir / "generated" / "default"
+        register_dir.mkdir(parents=True)
+        (register_dir / "borderlands_register_part0.cpp").write_text(
+            "  SetFunction(0x82360000, nullptr);\n", encoding="utf-8")
+        self.assertEqual(self.rc.load_registered(),
+                         {0x823AC800, 0x82340030, 0x82350000, 0x82360000})
+
+    def test_apply_writes_sub_named_entries_deduped_across_addr_and_log(self):
+        self.manifest.write_text(self.rc.ANCHOR, encoding="utf-8")
+        self.write_pe(0x8234ABCD - 0x82000000 + 16)
+        self.log.write_text("MISSING_FUNC 0x8234ABCD\nMISSING_FUNC 0x82340030\n",
+                            encoding="utf-8")
+        rc, out, _ = self.run_main("--addr", "0x8234abcd", "--log", str(self.log),
+                                   "--no-vtable", "--no-exec-class", "--apply",
+                                   "--comment", "unit test")
+        self.assertEqual(rc, 0)
+        self.assertIn("total to add: 2", out)
+        text = self.manifest.read_text(encoding="utf-8")
+        self.assertIn("# unit test\n", text)
+        funcs = tomllib.loads(text)["entrypoint"]["functions"]
+        self.assertEqual(set(funcs), {"0x823AC800", "0x82340030", "0x8234ABCD"})
+        for addr in ("0x8234ABCD", "0x82340030"):
+            with self.subTest(addr=addr):
+                self.assertEqual(funcs[addr]["name"], "sub_" + addr[2:])
+
+    def test_apply_refuses_to_write_when_anchor_is_missing(self):
+        original = '[entrypoint.functions.0x82340030]\nname = "sub_82340030"\n'
+        self.manifest.write_text(original, encoding="utf-8")
+        self.write_pe(0x8234ABCD - 0x82000000 + 16)
+        rc, _, err = self.run_main("--addr", "0x8234ABCD", "--no-vtable",
+                                   "--no-exec-class", "--apply")
+        self.assertEqual(rc, 1)
+        self.assertIn("anchor missing", err)
+        self.assertEqual(self.manifest.read_text(encoding="utf-8"), original)
+
+    def test_seed_outside_code_range_is_rejected_without_writing(self):
+        self.manifest.write_text(self.rc.ANCHOR, encoding="utf-8")
+        self.write_pe(64)
+        rc, _, err = self.run_main("--addr", "0x82000100", "--no-vtable",
+                                   "--no-exec-class", "--apply")
+        self.assertEqual(rc, 1)
+        self.assertIn("outside code range", err)
+        self.assertEqual(self.manifest.read_text(encoding="utf-8"), self.rc.ANCHOR)
+
+    def test_missing_pe_image_is_an_error_not_a_crash(self):
+        self.manifest.write_text(self.rc.ANCHOR, encoding="utf-8")
+        rc, _, err = self.run_main("--addr", "0x8234ABCD", "--apply")
+        self.assertEqual(rc, 1)
+        self.assertIn("missing", err)
+        self.assertEqual(self.manifest.read_text(encoding="utf-8"), self.rc.ANCHOR)
 
 
 if __name__ == "__main__":
