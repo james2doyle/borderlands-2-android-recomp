@@ -33,6 +33,7 @@ public final class ConfigStoreTest {
         assertEq(-1, s.pipelineThreads, "default pipelineThreads");
         assertEq(false, s.threadPlacement, "default threadPlacement");
         assertEq(true, s.introSkip, "default introSkip");
+        assertEq(false, s.newGameIntroSkip, "default newGameIntroSkip");
         assertEq(false, s.perfBaseline, "default perfBaseline");
     }
 

@@ -26,6 +26,7 @@ public final class ConfigStore {
     public static final String KEY_PIPELINE_THREADS = "vulkan_pipeline_creation_threads";
     public static final String KEY_THREAD_PLACEMENT = "bl_thread_placement";
     public static final String KEY_INTRO_SKIP = "bl_intro_skip";
+    public static final String KEY_NEW_GAME_INTRO_SKIP = "bl_intro_frameskip";
     public static final String KEY_PERF_BASELINE = "perf_baseline";
 
     public boolean rbSwap = true;
@@ -35,6 +36,7 @@ public final class ConfigStore {
     public int pipelineThreads = -1;
     public boolean threadPlacement = false;
     public boolean introSkip = true;
+    public boolean newGameIntroSkip = false;
     public boolean perfBaseline = false;
 
     private final List<String> originalLines = new ArrayList<>();
@@ -105,6 +107,10 @@ public final class ConfigStore {
         desired.put(KEY_PIPELINE_THREADS, Integer.toString(pipelineThreads));
         desired.put(KEY_THREAD_PLACEMENT, Boolean.toString(threadPlacement));
         desired.put(KEY_INTRO_SKIP, Boolean.toString(introSkip));
+        desired.put(KEY_NEW_GAME_INTRO_SKIP, Boolean.toString(newGameIntroSkip));
+        if (newGameIntroSkip) {
+            desired.put("bl_a29d08_full", "true");
+        }
         desired.put(KEY_PERF_BASELINE, Boolean.toString(perfBaseline));
 
         List<String> outLines = new ArrayList<>();
@@ -178,6 +184,9 @@ public final class ConfigStore {
                 break;
             case KEY_INTRO_SKIP:
                 introSkip = Boolean.parseBoolean(val);
+                break;
+            case KEY_NEW_GAME_INTRO_SKIP:
+                newGameIntroSkip = Boolean.parseBoolean(val);
                 break;
             case KEY_PERF_BASELINE:
                 perfBaseline = Boolean.parseBoolean(val);

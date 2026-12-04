@@ -86,6 +86,7 @@ public final class ConfigOverlayDialog {
         Switch swAsync = makeSwitch(themed, "Async shader compilation", store.asyncShaders);
         Switch swThreads = makeSwitch(themed, "Helper threads on little cores", store.threadPlacement);
         Switch swIntro = makeSwitch(themed, "Skip startup intro movies", store.introSkip);
+        Switch swNewGameIntro = makeSwitch(themed, "Skip New Game intro movie", store.newGameIntroSkip);
         Switch swPerf = makeSwitch(themed, "Performance baseline logging", store.perfBaseline);
 
         Spinner spReadback = makeSpinner(themed, READBACK_OPTIONS,
@@ -99,6 +100,7 @@ public final class ConfigOverlayDialog {
             swAsync.setChecked(store.asyncShaders);
             swThreads.setChecked(store.threadPlacement);
             swIntro.setChecked(store.introSkip);
+            swNewGameIntro.setChecked(store.newGameIntroSkip);
             swPerf.setChecked(store.perfBaseline);
             spReadback.setSelection(indexOf(READBACK_OPTIONS, store.readbackResolve));
             spPipeThreads.setSelection(indexOfInt(THREAD_VALUES, store.pipelineThreads));
@@ -124,6 +126,7 @@ public final class ConfigOverlayDialog {
         swAsync.setOnCheckedChangeListener((b, on) -> store.asyncShaders = on);
         swThreads.setOnCheckedChangeListener((b, on) -> store.threadPlacement = on);
         swIntro.setOnCheckedChangeListener((b, on) -> store.introSkip = on);
+        swNewGameIntro.setOnCheckedChangeListener((b, on) -> store.newGameIntroSkip = on);
         swPerf.setOnCheckedChangeListener((b, on) -> store.perfBaseline = on);
 
         spReadback.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
@@ -150,6 +153,7 @@ public final class ConfigOverlayDialog {
         panel.addView(labeledRow(activity, "Pipeline compile threads", spPipeThreads));
         panel.addView(swThreads);
         panel.addView(swIntro);
+        panel.addView(swNewGameIntro);
         panel.addView(swPerf);
 
         AlertDialog.Builder builder = new AlertDialog.Builder(
