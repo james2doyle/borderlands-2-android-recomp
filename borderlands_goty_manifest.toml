@@ -3022,6 +3022,80 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# gameplay vtables 0x82BA20A8 + 0x82CC96F0
+[entrypoint.functions.0x829BD528]
+name = "sub_829BD528"
+
+[entrypoint.functions.0x82BA2098]
+name = "sub_82BA2098"
+
+[entrypoint.functions.0x82BA20A8]
+name = "sub_82BA20A8"
+
+[entrypoint.functions.0x82BA2480]
+name = "sub_82BA2480"
+
+[entrypoint.functions.0x82BA2498]
+name = "sub_82BA2498"
+
+[entrypoint.functions.0x82BA24B0]
+name = "sub_82BA24B0"
+
+[entrypoint.functions.0x82BD3328]
+name = "sub_82BD3328"
+
+[entrypoint.functions.0x82BD3330]
+name = "sub_82BD3330"
+
+[entrypoint.functions.0x82BD3338]
+name = "sub_82BD3338"
+
+[entrypoint.functions.0x82BD3340]
+name = "sub_82BD3340"
+
+[entrypoint.functions.0x82BD3348]
+name = "sub_82BD3348"
+
+[entrypoint.functions.0x82BD34D8]
+name = "sub_82BD34D8"
+
+[entrypoint.functions.0x82BD3670]
+name = "sub_82BD3670"
+
+[entrypoint.functions.0x82CA7F80]
+name = "sub_82CA7F80"
+
+[entrypoint.functions.0x82CBF860]
+name = "sub_82CBF860"
+
+[entrypoint.functions.0x82CBFDE8]
+name = "sub_82CBFDE8"
+
+[entrypoint.functions.0x82CC09B0]
+name = "sub_82CC09B0"
+
+[entrypoint.functions.0x82CC4070]
+name = "sub_82CC4070"
+
+[entrypoint.functions.0x82CC4078]
+name = "sub_82CC4078"
+
+[entrypoint.functions.0x82CC4198]
+name = "sub_82CC4198"
+
+[entrypoint.functions.0x82CC5AA8]
+name = "sub_82CC5AA8"
+
+[entrypoint.functions.0x82CC5B80]
+name = "sub_82CC5B80"
+
+[entrypoint.functions.0x82CC69D0]
+name = "sub_82CC69D0"
+
+[entrypoint.functions.0x82CC96F0]
+name = "sub_82CC96F0"
+
+
 # gameplay vtable 0x83474F00
 [entrypoint.functions.0x83474F00]
 name = "sub_83474F00"
