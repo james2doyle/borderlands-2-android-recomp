@@ -139,8 +139,17 @@ public final class ConfigStore {
             sb.append(line).append('\n');
         }
         File file = new File(homeDir, FILE_NAME);
-        try (FileOutputStream out = new FileOutputStream(file)) {
+        File tmp = new File(homeDir, FILE_NAME + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
             out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        if (!tmp.renameTo(file)) {
+            // Fallback for filesystems where renameTo does not overwrite an existing file.
+            file.delete();
+            if (!tmp.renameTo(file)) {
+                tmp.delete();
+                throw new IOException("Could not replace " + file.getName());
+            }
         }
     }
 

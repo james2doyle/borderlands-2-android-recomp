@@ -17,6 +17,7 @@ public final class ConfigStoreTest {
             testAllPresets();
             testSaveCreatesHomeDir(tmpRoot);
             testSavePreservesCommentsCustomKeysAndDeduplicates(tmpRoot);
+            testSaveOverwritesReadOnlyToml(tmpRoot);
             System.out.println("ALL ConfigStoreTest CHECKS PASSED");
         } finally {
             deleteRecursive(tmpRoot);
@@ -140,6 +141,21 @@ public final class ConfigStoreTest {
         int second = content.indexOf("readback_resolve =", first + 1);
         assertTrue(first >= 0, "updated key present");
         assertEq(-1, second, "duplicate key removed");
+    }
+
+    private static void testSaveOverwritesReadOnlyToml(File tmpRoot) throws Exception {
+        File home = new File(tmpRoot, "readonly");
+        home.mkdirs();
+        File toml = new File(home, ConfigStore.FILE_NAME);
+        Files.writeString(toml.toPath(), "readback_resolve = \"fast\"\n", StandardCharsets.UTF_8);
+        toml.setWritable(false);
+
+        ConfigStore s = ConfigStore.load(home);
+        s.readbackResolve = "none";
+        s.save(home);
+
+        ConfigStore reloaded = ConfigStore.load(home);
+        assertEq("none", reloaded.readbackResolve, "overwrote read-only toml");
     }
 
     private static void assertEq(Object expected, Object actual, String msg) {
