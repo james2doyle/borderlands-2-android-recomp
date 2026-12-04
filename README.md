@@ -1,10 +1,10 @@
 # Borderlands 2 (Xbox 360) — Android arm64 static recompilation (ReXGlue 0.10.0)
 
-[![Built with Antigma](https://github.com/AntigmaLabs/ante/raw/main/docs-site/static/assets/ante-readme-banner-demo2-cinematic-technical-1280x470.png)](https://portal.antigma.ai/login?ref=TQXQVTS6)
+[![Built with Ante on Antigma](https://github.com/AntigmaLabs/ante/raw/main/docs-site/static/assets/ante-readme-banner-demo2-cinematic-technical-1280x470.png)](https://portal.antigma.ai/login?ref=TQXQVTS6)
 
-An Android arm64 static recompilation of the Xbox 360 *Borderlands 2* (Title ID `0x5454087C`; tested `game/default.xex` SHA-256 `0C30B8D4…`). It statically recompiles the game's PowerPC code with the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk).
+An Android arm64 static recompilation of the Xbox 360 *Borderlands 2* (Title ID `0x5454087C`). It statically recompiles the game's PowerPC code with the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk).
 
-**This repository distributes no game code or data.** You need your own legally dumped copy of the game. The current development tree has a local `game.iso` and an extracted `game/` directory; both are ignored by Git. Codegen reads `game/default.xex`, not the ISO.
+**This repository distributes no game code or data.** You need your own legally dumped copy of the game.
 
 ## Status
 
@@ -21,25 +21,25 @@ Android arm64 *Borderlands 2* bring-up is active on Turnip Adreno GPUs: boot, ti
 
 ### Settings & Overlay
 
-| Action | Touch Screen | Physical Controller | Android / Keyboard |
-|---|---|---|---|
+| Action                | Touch Screen                                            | Physical Controller                      | Android / Keyboard        |
+| --------------------- | ------------------------------------------------------- | ---------------------------------------- | ------------------------- |
 | Open Settings overlay | Bottom-center **HOME** button (auto-hides with gamepad) | **Home / Guide** (`KEYCODE_BUTTON_MODE`) | **Back** (`KEYCODE_BACK`) |
-| Pre-launch Settings | **Settings** button on setup screen | — | — |
-| Edit touch layout | **Settings → Edit Layout** or top-center gear icon | — | — |
-| Menu / Start shortcut | **START** button | **Start** | `Enter` / `D-Pad Center` |
+| Pre-launch Settings   | **Settings** button on setup screen                     | —                                        | —                         |
+| Edit touch layout     | **Settings → Edit Layout** or top-center gear icon      | —                                        | —                         |
+| Menu / Start shortcut | **START** button                                        | **Start**                                | `Enter` / `D-Pad Center`  |
 
 ### Gameplay (Xbox 360 Layout)
 
-| Input | Action | Input | Action |
-|---|---|---|---|
-| Left Stick | Move | Right Stick | Aim |
-| `L3` | Sprint | `R3` | Melee |
-| `A` | Jump | `B` | Crouch |
-| `X` | Use / Reload | `Y` | Swap Weapon |
-| `LB` | Action Skill | `RB` | Grenade |
-| `LT` | Aim Down Sights (ADS) | `RT` | Fire |
-| `BACK` | ECHO Menu | `START` | Pause |
-| D-Pad | Weapon / Menu Navigation | | |
+| Input      | Action                   | Input       | Action      |
+| ---------- | ------------------------ | ----------- | ----------- |
+| Left Stick | Move                     | Right Stick | Aim         |
+| `L3`       | Sprint                   | `R3`        | Melee       |
+| `A`        | Jump                     | `B`         | Crouch      |
+| `X`        | Use / Reload             | `Y`         | Swap Weapon |
+| `LB`       | Action Skill             | `RB`        | Grenade     |
+| `LT`       | Aim Down Sights (ADS)    | `RT`        | Fire        |
+| `BACK`     | ECHO Menu                | `START`     | Pause       |
+| D-Pad      | Weapon / Menu Navigation |             |             |
 
 ## Android build
 
@@ -55,17 +55,17 @@ The manifest (`borderlands_goty_manifest.toml`), gap file (`functions_gaps_goty.
 
 ## Development
 
-| What | Where |
-|---|---|
-| Android bring-up and device setup | [android/README.md](android/README.md) |
-| Android completion, gameplay-entry, and menu-rendering plans | [docs/ANDROID_BORDERLANDS2_COMPLETION_PLAN.md](docs/ANDROID_BORDERLANDS2_COMPLETION_PLAN.md), [docs/ANDROID_GAMEPLAY_ENTRY_PLAN.md](docs/ANDROID_GAMEPLAY_ENTRY_PLAN.md), [docs/ANDROID_MENU_RENDERING_PLAN.md](docs/ANDROID_MENU_RENDERING_PLAN.md) |
-| Engineering playbook (toolchain, manifest rules, SDK workarounds, crash debugging; §0–10 are historical, §11 is BL2) | [docs/REXGLUE_PORT_PLAYBOOK.md](docs/REXGLUE_PORT_PLAYBOOK.md) |
-| Project-side hooks (input, movie teardown, UE3/Willow probes, crash/load guards) | [src/](src/) |
-| Hook CVAR toggles and dynamic PPC-registry overrides | [src/borderlands_cvars.h](src/borderlands_cvars.h), [src/hook_registry.cpp](src/hook_registry.cpp) |
-| Android ReXGlue manifest & recovered function starts | [borderlands_goty_manifest.toml](borderlands_goty_manifest.toml), [functions_gaps_goty.toml](functions_gaps_goty.toml) |
-| Android native build & ReXGlue CMake boilerplate | [android/app/src/main/cpp/CMakeLists.txt](android/app/src/main/cpp/CMakeLists.txt), [generated/rexglue.cmake](generated/rexglue.cmake) |
-| Android test & log/closure harnesses | [tools/README.md](tools/README.md) |
-| Publish guard (Linux/macOS/Windows) | [scripts/check-publish.sh](scripts/check-publish.sh). Enable with `git config core.hooksPath .githooks` |
+| What                                                                                                                 | Where                                                                                                                                                                                                                                                |
+| -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Android bring-up and device setup                                                                                    | [android/README.md](android/README.md)                                                                                                                                                                                                               |
+| Android completion, gameplay-entry, and menu-rendering plans                                                         | [docs/ANDROID_BORDERLANDS2_COMPLETION_PLAN.md](docs/ANDROID_BORDERLANDS2_COMPLETION_PLAN.md), [docs/ANDROID_GAMEPLAY_ENTRY_PLAN.md](docs/ANDROID_GAMEPLAY_ENTRY_PLAN.md), [docs/ANDROID_MENU_RENDERING_PLAN.md](docs/ANDROID_MENU_RENDERING_PLAN.md) |
+| Engineering playbook (toolchain, manifest rules, SDK workarounds, crash debugging; §0–10 are historical, §11 is BL2) | [docs/REXGLUE_PORT_PLAYBOOK.md](docs/REXGLUE_PORT_PLAYBOOK.md)                                                                                                                                                                                       |
+| Project-side hooks (input, movie teardown, UE3/Willow probes, crash/load guards)                                     | [src/](src/)                                                                                                                                                                                                                                         |
+| Hook CVAR toggles and dynamic PPC-registry overrides                                                                 | [src/borderlands_cvars.h](src/borderlands_cvars.h), [src/hook_registry.cpp](src/hook_registry.cpp)                                                                                                                                                   |
+| Android ReXGlue manifest & recovered function starts                                                                 | [borderlands_goty_manifest.toml](borderlands_goty_manifest.toml), [functions_gaps_goty.toml](functions_gaps_goty.toml)                                                                                                                               |
+| Android native build & ReXGlue CMake boilerplate                                                                     | [android/app/src/main/cpp/CMakeLists.txt](android/app/src/main/cpp/CMakeLists.txt), [generated/rexglue.cmake](generated/rexglue.cmake)                                                                                                               |
+| Android test & log/closure harnesses                                                                                 | [tools/README.md](tools/README.md)                                                                                                                                                                                                                   |
+| Publish guard (Linux/macOS/Windows)                                                                                  | [scripts/check-publish.sh](scripts/check-publish.sh). Enable with `git config core.hooksPath .githooks`                                                                                                                                              |
 
 ## Legal
 
