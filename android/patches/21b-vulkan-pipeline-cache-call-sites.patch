@@ -1,0 +1,44 @@
+--- a/src/graphics/vulkan/pipeline_cache.cpp
++++ b/src/graphics/vulkan/pipeline_cache.cpp
+--- a/src/graphics/vulkan/render_target_cache.cpp
++++ b/src/graphics/vulkan/render_target_cache.cpp
+--- a/include/rex/graphics/vulkan/pipeline_admission.h
++++ b/include/rex/graphics/vulkan/pipeline_admission.h
+@@ -41,7 +41,8 @@
+ 
+   static Key KeyOf(const Record& record) { return KeyFn()(record); }
+ 
+-  PipelineAdmissionResult Enqueue(Record record, uint8_t priority, bool demanded) {
++  PipelineAdmissionResult Enqueue(Record record, uint8_t priority, bool demanded,
++                                  Record* dropped_out = nullptr) {
+     const Key key = key_fn_(record);
+     auto existing = entries_by_key_.find(key);
+     if (existing != entries_by_key_.end()) {
+@@ -56,7 +57,7 @@
+     }
+ 
+     if (stats_.outstanding() >= max_outstanding_) {
+-      if (!demanded || !DropOneSpeculative()) {
++      if (!demanded || !DropOneSpeculative(dropped_out)) {
+         ++stats_.rejected;
+         return PipelineAdmissionResult::kRejectedFull;
+       }
+@@ -187,7 +188,7 @@
+     return candidate.sequence < current.sequence;
+   }
+ 
+-  bool DropOneSpeculative() {
++  bool DropOneSpeculative(Record* dropped_out) {
+     size_t worst = SIZE_MAX;
+     for (size_t i = 0; i < entries_.size(); ++i) {
+       const Entry& candidate = entries_[i];
+@@ -206,6 +207,9 @@
+     }
+     if (worst == SIZE_MAX) {
+       return false;
++    }
++    if (dropped_out) {
++      *dropped_out = entries_[worst].record;
+     }
+     Remove(worst);
+     --stats_.queued;

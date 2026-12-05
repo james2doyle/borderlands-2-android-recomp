@@ -39,7 +39,7 @@
    // The current dynamic state of the graphics pipeline bind point. Note that
 --- a/src/graphics/vulkan/command_processor.cpp
 +++ b/src/graphics/vulkan/command_processor.cpp
-@@ -75,6 +75,13 @@
+@@ -75,6 +75,15 @@
                      "Read data written by memory export in shaders on the CPU")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
  
@@ -47,8 +47,10 @@
 +                    "Avoid waiting for Vulkan resolve readbacks; use the newest completed slot")
 +    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 +
-+REXCVAR_DEFINE_INT32(gpu_readback_max_bytes, 1048576, "GPU/Vulkan",
-+                     "Maximum resolve byte size to copy back to guest memory (0 = unlimited)");
++REXCVAR_DEFINE_INT32(gpu_readback_max_bytes, 0, "GPU/Vulkan",
++                     "Maximum resolve byte size to copy back to guest memory (0 = unlimited). "
++                     "Must be 0: the 1280x720 frontbuffer resolve is 3.59 MiB, so a non-zero "
++                     "default skips it and every present is dropped (black screen).");
 +
  REXCVAR_DEFINE_BOOL(vulkan_async_skip_incomplete_frames, true, "GPU/Vulkan",
                      "When async shader compilation is enabled, skip presenting frames that "
