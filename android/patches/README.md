@@ -225,3 +225,190 @@ cmake --build tools/rexglue-sdk-android/out/build/linux-amd64 \
 The 4657 offline assertions cover the format round-trip, record/file hashes, binding-vector serialization, caps, fingerprint rejection, and quarantine-path metadata. The host build must succeed before the Android build.
 
 Rebuild `librexgpu-xenos.so`, `libmain.so`, and the APK after applying it. Then run the fresh-cache vs warm-cache screen in `docs/VALIDATION.md` before promoting the patch. The 2026-11-27 screen loaded 1001 records (40,879,628 bytes) in 123.705 ms and moved the title card from 36.3 s cold to 35.2 s warm; the 17.0 s stored-pipeline preload was unchanged (17.09 s vs 16.99 s), so the cache saves the translation portion, not the pipeline-creation cost. It is a safe incremental cache, not a standalone startup win.
+
+## Applying the whole set
+
+The per-patch snippets below are for applying one patch at a time. To apply
+everything, iterate in `sort -V` order — that is the verified order, and the
+numeric prefix alone is not sufficient because `21a`/`21b` sort before `21`:
+
+```sh
+sdk=${REXSDK_DIR:-tools/rexglue-sdk-android}
+for p in $(ls android/patches/*.patch | sort -V); do
+  patch --dry-run --forward --fuzz=0 -d "$sdk" -p1 < "$p" || break
+  patch --forward --fuzz=0 -d "$sdk" -p1 < "$p"
+done
+```
+
+There is no `29-*.patch`; the number is unused. `21a` applies cleanly directly
+after `20` and depends on no later patch. `21b` applies on either side of `21`;
+`sort -V` puts it before, which is what the verified chain uses.
+
+The host code generator must exist before `android/codegen_goty.sh` will run.
+`fetch_sdk.sh` does not build it, so preserve `out/linux-amd64/rexglue` across
+fetches or rebuild it.
+
+## 09 turnip-native-bc-rebind (second 09)
+
+`09-turnip-native-bc-rebind.patch` widens the Turnip native-BC upload rebind
+workaround from `05-turnip-native-bc1-rebind.patch` to every native BC format:
+BC1/BC4 (64bpb) and BC2/BC3/BC5 (128bpb). Turnip can leave native BC upload
+output unwritten when the bind is elided. It is a separate file from
+`09-vulkan-pipeline-pressure.patch`; both carry the `09` prefix and `sort -V`
+orders them by the rest of the name.
+
+## 14 fence polling (apply after 13)
+
+`14-vulkan-fence-poll.patch` adds the init-only `vulkan_fence_poll` CVAR
+(default true) and switches `vkWaitForFences` in the submission-await loop
+between zero-timeout polling (`0`) and a blocking wait (`UINT64_MAX`).
+
+This patch was unusable until 2026-12-05: it ended mid-line with no trailing
+newline, its first hunk carried one blank context line too many, and its second
+hunk expected the `vkWaitForFences` call wrapped across two lines when the base
+has it on one. It is now regenerated against pristine + patches 01-13 and
+applies with `--fuzz=0`.
+
+## 16-20 input latency, descriptors, and shader translation
+
+- `16-vulkan-max-frames-in-flight.patch` — sets `vsync` to false and adds
+  `vulkan_max_frames_in_flight` (1..3, default 1 here) to bound queued guest
+  frames and reduce input-to-display latency. `33` later raises it to 2, which
+  is the effective default in a full application of the set.
+- `17-vulkan-descriptor-memo-and-const-dedup.patch` — adds
+  `vulkan_descriptor_memo` (default true) to memoize texture/sampler descriptor
+  sets within a frame, and `vulkan_constant_dedup` (default true) to skip
+  re-uploading unchanged System/BoolLoop/Fetch constant buffers. Both are
+  hot-reload.
+- `18-spirv-sign-select-and-implicit-lod.patch` — adds
+  `spirv_texture_sign_branch` (default false) to use per-component `OpSwitch`
+  instead of `OpSelect` for texture signedness, and
+  `vulkan_texture_fetch_implicit_lod` (default true) to use
+  `OpImageSampleImplicitLod` with bias for eligible pixel-shader fetches. Both
+  are init-only.
+- `19-spirv-xenos-multiply-relax.patch` — adds
+  `vulkan_shader_xenos_multiply` and `vulkan_shader_xenos_multiply_vertex`
+  (both default false) to enforce Xbox 360 `0*inf=0` multiply semantics.
+- `20-vulkan-texel-buffer-vfetch.patch` — adds
+  `vulkan_vertex_fetch_texel_buffer` (default false) to read vfetch words via
+  `OpImageFetch` on a full-size `R32_UINT` texel-buffer view of shared memory,
+  falling back to storage-buffer loads when the view cannot be created.
+
+## 21 device-wide VkPipelineCache, and why 21a/21b exist
+
+`21-vulkan-pipeline-cache.patch` adds the device-wide Vulkan pipeline cache
+(`.vkpipeline_cache`), loaded during provider creation and saved through the
+storage writer thread.
+
+It could not be applied to a freshly fetched SDK because it *modifies* code that
+no earlier patch creates — its first hunk against
+`include/rex/ui/vulkan/pipeline_cache_storage.h` is `@@ -12,22 +12,25 @@`, not
+`@@ -0,0`. The missing pieces existed only in the on-disk tree, so patches 21,
+23 and 32 all failed and the tip could not be rebuilt from git at all. Two
+patches supply them:
+
+- `21a-vulkan-pipeline-cache-foundation.patch` — the missing foundation in its
+  **pre-21** form, so `21` then applies unchanged: the
+  `pipeline_cache_storage.h` header (40-byte header, `kVersion = 1`), the
+  `VulkanDevice` pipeline-cache API (`CreatePipelineCache`,
+  `GetPipelineCacheData`, `pipeline_cache()`, `pipeline_cache_`,
+  `pipeline_cache_path_`), the `vulkan_pipeline_cache` CVAR, the
+  `pipeline_cache.cpp` save block and `MakePipelineCacheIdentity` wrapper, the
+  `RequestPipelineCacheSave` / `WritePipelineCacheFile` definitions with the
+  `StorageWriteThread` save-queue drain, and the pipeline-creation call sites
+  that pass `vulkan_device->pipeline_cache()` instead of `VK_NULL_HANDLE`.
+  Derived by reverse-applying patch 21 to the known-good tree.
+- `21b-vulkan-pipeline-cache-call-sites.patch` — the
+  `render_target_cache.cpp` pipeline-creation call sites and the
+  `pipeline_admission.h` `dropped_out` plumbing.
+
+## 22-26 parallel and asynchronous shader work
+
+- `22-vulkan-parallel-stored-translation.patch` — parallelizes translation of
+  shader modifications needed for stored pipelines, grouping work by shader so
+  analysis and translation-object access stay on one worker. Falls back to a
+  single worker when only one logical processor is available.
+- `23-vulkan-never-blocks-admission.patch` — adds
+  `vulkan_pipeline_compile_never_blocks` (default false) so guest graphics
+  pipelines are never compiled on the GPU command thread; draws are skipped
+  until worker-created pipelines are published. `pipeline_admission.h` and
+  `PipelineAdmission` come from `11-performance-offline-foundations.patch`; this
+  patch extends them.
+- `24-vulkan-async-shader-translation.patch` — adds `published_value.h` and
+  makes shader translation asynchronous, publishing immutable snapshots with
+  release ordering.
+- `25-spirv-structured-forward-jumps.patch` — adds
+  `spirv_structured_forward_jumps` (default false) to lower eligible
+  forward-only guest jumps to structured SPIR-V conditionals.
+- `26-vulkan-turnip-shader-hardening.patch` — adds
+  `vulkan_empty_fragment_for_no_ps` (default true) to attach a no-output
+  fragment shader for color pipelines without a pixel shader, plus
+  `vulkan_spirv_loop_watchdog` (default false) and
+  `vulkan_spirv_loop_watchdog_max_iters` (default 16384) to bound structured
+  SPIR-V loops in void shader functions.
+
+## 27-28 and 34-35 atalho resolve
+
+"Atalho" is the resolve shortcut: a resolve read back by only one texture of the
+same format and size is copied directly instead of going through EDRAM.
+
+- `27-vulkan-atalho-rb-swap-fix.patch` — enables `gpu_atalho_resolve` by
+  default and adds `gpu_atalho_invert_swap` (default true) to invert
+  `copy_dest_swap` in the atalho shader for `k_8_8_8_8`.
+- `28-vulkan-atalho-image-store.patch` — adds `gpu_atalho_image_store`
+  (default true) to write the resolve directly via compute `imageStore` instead
+  of SSBO plus `CopyBufferToImage`. Adds
+  `atalho_conversao_imagem.cs.glsl`.
+- `34-vulkan-atalho-all-depth.patch` — adds `gpu_atalho_all_depth` (default
+  true) to allow the shortcut for all `k_24_8` / `k_24_8_FLOAT` depth resolves.
+- `35-vulkan-atalho-rg16f.patch` — adds `gpu_atalho_rg16f` (default false) for
+  `k_16_16_FLOAT` render targets read through an `R16G16_UINT` view into
+  `R16G16_SFLOAT` destinations.
+
+With `gpu_atalho_resolve` off, `RequestSwapTexture` returns NULL on every
+present and the screen is black; with it on but the resolve path wrong, the
+screen is flat green. Neither symptom identifies the underlying fault, so
+diagnose with the swap-view counts in the app log rather than by toggling.
+
+## 30-33 readback, constants, and cache persistence
+
+- `30-vulkan-dynamic-constants-ubo.patch` — adds
+  `vulkan_dynamic_constants_ubo` (default true) to use dynamic uniform-buffer
+  descriptors and memoize constant descriptor sets.
+- `31-vulkan-readback-max-bytes.patch` — adds `gpu_readback_nonblocking`
+  (default false) and `gpu_readback_max_bytes`.
+
+  **`gpu_readback_max_bytes` must stay 0.** It was introduced defaulting to
+  1048576 (1 MiB), which silently skipped the 1280x720 frontbuffer resolve
+  (`ext_len=0x398000`, 3.59 MiB) at
+  `if (max_readback_bytes > 0 && written_length > uint32_t(max_readback_bytes))`
+  in `command_processor.cpp`. The guest never received its own frontbuffer, the
+  texture-fetch key went invalid, and `RequestSwapTexture` returned NULL —
+  logged as `XELOG_GPU PRESENT: swap_texture_view=NULL` at error level. On
+  device `30c1f958` that was 823 NULL presents against 1 real one; with the
+  default at 0 it is 0 NULL against 982 real. The CVAR has no `kHotReload`, so
+  it cannot be overridden from `borderlands.toml` — a config sweep will not
+  find or fix this.
+- `32-vulkan-pipeline-cache-save-debounce.patch` — debounces
+  `VkPipelineCache` saves to at most one per 5 seconds via
+  `last_pipeline_cache_save_time_`.
+- `33-vulkan-nonblocking-readback-fif2-paint-thread.patch` — enables
+  nonblocking readback for the FIF2 paint thread and raises
+  `vulkan_max_frames_in_flight` to 2.
+
+## 36-37 dedup and driver fast paths
+
+- `36-vulkan-index-buffer-dedup.patch` — caches the currently bound index
+  buffer so redundant `vkCmdBindIndexBuffer` calls are skipped within a
+  submission. The cache resets in `BeginSubmission`.
+- `37-vulkan-non-turnip-fast-paths.patch` — adds
+  `gpu_auto_non_turnip_fast_paths` (default true) to enable
+  `gpu_readback_nonblocking` and `gpu_atalho_rg16f` by default on non-Turnip
+  drivers. Turnip keeps both off.
+
+## Known cosmetic differences
+
+A reconstruction from a fresh fetch plus all 41 patches differs from the
+previous on-disk tree in three places, none functional: the intentional
+`gpu_readback_max_bytes` fix in `command_processor.cpp`, one blank line in
+`pipeline_cache.cpp`, and one line re-wrap in `render_target_cache.cpp`.
