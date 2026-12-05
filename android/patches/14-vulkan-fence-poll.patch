@@ -1,9 +1,10 @@
 --- a/src/graphics/vulkan/command_processor.cpp
 +++ b/src/graphics/vulkan/command_processor.cpp
-@@ -97,6 +97,10 @@
+@@ -96,6 +96,11 @@
+                     "Use VK_KHR_dynamic_rendering for Vulkan GPU emulation when supported by the "
                      "device (falls back to render passes otherwise)")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
- 
++
 +REXCVAR_DEFINE_BOOL(vulkan_fence_poll, true, "GPU/Vulkan",
 +                    "Use zero-timeout fence polling; set false to block on the first unavailable "
 +                    "fence instead of spinning")
@@ -11,11 +12,12 @@
  
  REXCVAR_DEFINE_DOUBLE(gpu_traco_quadro_s, 0.0, "GPU/Vulkan",
                        "Debug: seconds after start at which the draws and resolves of one or more "
-@@ -6237,7 +6241,7 @@
+@@ -6240,7 +6245,8 @@
+   // that for simplicity.
    while (fences_awaited < fences_total) {
      VkResult fence_status =
-         dfn.vkWaitForFences(device, 1, &submissions_in_flight_fences_[fences_awaited], VK_TRUE,
--                            0);
+-        dfn.vkWaitForFences(device, 1, &submissions_in_flight_fences_[fences_awaited], VK_TRUE, 0);
++        dfn.vkWaitForFences(device, 1, &submissions_in_flight_fences_[fences_awaited], VK_TRUE,
 +                            REXCVAR_GET(vulkan_fence_poll) ? 0 : UINT64_MAX);
      if (fence_status != VK_SUCCESS) {
        if (fence_status == VK_ERROR_DEVICE_LOST) {
