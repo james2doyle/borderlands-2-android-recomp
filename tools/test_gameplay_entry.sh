@@ -144,7 +144,7 @@ trap 'exit 130' INT TERM HUP
 
 adb "${ADB_ARGS[@]}" get-state >/dev/null || exit 2
 if [ "$ALLOW_RUNNING" != "1" ]; then
-    if existing_pid=$(query_pid); then
+    if existing_pid=$(query_pid) && [ -n "$existing_pid" ]; then
         echo "refusing to run: $PKG is already running (pid $existing_pid)." >&2
         echo "This harness force-stops the app when it runs; set ALLOW_RUNNING=1 only if you intend to restart it." >&2
         PREFLIGHT_REFUSED=1
