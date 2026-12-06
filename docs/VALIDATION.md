@@ -23,6 +23,14 @@ Device `30c1f958` (`M2102K1AC` / `mars`, Adreno 660 + Mesa Turnip `git-b00479181
 older entries below mislabeled it Redmi Note 10 / Adreno 618). `run_test.sh`
 force-stops the app and clears logcat — never use mid-session.
 
+## 2026-12-06: gap closures 0x8280C480 / 0x82D3AE60 — harness preflight
+
+- **Evidence:** `borderlands_041.log:44432` showed `MISSING_FUNC 0x8280C480 lr=0x827EA800` immediately before a guest AV (`write of guest 0x00000003`, `lr=0x824D91C0`) and `[borderlands][loadfail] ... code=65 ... RenderResource.cpp`. The same log had 126x `MISSING_FUNC 0x82D3AE60 lr=0x827CFA80` on a different thread (`t27294`) at 22:12:50–22:12:54.
+- **Change:** registered the two runtime-proven seeds seed-only in `borderlands_goty_manifest.toml` (`sub_8280C480`, `sub_82D3AE60`); skipped the vtable closures because the 0x8280C480 run was 223 slots/27 unregistered and the 0x82D3AE60 run 607/7, neither call-site bounded. Added the harness preflight (`ALLOW_RUNNING=1` opt-in) and the false-positive note to the replay loop doc. Manifest closure is commit `c9635a1`; this doc/harness change is the follow-up commit.
+- **Checks:** `register_closure.py --no-vtable --apply` added one function per seed; manifest TOML parses at 3,057 entrypoint functions; `android/codegen_goty.sh` reports 0 unresolved; `android/build_apk.sh install` succeeds. APK SHA-256 `ac59a56a0c9e26396ddcc368a5cc6e278cf24ac5d18d31e760f930b97995bb17`; the installed build was last observed running on Odin3 `3961e6e` (PID 25076) with `[borderlands][state] hud_ready` at 09:35:28 and 0 `MISSING_FUNC` in `borderlands_043.log`.
+- **Harness false positive:** the earlier `TARGET=gameplay-hud` run timed out with a black screen after 91 s and `run_result.json` showed `"app_stopped": true`; the harness had force-stopped the app while a manual session was active, so that result was not a build regression. The preflight now refuses to start against a running app unless `ALLOW_RUNNING=1`.
+- **Not checked:** the seed-only entries are stubs, not implementations, and the vtable siblings were not landed. An automated `TARGET=gameplay-hud` replay on an idle device is still outstanding; the live manual run reached `hud_ready` but did not exercise the full scripted path. The preflight live test also needs a reconnected device.
+
 ## 2026-12-05: v1.1.0 gameplay freeze — register 0x833549B0
 
 - **Evidence:** Odin3 PID 20739 showed a static/corrupt center band in `/tmp/opencode/v1.1-freeze-screen.png`. The final FPS report preceded `MISSING_FUNC 0x833549B0 lr=0x833CB4DC` at 20:07:38; subsequent logcat contained wait/watchdog probes but no further frames. The config had `bl_d3d9_ring_poll_yield` absent (therefore off), and no ADPF session was active. Evidence is preserved in `/tmp/opencode/v1.1-freeze-logcat.txt` and `/tmp/opencode/v1.1-freeze-borderlands.toml`.

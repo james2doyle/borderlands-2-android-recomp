@@ -2,6 +2,8 @@
 # Android BL2 state-driven NEW GAME -> CLASS SELECT -> CONFIRM -> blue intro.
 # TARGET=post-confirm (default) stops at the verified blue intro; TARGET=gameplay-hud
 # additionally requires the engine's [borderlands][state] hud_ready marker.
+# Refuses to start if $PKG is already running; set ALLOW_RUNNING=1 to
+# intentionally replace a running instance (the harness force-stops it when it runs).
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -21,7 +23,9 @@ EXERCISE_GAMEPLAY=${EXERCISE_GAMEPLAY:-0}
 BL_TEST_CVAR=${BL_TEST_CVAR:-}
 BL_TEST_VALUE=${BL_TEST_VALUE:-}
 VERIFY_RUN=${VERIFY_RUN:-1}
+ALLOW_RUNNING=${ALLOW_RUNNING:-0}
 BACKUP_CAPTURED=0
+PREFLIGHT_REFUSED=0
 CLEANUP_DONE=0
 CLEANUP_OK=1
 CONFIG_RESTORE_OK=0
@@ -106,6 +110,10 @@ stop_app() {
 
 cleanup() {
     [ "$CLEANUP_DONE" -eq 1 ] && return
+    if [ "${PREFLIGHT_REFUSED:-0}" -eq 1 ]; then
+        CLEANUP_DONE=1
+        return
+    fi
     if stop_app; then
         APP_STOPPED=1
     else
@@ -135,6 +143,14 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
 
 adb "${ADB_ARGS[@]}" get-state >/dev/null || exit 2
+if [ "$ALLOW_RUNNING" != "1" ]; then
+    if existing_pid=$(query_pid); then
+        echo "refusing to run: $PKG is already running (pid $existing_pid)." >&2
+        echo "This harness force-stops the app when it runs; set ALLOW_RUNNING=1 only if you intend to restart it." >&2
+        PREFLIGHT_REFUSED=1
+        exit 3
+    fi
+fi
 stop_app || { echo "could not stop $PKG before capturing config" >&2; exit 2; }
 adb "${ADB_ARGS[@]}" pull "$TOML" "$OUT/config.before.toml" >/dev/null || exit 2
 BACKUP_CAPTURED=1

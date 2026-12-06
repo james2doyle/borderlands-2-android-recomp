@@ -30,6 +30,7 @@ user is playing. Always use a fresh output directory for either mode.
 - **Never** run `adb shell pm clear com.borderlands.recomp` (it wipes game data, saves, and the Turnip driver).
 - **Never** bulk-import `functions_gaps_goty_all.toml` / `functions_gaps_goty_final.toml` or register `MISSING_FUNC-GARBAGE` / null / heap addresses.
 - **Always** use a fresh output directory per run (e.g. `/tmp/qa-<name>`).
+- **Harness preflight:** `test_gameplay_entry.sh` refuses to start if `com.borderlands.recomp` is already running. If it proceeds, its cleanup force-stops the app; set `ALLOW_RUNNING=1` only when intentionally replacing a running instance.
 - **Always** verify `sh scripts/check-publish.sh --all` before committing.
 
 ---
@@ -86,6 +87,10 @@ grep -hiE 'FATAL|VK_ERROR_DEVICE_LOST|unregistered function|Unhandled guest|appE
 - **Tight `MISSING_FUNC` stall:** If the process is still alive but frozen and one `MISSING_FUNC` repeats across rotated logs, it is spinning in an unregistered helper/polling loop (which can evict earlier `[borderlands][touch]` lines from the 10-file log ring).
 - **Guest AV / `appErrorf`:** Note the last `MISSING_FUNC`s before the AV, the faulting guest `lr` / `sub_XXXXXXXX`, and any `[borderlands][loadfail]` line.
 - **Async AV after `hud_ready`:** no input for seconds before the AV means an object-update path, not input timing. Record the missing functions on the same thread and the faulting `sub_XXXXXXXX+offset`; a null manager field can be the symptom rather than the missing call itself.
+
+### Harness false positives
+
+When the harness runs, it force-stops the app in cleanup. A timeout with a black screen and an empty `pidof` is therefore not evidence of a guest hang: check `run_result.json` for `"app_stopped": true` before blaming the build. In that case the replay stopped the process it started; use a manual session or the device logs to distinguish a real stall from a harness artifact.
 
 ---
 
