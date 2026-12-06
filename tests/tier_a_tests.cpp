@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -18,6 +19,7 @@
 #include <iterator>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -29,6 +31,10 @@
 #include "guest_address.h"
 #include "guest_strings.h"
 #include "hook_predicates.h"
+#include "ring_progress_wait.h"
+#if defined(__linux__)
+#include "ring_progress_wait_linux.h"
+#endif
 #include "rex/graphics/pipeline/shader/published_value.h"
 #include "rex/ui/vulkan/pipeline_cache_storage.h"
 #include "spirv_cache_format.h"
@@ -479,6 +485,266 @@ void TestD3D9AdaptivePollBackoff() {
   for (uint32_t i = 1; i < kD3D9PollYieldMaxYields; ++i) {
     CHECK_EQ(reloading.OnPoll(true, 1).action, D3D9PollAction::kYield);
   }
+}
+
+// ---------------------------------------------------------------------------
+// D3D9 ring progress wait (ring_progress_wait.h / d3d9_poll_yield.cpp)
+// ---------------------------------------------------------------------------
+
+// Fake sequence: records the pre-poll snapshot the wait is keyed on and whether
+// the wait could observe progress without blocking. The 1 ms sleep on a missed
+// wait only models a bounded wait that found nothing; no test asserts on timing.
+class FakeRingProgressSequence final : public borderlands::RingProgressSequence {
+ public:
+  explicit FakeRingProgressSequence(uint32_t initial) : value_(initial) {}
+
+  uint32_t load() const override { return value_.load(std::memory_order_seq_cst); }
+
+  bool Wait(uint32_t expected, std::chrono::nanoseconds timeout) override {
+    ++wait_calls_;
+    last_expected_ = expected;
+    last_timeout_ = timeout;
+    if (value_.load(std::memory_order_acquire) != expected) {
+      ++immediate_wakes_;
+      return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return false;
+  }
+
+  void Progress(uint32_t amount = 1) {
+    value_.fetch_add(amount, std::memory_order_release);
+  }
+
+  int wait_calls() const { return wait_calls_; }
+  int immediate_wakes() const { return immediate_wakes_; }
+  uint32_t last_expected() const { return last_expected_; }
+  std::chrono::nanoseconds last_timeout() const { return last_timeout_; }
+  int64_t last_timeout_micros() const {
+    return std::chrono::duration_cast<std::chrono::microseconds>(last_timeout_).count();
+  }
+
+ private:
+  std::atomic<uint32_t> value_;
+  int wait_calls_ = 0;
+  int immediate_wakes_ = 0;
+  uint32_t last_expected_ = 0;
+  std::chrono::nanoseconds last_timeout_{};
+};
+
+void TestRingProgressWait() {
+  using borderlands::D3D9PollAction;
+  using borderlands::D3D9PollYieldState;
+  using borderlands::RingProgressWaiterRegistration;
+  using borderlands::WaitForRingProgress;
+
+  // Immediate progress during the poll that triggers the backoff decision: the
+  // wait is keyed on the pre-poll snapshot, sees the new sequence, and returns
+  // without blocking. Sixteen busy polls build the yield burst; the next poll
+  // is the kSleep decision whose sleep is replaced by this wait.
+  {
+    FakeRingProgressSequence sequence(10);
+    D3D9PollYieldState state;
+    for (int i = 0; i < 16; ++i) {
+      CHECK_EQ(state.OnPoll(true, 1).action, D3D9PollAction::kYield);
+    }
+    auto result = WaitForRingProgress(
+        state, 1, [&] {
+          sequence.Progress(1);
+          return true;
+        },
+        sequence);
+    CHECK(result.busy);
+    CHECK(result.progressed);
+    CHECK(!result.timed_out);
+    CHECK_EQ(sequence.wait_calls(), 1);
+    CHECK_EQ(sequence.immediate_wakes(), 1);
+    CHECK_EQ(sequence.last_expected(), 10u);  // Snapshotted before the poll.
+    CHECK_EQ(sequence.last_timeout_micros(), 50);
+    CHECK_EQ(result.decision.action, D3D9PollAction::kSleep);
+    CHECK_EQ(result.decision.sleep_micros, 50);
+  }
+
+  // Progress between the guest's own read-pointer check and the wait: the guest
+  // check sees the old value and reports busy, then the GPU publishes progress
+  // before the wait. The pre-poll snapshot still catches it instead of sleeping.
+  {
+    FakeRingProgressSequence sequence(20);
+    D3D9PollYieldState state;
+    for (int i = 0; i < 16; ++i) {
+      CHECK_EQ(state.OnPoll(true, 1).action, D3D9PollAction::kYield);
+    }
+    bool guest_check_saw_old = false;
+    auto result = WaitForRingProgress(
+        state, 1, [&] {
+          guest_check_saw_old = (sequence.load() == 20u);
+          sequence.Progress(1);
+          return true;
+        },
+        sequence);
+    CHECK(guest_check_saw_old);
+    CHECK(result.busy);
+    CHECK(result.progressed);
+    CHECK(!result.timed_out);
+    CHECK_EQ(sequence.wait_calls(), 1);
+    CHECK_EQ(sequence.last_expected(), 20u);
+    CHECK_EQ(result.decision.sleep_micros, 50);
+  }
+
+  // Bounded timeout: with no progress the wait reports a timeout, not progress,
+  // and the bound is the decision's 50 us backoff (not a fixed 1 ms cap).
+  {
+    FakeRingProgressSequence sequence(30);
+    D3D9PollYieldState state;
+    for (int i = 0; i < 16; ++i) {
+      CHECK_EQ(state.OnPoll(true, 1).action, D3D9PollAction::kYield);
+    }
+    auto result = WaitForRingProgress(state, 1, [] { return true; }, sequence);
+    CHECK(result.busy);
+    CHECK(!result.progressed);
+    CHECK(result.timed_out);
+    CHECK_EQ(sequence.wait_calls(), 1);
+    CHECK_EQ(sequence.last_expected(), 30u);
+    CHECK_EQ(sequence.last_timeout_micros(), 50);
+    CHECK_EQ(result.decision.action, D3D9PollAction::kSleep);
+    CHECK_EQ(result.decision.sleep_micros, 50);
+  }
+
+  // Each completed backoff advances the decision sequence; the seam must pass
+  // that decision's own bound (not a fixed cap) to the wait. The backoff index
+  // survives the kSleep reset, so the next window continues at 100, 200, ...
+  {
+    FakeRingProgressSequence sequence(60);
+    D3D9PollYieldState state;
+    const int32_t expected[] = {50, 100, 200, 400, 800, 1000, 1000};
+    for (int32_t want : expected) {
+      bool saw_sleep = false;
+      for (int i = 0; i < 40 && !saw_sleep; ++i) {
+        auto result = WaitForRingProgress(state, 16, [] { return true; }, sequence);
+        if (result.decision.action == D3D9PollAction::kSleep) {
+          saw_sleep = true;
+          CHECK_EQ(result.decision.sleep_micros, want);
+          CHECK_EQ(sequence.last_timeout_micros(), want);
+          CHECK(result.timed_out);
+        }
+      }
+      CHECK(saw_sleep);
+    }
+  }
+
+  // A completed guest wait never blocks or touches the sequence.
+  {
+    FakeRingProgressSequence sequence(40);
+    D3D9PollYieldState state;
+    auto result = WaitForRingProgress(state, 1, [] { return false; }, sequence);
+    CHECK(!result.busy);
+    CHECK(!result.progressed);
+    CHECK(!result.timed_out);
+    CHECK_EQ(sequence.wait_calls(), 0);
+    CHECK_EQ(result.decision.action, D3D9PollAction::kContinue);
+  }
+
+  // A zero result mid-yield-window resets the state and never waits, so a stale
+  // busy run cannot carry the backoff into the next guest wait.
+  {
+    FakeRingProgressSequence sequence(45);
+    D3D9PollYieldState state;
+    for (int i = 0; i < 16; ++i) {
+      CHECK_EQ(state.OnPoll(true, 1).action, D3D9PollAction::kYield);
+    }
+    auto result = WaitForRingProgress(state, 1, [] { return false; }, sequence);
+    CHECK(!result.busy);
+    CHECK_EQ(sequence.wait_calls(), 0);
+    CHECK_EQ(result.decision.action, D3D9PollAction::kContinue);
+    CHECK_EQ(state.OnPoll(true, 1).action, D3D9PollAction::kYield);
+  }
+
+  // A busy poll in the yield burst yields and never waits; only kSleep is
+  // deferred to the progress wait.
+  {
+    FakeRingProgressSequence sequence(50);
+    D3D9PollYieldState state;
+    auto result = WaitForRingProgress(
+        state, 1, [&] { return true; }, sequence);
+    CHECK(result.busy);
+    CHECK(!result.progressed);
+    CHECK(!result.timed_out);
+    CHECK_EQ(sequence.wait_calls(), 0);
+    CHECK_EQ(result.decision.action, D3D9PollAction::kYield);
+  }
+
+  // Waiter registration increments on construction and decrements on
+  // destruction, including early return and exception exits.
+  {
+    std::atomic<uint32_t> waiters{0};
+    {
+      RingProgressWaiterRegistration outer(waiters);
+      CHECK_EQ(waiters.load(), 1u);
+      {
+        RingProgressWaiterRegistration inner(waiters);
+        CHECK_EQ(waiters.load(), 2u);
+      }
+      CHECK_EQ(waiters.load(), 1u);
+    }
+    CHECK_EQ(waiters.load(), 0u);
+
+    auto early_exit = [&]() {
+      RingProgressWaiterRegistration registration(waiters);
+      CHECK_EQ(waiters.load(), 1u);
+      return 7;
+    };
+    CHECK_EQ(early_exit(), 7);
+    CHECK_EQ(waiters.load(), 0u);
+
+    auto throw_exit = [&]() {
+      RingProgressWaiterRegistration registration(waiters);
+      CHECK_EQ(waiters.load(), 1u);
+      throw std::runtime_error("early ring-wait exit");
+    };
+    bool threw = false;
+    try {
+      throw_exit();
+    } catch (const std::runtime_error&) {
+      threw = true;
+    }
+    CHECK(threw);
+    CHECK_EQ(waiters.load(), 0u);
+  }
+
+#if defined(__linux__)
+  // Exercise the production futex wrapper, not only the injected seam. A missed
+  // absolute/relative timeout flag would otherwise turn this 20 ms bound into an
+  // effectively unbounded wait. Wake a stuck buggy waiter after recording the
+  // failure so the rest of the suite can still finish.
+  {
+    std::atomic<uint32_t> value{0};
+    std::atomic<uint32_t> waiters{0};
+    borderlands::LinuxRingProgressSequence sequence(&value, &waiters);
+    std::atomic<bool> done{false};
+    std::atomic<bool> progressed{true};
+    std::thread waiter([&] {
+      progressed.store(sequence.Wait(0, std::chrono::milliseconds(20)),
+                       std::memory_order_release);
+      done.store(true, std::memory_order_release);
+    });
+    while (waiters.load(std::memory_order_acquire) == 0) {
+      std::this_thread::yield();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const bool finished = done.load(std::memory_order_acquire);
+    CHECK(finished);
+    if (!finished) {
+      value.store(1, std::memory_order_release);
+      syscall(SYS_futex, reinterpret_cast<void*>(&value), FUTEX_WAKE_PRIVATE, 1,
+              nullptr, nullptr, 0);
+    }
+    waiter.join();
+    CHECK_EQ(waiters.load(), 0u);
+    if (finished) {
+      CHECK(!progressed.load());
+    }
+  }
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -1121,6 +1387,7 @@ int main() {
   TestFieldAddress();
   TestThreadPlacementPolicy();
   TestD3D9AdaptivePollBackoff();
+  TestRingProgressWait();
   TestShouldClearMovieActive();
   TestSyncSkipFrameTarget();
   TestSpirvCacheFormat();

@@ -1,0 +1,546 @@
+--- /dev/null
++++ b/include/rex/platform/performance_hint.h
+@@ -0,0 +1,113 @@
++/**
++ * @file        rex/platform/performance_hint.h
++ * @brief       Android Performance Hint (ADPF) session integration.
++ *
++ * Android 13+ can learn how long the game's frame work actually takes and
++ * boost the registered threads to hit a target deadline.  This is opt-in and
++ * off by default: the session is created lazily, only after the CVAR is
++ * enabled, and no sample is fabricated.  The NDK entry points are resolved
++ * with dlopen/dlsym so older Android releases (which lack
++ * APerformanceHint_setThreads, added in API 34) remain supported.
++ *
++ * Activity pause/resume is integrated by the application through
++ * SetPerformanceHintActive().  A report that arrives immediately after a
++ * transition is discarded because it may cover background time rather than
++ * frame work.  No Android Activity/lifecycle hook is installed by the SDK.
++ *
++ * The SDK deliberately does not call ReportFrameWork() itself.  There is no
++ * single call site that brackets measured frame work with a valid target:
++ * vblank/present intervals are not a frame-work measurement, and deriving a
++ * target from them would produce misleading samples.  Wire this in only after
++ * measuring real frame work and obtaining the display deadline from the
++ * presenter/choreographer, and keep the CVAR off until device profiling
++ * justifies it.  See docs/ANDROID_PERFORMANCE_PLAN.md section 6.5.
++ *
++ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
++ *              All rights reserved.
++ *
++ * @license     BSD 3-Clause License
++ *              See LICENSE file in the project root for full license text.
++ */
++
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++
++#include <rex/platform.h>
++
++namespace rex::platform {
++
++namespace detail {
++
++struct APerformanceHintManager;
++struct APerformanceHintSession;
++
++// The libandroid entry points used by the session.  The production
++// implementation fills this from dlopen/dlsym; set_threads is optional because
++// Android 13 predates APerformanceHint_setThreads.
++struct PerformanceHintApi {
++  APerformanceHintManager* (*get_manager)();
++  APerformanceHintSession* (*create_session)(APerformanceHintManager* manager,
++                                             const int32_t* thread_ids, size_t thread_count,
++                                             int64_t target_work_ns);
++  int (*update_target)(APerformanceHintSession* session, int64_t target_work_ns);
++  int (*report_actual)(APerformanceHintSession* session, int64_t actual_work_ns);
++  int (*set_threads)(APerformanceHintSession* session, const int32_t* thread_ids,
++                     size_t thread_count);
++  void (*close_session)(APerformanceHintSession* session);
++};
++
++}  // namespace detail
++
++// Adds the calling thread to the set the frame deadline depends on.  Safe to
++// call once per thread; later calls are no-ops and the thread unregisters
++// itself when it exits.
++void AddPerformanceHintThread();
++
++// Marks the activity as paused (false) or resumed (true).  The first sample
++// after a transition is discarded, so work that spanned the pause is not
++// reported as one frame.
++void SetPerformanceHintActive(bool active);
++
++// Reports one frame's measured work duration against the frame target.
++// Must be called from one thread, once per frame, after the work has actually
++// been measured.  Non-positive durations are ignored.  Does nothing unless
++// the android_performance_hints CVAR is enabled and the device exposes the
++// Android 13+ API.
++void ReportFrameWork(int64_t work_ns, int64_t target_ns);
++
++#if REX_PLATFORM_ANDROID || defined(REX_PERFORMANCE_HINT_TESTS) || \
++    defined(REX_PERFORMANCE_HINT_IMPLEMENTATION)
++#if defined(REX_PERFORMANCE_HINT_TESTS)
++namespace testing {
++
++// Installs a fake API table (nullptr simulates a device without the symbols)
++// and clears all session state.  Test-only.
++void InstallApi(const detail::PerformanceHintApi* api);
++
++// Overrides the CVAR value for the test process.  Leave unset to test the
++// compiled-in default (false).
++void SetEnabled(bool enabled);
++
++// Installs a fake monotonic clock in nanoseconds.  Test-only.
++void SetClock(int64_t (*now_ns)());
++
++// Clears all session and thread state.
++void Reset();
++
++// Number of warning messages emitted through the test logging shim.
++int Warnings();
++
++}  // namespace testing
++#endif
++
++#else
++
++inline void AddPerformanceHintThread() {}
++inline void SetPerformanceHintActive(bool) {}
++inline void ReportFrameWork(int64_t, int64_t) {}
++
++#endif
++
++}  // namespace rex::platform
+--- /dev/null
++++ b/src/core/performance_hint_android.cpp
+@@ -0,0 +1,397 @@
++#define REX_PERFORMANCE_HINT_IMPLEMENTATION 1
++
++#include <rex/platform/performance_hint.h>
++
++#include <dlfcn.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <cstddef>
++#include <mutex>
++#include <vector>
++
++#include <rex/cvar.h>
++#include <rex/logging.h>
++
++namespace rex::platform {
++
++namespace {
++
++constexpr int64_t kRetryAfterNs = 1'000'000'000;
++
++// Off by default: the session is opt-in, created lazily, and only ever fed
++// measured work.  See the file comment in performance_hint.h.
++REXCVAR_DEFINE_BOOL(android_performance_hints, false, "Android",
++                    "Report each frame's measured work and target to Android's performance "
++                    "hint session (Android 13+) for the GPU command-processor worker. "
++                    "Off by default: no session is created and no samples are reported");
++
++struct SessionState {
++  detail::APerformanceHintManager* manager = nullptr;
++  detail::APerformanceHintSession* session = nullptr;
++  int64_t target_ns = 0;
++  int64_t retry_after_ns = 0;
++  // Odd values mean the activity is active; the first sample after a change
++  // is discarded so it cannot cover background time as one frame.
++  uint64_t last_generation = 1;
++  bool warned_no_session = false;
++};
++
++SessionState state;
++detail::PerformanceHintApi api{};
++bool api_loaded = false;
++bool api_unavailable = false;
++bool warned_api_load = false;
++
++std::mutex threads_mutex;
++std::vector<int32_t> threads;
++bool threads_changed = false;
++std::atomic<uint64_t> activity_generation{1};
++
++void RemoveThread(int32_t tid) {
++  std::lock_guard<std::mutex> lock(threads_mutex);
++  const auto found = std::find(threads.begin(), threads.end(), tid);
++  if (found != threads.end()) {
++    threads.erase(found);
++    threads_changed = true;
++  }
++}
++
++void MarkThreadsChanged() {
++  std::lock_guard<std::mutex> lock(threads_mutex);
++  threads_changed = true;
++}
++
++struct ThreadRegistration {
++  int32_t tid = static_cast<int32_t>(::gettid());
++  bool registered = false;
++  ~ThreadRegistration() {
++    if (registered) {
++      RemoveThread(tid);
++    }
++  }
++};
++
++thread_local ThreadRegistration tls_registration;
++
++void AddPerformanceHintThreadImpl() {
++  if (tls_registration.registered) {
++    return;
++  }
++  std::lock_guard<std::mutex> lock(threads_mutex);
++  const int32_t tid = tls_registration.tid;
++  if (std::find(threads.begin(), threads.end(), tid) == threads.end()) {
++    threads.push_back(tid);
++    threads_changed = true;
++  }
++  tls_registration.registered = true;
++}
++
++bool LoadApiFromLibrary(detail::PerformanceHintApi& out) {
++  void* library = ::dlopen("libandroid.so", RTLD_NOW);
++  if (library == nullptr) {
++    return false;
++  }
++  detail::PerformanceHintApi loaded{};
++  loaded.get_manager = reinterpret_cast<decltype(loaded.get_manager)>(
++      ::dlsym(library, "APerformanceHint_getManager"));
++  loaded.create_session = reinterpret_cast<decltype(loaded.create_session)>(
++      ::dlsym(library, "APerformanceHint_createSession"));
++  loaded.update_target = reinterpret_cast<decltype(loaded.update_target)>(
++      ::dlsym(library, "APerformanceHint_updateTargetWorkDuration"));
++  loaded.report_actual = reinterpret_cast<decltype(loaded.report_actual)>(
++      ::dlsym(library, "APerformanceHint_reportActualWorkDuration"));
++  // APerformanceHint_setThreads is API 34; its absence is the API 13 path.
++  loaded.set_threads = reinterpret_cast<decltype(loaded.set_threads)>(
++      ::dlsym(library, "APerformanceHint_setThreads"));
++  loaded.close_session = reinterpret_cast<decltype(loaded.close_session)>(
++      ::dlsym(library, "APerformanceHint_closeSession"));
++  if (loaded.get_manager == nullptr || loaded.create_session == nullptr ||
++      loaded.update_target == nullptr || loaded.report_actual == nullptr ||
++      loaded.close_session == nullptr) {
++    return false;
++  }
++  out = loaded;
++  return true;
++}
++
++bool LoadApi(detail::PerformanceHintApi& out);
++int64_t NowNs();
++bool Enabled();
++
++void CloseSession(bool mark_changed = true) {
++  if (state.session == nullptr) {
++    return;
++  }
++  api.close_session(state.session);
++  state.session = nullptr;
++  state.manager = nullptr;
++  state.target_ns = 0;
++  if (mark_changed) {
++    MarkThreadsChanged();
++  }
++}
++
++bool EnsureApi() {
++  if (api_loaded) {
++    return true;
++  }
++  if (api_unavailable) {
++    return false;
++  }
++  if (!LoadApi(api)) {
++    api_unavailable = true;
++    if (!warned_api_load) {
++      REXLOG_WARN("Android performance hints: libandroid API unavailable; disabling");
++      warned_api_load = true;
++    }
++    return false;
++  }
++  api_loaded = true;
++  return true;
++}
++
++#ifdef REX_PERFORMANCE_HINT_TESTS
++// Test-only state reset; the production build has no equivalent because the
++// session is owned by the process lifetime and the CVAR.
++void ResetState() {
++  std::lock_guard<std::mutex> lock(threads_mutex);
++  threads.clear();
++  threads_changed = false;
++  tls_registration.registered = false;
++  state.manager = nullptr;
++  state.session = nullptr;
++  state.target_ns = 0;
++  state.retry_after_ns = 0;
++  state.last_generation = 1;
++  state.warned_no_session = false;
++  api = {};
++  api_loaded = false;
++  api_unavailable = false;
++  warned_api_load = false;
++  activity_generation.store(1, std::memory_order_relaxed);
++}
++#endif
++
++#ifdef REX_PERFORMANCE_HINT_TESTS
++const detail::PerformanceHintApi* g_injected_api = nullptr;
++bool g_api_override = false;
++bool g_force_unavailable = false;
++int64_t (*g_test_now)() = nullptr;
++bool g_test_enabled_set = false;
++bool g_test_enabled = false;
++
++bool LoadApi(detail::PerformanceHintApi& out) {
++  if (g_force_unavailable) {
++    return false;
++  }
++  if (g_api_override) {
++    out = *g_injected_api;
++    return true;
++  }
++  return LoadApiFromLibrary(out);
++}
++
++int64_t NowNs() {
++  if (g_test_now != nullptr) {
++    return g_test_now();
++  }
++  return std::chrono::duration_cast<std::chrono::nanoseconds>(
++             std::chrono::steady_clock::now().time_since_epoch())
++      .count();
++}
++
++bool Enabled() {
++  if (g_test_enabled_set) {
++    return g_test_enabled;
++  }
++  return REXCVAR_GET(android_performance_hints);
++}
++#else
++
++bool LoadApi(detail::PerformanceHintApi& out) { return LoadApiFromLibrary(out); }
++
++int64_t NowNs() {
++  return std::chrono::duration_cast<std::chrono::nanoseconds>(
++             std::chrono::steady_clock::now().time_since_epoch())
++      .count();
++}
++
++bool Enabled() { return REXCVAR_GET(android_performance_hints); }
++
++#endif
++
++enum class ThreadUpdate { kNone, kUpdated, kRecreate, kCloseOnly };
++
++void ReportFrameWorkImpl(int64_t work_ns, int64_t target_ns) {
++  if (work_ns <= 0 || target_ns <= 0) {
++    return;
++  }
++  if (!Enabled()) {
++    return;
++  }
++  if (!EnsureApi()) {
++    return;
++  }
++
++  const uint64_t generation = activity_generation.load(std::memory_order_acquire);
++  if (generation != state.last_generation) {
++    // Pause/resume: the next sample may include time spent in the background.
++    // Close the old session and drop this frame instead of reporting it.
++    state.last_generation = generation;
++    CloseSession();
++    MarkThreadsChanged();
++    state.retry_after_ns = 0;
++    return;
++  }
++  if ((generation & 1) == 0) {
++    return;
++  }
++
++  const int64_t now_ns = NowNs();
++  if (now_ns < state.retry_after_ns) {
++    return;
++  }
++
++  if (state.manager == nullptr) {
++    state.manager = api.get_manager();
++    if (state.manager == nullptr) {
++      state.retry_after_ns = now_ns + kRetryAfterNs;
++      return;
++    }
++  }
++
++  ThreadUpdate update = ThreadUpdate::kNone;
++  std::vector<int32_t> snapshot;
++  {
++    std::lock_guard<std::mutex> lock(threads_mutex);
++    if (state.session == nullptr) {
++      if (!threads.empty()) {
++        snapshot = threads;
++        update = ThreadUpdate::kRecreate;
++        threads_changed = true;
++      }
++    } else if (threads_changed) {
++      if (threads.empty()) {
++        update = ThreadUpdate::kCloseOnly;
++        threads_changed = false;
++      } else {
++        snapshot = threads;
++        if (api.set_threads != nullptr &&
++            api.set_threads(state.session, snapshot.data(), snapshot.size()) == 0) {
++          update = ThreadUpdate::kUpdated;
++          threads_changed = false;
++        } else {
++          // API 13 has no setThreads; recreate the session instead.
++          update = ThreadUpdate::kRecreate;
++        }
++      }
++    }
++  }
++
++  if (update == ThreadUpdate::kCloseOnly) {
++    CloseSession(/*mark_changed=*/false);
++    return;
++  }
++
++  if (update == ThreadUpdate::kRecreate) {
++    // Keep the manager across the close: CloseSession clears it for the next
++    // session, but createSession needs it.
++    auto* manager = state.manager;
++    CloseSession();
++    detail::APerformanceHintSession* created =
++        api.create_session(manager, snapshot.data(), snapshot.size(), target_ns);
++    if (created == nullptr) {
++      if (!state.warned_no_session) {
++        REXLOG_WARN("Android performance hints: session creation failed");
++        state.warned_no_session = true;
++      }
++      state.manager = nullptr;
++      state.retry_after_ns = now_ns + kRetryAfterNs;
++      return;
++    }
++    state.session = created;
++    state.manager = manager;
++    state.target_ns = target_ns;
++    {
++      std::lock_guard<std::mutex> lock(threads_mutex);
++      threads_changed = false;
++    }
++    state.warned_no_session = false;
++    REXLOG_INFO("Android performance hints: session created for {} thread(s)",
++                snapshot.size());
++  }
++
++  if (state.session == nullptr) {
++    // No registered threads means there is no session to update or report
++    // against. In particular, do not pass a null session to the NDK.
++    return;
++  }
++
++  if (state.target_ns != target_ns) {
++    if (api.update_target(state.session, target_ns) != 0) {
++      CloseSession();
++      state.retry_after_ns = now_ns + kRetryAfterNs;
++      return;
++    }
++    state.target_ns = target_ns;
++  }
++
++  if (api.report_actual(state.session, work_ns) != 0) {
++    CloseSession();
++    state.retry_after_ns = now_ns + kRetryAfterNs;
++  }
++}
++
++}  // namespace
++
++void AddPerformanceHintThread() { AddPerformanceHintThreadImpl(); }
++
++void SetPerformanceHintActive(bool active) {
++  uint64_t generation = activity_generation.load(std::memory_order_relaxed);
++  while (bool(generation & 1) != active) {
++    if (activity_generation.compare_exchange_weak(generation, generation + 1,
++                                                  std::memory_order_release,
++                                                  std::memory_order_relaxed)) {
++      return;
++    }
++  }
++}
++
++void ReportFrameWork(int64_t work_ns, int64_t target_ns) {
++  ReportFrameWorkImpl(work_ns, target_ns);
++}
++
++#if defined(REX_PERFORMANCE_HINT_TESTS)
++namespace testing {
++
++void InstallApi(const detail::PerformanceHintApi* api) {
++  g_injected_api = api;
++  g_api_override = api != nullptr;
++  g_force_unavailable = api == nullptr;
++  ResetState();
++}
++
++void SetEnabled(bool enabled) {
++  g_test_enabled_set = true;
++  g_test_enabled = enabled;
++}
++
++void SetClock(int64_t (*now_ns)()) { g_test_now = now_ns; }
++
++void Reset() {
++  g_injected_api = nullptr;
++  g_api_override = false;
++  g_force_unavailable = false;
++  g_test_enabled_set = false;
++  ResetState();
++}
++
++int Warnings() { return ::rex::perf_hint_test_log::Warnings(); }
++
++}  // namespace testing
++#endif
++
++}  // namespace rex::platform
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -29,4 +29,7 @@
+     # Bionic omits makecontext/swapcontext. The AAPCS64 backend is shared with
+     # Switch, but does not depend on libnx.
+     target_sources(rexcore PRIVATE fiber_switch.cpp)
++    # Android 13+ ADPF session.  The implementation dlopen()s libandroid at
++    # run time and defaults to off; the source is deliberately Android-only.
++    target_sources(rexcore PRIVATE performance_hint_android.cpp)
+ endif()
+--- a/src/graphics/command_processor.cpp
++++ b/src/graphics/command_processor.cpp
+@@ -32,6 +32,7 @@
+ #include <rex/cvar.h>
+ #include <rex/dbg.h>
+ #include <rex/perf/counter.h>
++#include <rex/platform/performance_hint.h>
+ #include <rex/chrono/clock.h>
+ #include <rex/graphics/command_processor.h>
+ #include <rex/graphics/cp_times.h>
+@@ -318,4 +319,9 @@
+ void CommandProcessor::WorkerThreadMain() {
++  // Register this critical-path worker for a future measured ADPF session.
++  // Reporting stays unintegrated until real frame work and a display deadline
++  // are available; see performance_hint.h. No session is created here.
++  rex::platform::AddPerformanceHintThread();
++
+   if (!SetupContext()) {
+     rex::FatalError("Unable to setup command processor internal state");
+     return;

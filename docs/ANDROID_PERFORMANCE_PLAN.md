@@ -88,6 +88,10 @@ while a nonzero result is still busy. The hook never writes guest registers or m
   burst counter, and the backoff index.
 - After the spin window, the policy performs a 16-yield burst, then sleeps 50, 100, 200, 400,
   800, then 1000 us, saturating at the cap. A fresh window starts on the next busy run.
+- On Linux, the ring's backoff is now a bounded futex wait for `rex_cp_rptr_seq` progress when
+  the already-loaded GPU plugin exports it. The sequence is sampled before the original guest
+  poll, and the wait uses the current backoff value as a relative timeout. Missing symbols and
+  non-Linux builds retain the original `sleep_for` fallback. The query poll is unchanged.
 - `rex::thread::MaybeYield()` supplies the host scheduler yield and memory barrier.
 - Bounded `[borderlands][d3d9 ring poll]` / `[borderlands][d3d9 query poll]` logs record yield
   and backoff activation; both remain default-off.
@@ -96,7 +100,9 @@ The spin window and backoff were chosen from upstream ReXGlue's 16-yield/50-1000
 (commit `ecf56926f2b2efcb1622205c2be230e7b5674f02`). The fixed endless-yield policy was replaced
 before the device campaign; `tests/tier_a_tests.cpp` was changed first and failed against the old
 boolean policy. It now covers cadence, completion reset, mid-burst reset, invalid/hot-reloaded
-intervals, the 4096 clamp without counter overflow, and the full backoff sequence.
+intervals, the 4096 clamp without counter overflow, and the full backoff sequence. The
+2026-12-05 event-driven ring variant also has a real-futex timeout regression test; the prior
+menu/gameplay results below describe the older timed-backoff implementation, not this new variant.
 
 Screen one gate at a time with the other gate omitted (default false). The corrected tool cold-boots
 before applying the override, so the TOML is live when `title_watch.py` starts the app:
@@ -236,6 +242,8 @@ As of 2026-11-24, FF13 patches `0035`, `0041`, `0048`, `0065`, `0069`, `0071`, `
 ```sh
 # Offline checks before touching the SDK.
 bash tools/run_src_tests.sh
+bash tools/run_upload_buffer_memory_tests.sh
+bash tools/run_performance_hint_tests.sh
 python3 -B tools/ab_test.py --self-test
 python3 -B tools/test_ab_perf_verdicts.py
 python3 -B tools/run_log.py --self-test
@@ -725,7 +733,12 @@ Liberty's command pool, state coalescing, draw merging, and background vertex-ca
 
 ### 6.5 Android performance hints and thermal guard — conditional
 
-- [ ] Prototype runtime-loaded `APerformanceHint` sessions for the busiest critical-path threads, default off.
+- [x] Implement default-off runtime-loaded `APerformanceHint` API lookup, critical-thread
+  registration, lifecycle/retry handling, and host tests (`android/patches/40-android-performance-hints.patch`;
+  139 checks). The CVAR is `android_performance_hints=false`.
+- [ ] Wire measured frame work with a valid display deadline and Activity pause/resume callbacks.
+  `ReportFrameWork()` and `SetPerformanceHintActive()` deliberately have no production call site yet:
+  vblank/present intervals are not frame-work measurements, so no ADPF session is created today.
 - [ ] Report actual work duration against a target below the frame budget; re-rank threads slowly and close/recreate sessions on membership changes.
 - [ ] Read thermal headroom where available, with KGSL temperature as fallback; prefer reversible frame-pacing changes before any quality reduction, and use hysteresis.
 - [ ] Do not silently change resolution or draw distance in this performance plan.
