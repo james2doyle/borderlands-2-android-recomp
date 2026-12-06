@@ -49,8 +49,8 @@ REXCVAR_DEFINE_BOOL(bl_async_apc_deliver, false, kCategory,
                     "Deliver pending user APCs from the game thread F1 spin")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
-REXCVAR_DEFINE_BOOL(bl_a29d08_full, false, kCategory,
-                    "Run the full execGetGearboxAIFactory body (required by intro frameskip)")
+REXCVAR_DEFINE_BOOL(bl_a29d08_full, true, kCategory,
+                    "Run the full execGetGearboxAIFactory body (required to advance past MegaIntro EOS)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 REXCVAR_DEFINE_BOOL(bl_movie_basename_rewrite, true, kCategory,

@@ -108,9 +108,6 @@ public final class ConfigStore {
         desired.put(KEY_THREAD_PLACEMENT, Boolean.toString(threadPlacement));
         desired.put(KEY_INTRO_SKIP, Boolean.toString(introSkip));
         desired.put(KEY_NEW_GAME_INTRO_SKIP, Boolean.toString(newGameIntroSkip));
-        if (newGameIntroSkip) {
-            desired.put("bl_a29d08_full", "true");
-        }
         desired.put(KEY_PERF_BASELINE, Boolean.toString(perfBaseline));
 
         List<String> outLines = new ArrayList<>();
