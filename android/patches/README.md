@@ -384,17 +384,17 @@ diagnose with the swap-view counts in the app log rather than by toggling.
 - `31-vulkan-readback-max-bytes.patch` — adds `gpu_readback_nonblocking`
   (default false) and `gpu_readback_max_bytes`.
 
-  **`gpu_readback_max_bytes` must stay 0.** It was introduced defaulting to
-  1048576 (1 MiB), which silently skipped the 1280x720 frontbuffer resolve
-  (`ext_len=0x398000`, 3.59 MiB) at
-  `if (max_readback_bytes > 0 && written_length > uint32_t(max_readback_bytes))`
-  in `command_processor.cpp`. The guest never received its own frontbuffer, the
-  texture-fetch key went invalid, and `RequestSwapTexture` returned NULL —
-  logged as `XELOG_GPU PRESENT: swap_texture_view=NULL` at error level. On
-  device `30c1f958` that was 823 NULL presents against 1 real one; with the
-  default at 0 it is 0 NULL against 982 real. The CVAR has no `kHotReload`, so
-  it cannot be overridden from `borderlands.toml` — a config sweep will not
-  find or fix this.
+  **`gpu_readback_max_bytes` defaults to 1048576 (1 MiB) with an explicit
+  frontbuffer exemption.** A blanket 1 MiB cap skipped the 1280x720
+  frontbuffer resolve at guest address `0x1F5F8000` (`ext_len=0x398000`,
+  3.59 MiB). The guest never received its own frontbuffer, the texture-fetch
+  key went invalid, and `RequestSwapTexture` returned NULL — logged as
+  `XELOG_GPU PRESENT: swap_texture_view=NULL`. The cap now skips other large
+  resolves (HDR scene/depth) for performance while
+  `written_address == 0x1F5F8000u` is always read back. `0` still means
+  unlimited, but using it as the default restores the multi-megabyte readback
+  cost on every large resolve. The CVAR has no `kHotReload`, so it cannot be
+  overridden from `borderlands.toml`.
 - `32-vulkan-pipeline-cache-save-debounce.patch` — debounces
   `VkPipelineCache` saves to at most one per 5 seconds via
   `last_pipeline_cache_save_time_`.

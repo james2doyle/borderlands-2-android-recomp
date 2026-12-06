@@ -39,7 +39,7 @@
    // The current dynamic state of the graphics pipeline bind point. Note that
 --- a/src/graphics/vulkan/command_processor.cpp
 +++ b/src/graphics/vulkan/command_processor.cpp
-@@ -75,6 +75,15 @@
+@@ -75,6 +75,14 @@
                      "Read data written by memory export in shaders on the CPU")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
  
@@ -47,15 +47,14 @@
 +                    "Avoid waiting for Vulkan resolve readbacks; use the newest completed slot")
 +    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 +
-+REXCVAR_DEFINE_INT32(gpu_readback_max_bytes, 0, "GPU/Vulkan",
-+                     "Maximum resolve byte size to copy back to guest memory (0 = unlimited). "
-+                     "Must be 0: the 1280x720 frontbuffer resolve is 3.59 MiB, so a non-zero "
-+                     "default skips it and every present is dropped (black screen).");
++REXCVAR_DEFINE_INT32(gpu_readback_max_bytes, 1048576, "GPU/Vulkan",
++                     "Maximum resolve byte size to copy back to guest memory (0 = unlimited); "
++                     "the 1280x720 frontbuffer at 0x1F5F8000 is always allowed");
 +
  REXCVAR_DEFINE_BOOL(vulkan_async_skip_incomplete_frames, true, "GPU/Vulkan",
                      "When async shader compilation is enabled, skip presenting frames that "
                      "used placeholder pipelines to avoid visible flashing")
-@@ -2433,7 +2440,7 @@
+@@ -2433,7 +2439,7 @@
  
    for (auto& readback_pair : readback_buffers_) {
      ReadbackBuffer& readback = readback_pair.second;
@@ -64,7 +63,7 @@
        if (readback.mapped_data[i] && readback.memories[i] != VK_NULL_HANDLE) {
          dfn.vkUnmapMemory(device, readback.memories[i]);
        }
-@@ -2446,9 +2453,24 @@
+@@ -2446,9 +2452,24 @@
      }
    }
    readback_buffers_.clear();
@@ -90,7 +89,7 @@
        if (readback.mapped_data[i] && readback.memories[i] != VK_NULL_HANDLE) {
          dfn.vkUnmapMemory(device, readback.memories[i]);
        }
-@@ -5731,6 +5753,7 @@
+@@ -5731,6 +5752,7 @@
      readback.mapped_data[index] = new_mapping;
      readback.sizes[index] = size;
      readback.submission_written[index] = 0;
@@ -98,12 +97,17 @@
      readback.written_size[index] = 0;
      return true;
    };
-@@ -5832,12 +5855,20 @@
+@@ -5832,12 +5854,25 @@
    if (!memory_->TranslatePhysical(written_address)) {
      return true;
    }
 +  const int32_t max_readback_bytes = REXCVAR_GET(gpu_readback_max_bytes);
-+  if (max_readback_bytes > 0 && written_length > uint32_t(max_readback_bytes)) {
++  // The guest frontbuffer must be read back for RequestSwapTexture to find a
++  // valid texture-fetch key; capping it causes a black screen. Other large
++  // resolves (HDR scene, depth) are skipped to avoid GPU/CPU readback cost.
++  const bool is_guest_frontbuffer = written_address == 0x1F5F8000u;
++  if (max_readback_bytes > 0 && written_length > uint32_t(max_readback_bytes) &&
++      !is_guest_frontbuffer) {
 +    return true;
 +  }
  
@@ -119,7 +123,7 @@
    auto ensure_readback_slot = [&](ReadbackBuffer& readback, uint32_t index, uint32_t size) -> bool {
      if (readback.buffers[index] != VK_NULL_HANDLE && size <= readback.sizes[index] &&
          readback.mapped_data[index] != nullptr) {
-@@ -5862,7 +5893,17 @@
+@@ -5862,7 +5897,17 @@
      }
  
      if (readback.buffers[index] != VK_NULL_HANDLE || readback.memories[index] != VK_NULL_HANDLE) {
@@ -138,7 +142,7 @@
          dfn.vkUnmapMemory(device, new_memory);
          dfn.vkDestroyBuffer(device, new_buffer, nullptr);
          dfn.vkFreeMemory(device, new_memory, nullptr);
-@@ -5884,16 +5925,68 @@
+@@ -5884,16 +5929,68 @@
      readback.mapped_data[index] = new_mapping;
      readback.sizes[index] = size;
      readback.submission_written[index] = 0;
@@ -209,7 +213,7 @@
    if (!ensure_readback_slot(readback, write_index, readback_size)) {
      return true;
    }
-@@ -6071,40 +6164,62 @@
+@@ -6071,40 +6168,62 @@
    // memexport path already does; the resolve path never did), so the
    // delayed-hit memcpy below can prove the slot finished before reading it.
    readback.submission_written[write_index] = GetCurrentSubmission();
@@ -299,7 +303,7 @@
    if (should_copy && readback.buffers[read_index] != VK_NULL_HANDLE &&
        written_length <= readback.sizes[read_index] && readback.mapped_data[read_index] != nullptr) {
      VkMappedMemoryRange readback_memory_range = {};
-@@ -6127,13 +6242,13 @@
+@@ -6127,13 +6246,13 @@
        std::memcpy(destination, readback.mapped_data[read_index], written_length);
      }
    }
@@ -316,7 +320,7 @@
    if (buffer_map.empty()) {
      return;
    }
-@@ -6152,7 +6267,7 @@
+@@ -6152,7 +6271,7 @@
        ++it;
        continue;
      }
@@ -325,7 +329,7 @@
        if (readback.mapped_data[i] && readback.memories[i] != VK_NULL_HANDLE) {
          dfn.vkUnmapMemory(device, readback.memories[i]);
        }
-@@ -6681,6 +6796,7 @@
+@@ -6681,6 +6800,7 @@
      }
  
      EvictOldReadbackBuffers(readback_buffers_);

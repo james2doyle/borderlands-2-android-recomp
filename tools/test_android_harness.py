@@ -709,7 +709,8 @@ class TestAndroidPerformanceAndManifestLocks(unittest.TestCase):
                 "VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC",
             ],
             "31-vulkan-readback-max-bytes.patch": [
-                "gpu_readback_max_bytes, 0",
+                "gpu_readback_max_bytes, 1048576",
+                "written_address == 0x1F5F8000u",
             ],
             "32-vulkan-pipeline-cache-save-debounce.patch": [
                 "std::chrono::seconds(5)",
@@ -737,7 +738,8 @@ class TestAndroidPerformanceAndManifestLocks(unittest.TestCase):
         if sdk_dir.is_dir():
             cp_cpp = (sdk_dir / "src/graphics/vulkan/command_processor.cpp").read_text(encoding="utf-8")
             self.assertIn("REXCVAR_DEFINE_BOOL(gpu_readback_nonblocking, false", cp_cpp)
-            self.assertIn("REXCVAR_DEFINE_INT32(gpu_readback_max_bytes, 0", cp_cpp)
+            self.assertIn("REXCVAR_DEFINE_INT32(gpu_readback_max_bytes, 1048576", cp_cpp)
+            self.assertIn("written_address == 0x1F5F8000u", cp_cpp)
             self.assertIn("REXCVAR_DEFINE_INT32(vulkan_max_frames_in_flight, 2", cp_cpp)
             pres_cpp = (sdk_dir / "src/ui/presenter.cpp").read_text(encoding="utf-8")
             self.assertIn("#define REX_PRESENT_HILO_PROPIO_DEFAULT true", pres_cpp)
