@@ -1,12 +1,22 @@
 #!/bin/sh
-# Refuse commits that would publish game data, binaries or personal paths.
+# Pre-commit guards.
 # Enable once per clone:  git config core.hooksPath .githooks
+#
+# 1. Publish guard - refuse commits that would publish game data, binaries or
+#    personal paths. This must run; it is the reason the hook exists.
+# 2. Patch validation - refuse malformed android/patches/*.patch files. A patch
+#    is the one artifact here with no compiler behind it, so a hand-edited one
+#    fails only when someone builds from a fresh SDK fetch.
+
+set -e
+
 if command -v python3 >/dev/null 2>&1; then
-  exec sh scripts/check-publish.sh --staged
+  sh scripts/check-publish.sh --staged
+  python3 -B tools/check_patches.py --staged
 elif command -v pwsh >/dev/null 2>&1; then
-  exec pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/check-publish.ps1 -Staged
+  pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/check-publish.ps1 -Staged
 elif command -v powershell.exe >/dev/null 2>&1; then
-  exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-publish.ps1 -Staged
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-publish.ps1 -Staged
 else
   echo "pre-commit: need python3 or pwsh to run publish guard" >&2
   exit 1
