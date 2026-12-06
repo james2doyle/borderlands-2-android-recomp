@@ -47,6 +47,37 @@ TARGET=gameplay-hud bash tools/test_gameplay_entry.sh /tmp/qa-hud-check
 
 `tools/test_gameplay_entry.sh` saves/restores `borderlands.toml`, snapshots and collects all touched log rotations, and writes `run_result.json`. `title_watch` ignores title-like frames for the first 8 s (`--min-title-seconds`) because startup cards match the legacy cyan fallback; `gameplay_watch` retries a reappearing title (up to 2) even with `--skip-title`.
 
+### Option A2 — Replay a recorded CONTINUE (load-save) session
+
+`Option A` drives `NEW GAME`. Loading the existing save is a different path: CONTINUE is already
+highlighted, the A press goes straight to the save load, and the run ends in real gameplay. Record
+one manual session, then replay it on the current save:
+
+```sh
+# 1. Record (manual): bl_touch_input_log = true, cold boot, tap START on the title card,
+#    press A on CONTINUE, then move/aim for a minute. Collect the logs afterwards.
+python3 -B tools/run_log.py collect --serial "$SERIAL" --snapshot "$OUT/log_snapshot.json" --out "$OUT/logs"
+
+# 2. Replay on the current save (fresh output directory).
+python3 -B tools/replay_continue_save.py --log "$OUT/logs/<stem>.log" --out "$REPLAY_DIR" --serial "$SERIAL"
+```
+
+`replay_continue_save.py` cold-boots, waits for the verified title card **without sending input**,
+runs the recorded timeline, requires the engine's `[borderlands][state] hud_ready` marker plus a live
+process, restores the device TOML, and writes `replay_result.json`.
+
+- **The replay is anchored to the first logged pad state**, which is the START tap on the title card.
+  It cannot start from the menu or from a boot in progress.
+- **Use a tap threshold below the shortest recorded press** (`--tap-ms 20`; the tool refuses a value
+  that would collapse one). The converter's default of `150` turns every press under 150 ms into a
+  1 ms tap that the guest never samples; a recorded 63 ms START press became a 1 ms down/up and the
+  title card ignored it.
+- **Do not judge a replay by its own `[borderlands][touch]` log.** `adb input` keyevents arrive
+  through the legacy key path, not the touch overlay, so only the first press is logged.
+- **The game rewrites the save on every load**, so the save hash changes between runs. The tool
+  records it for reference only.
+- The touch overlay must stay unused while the replay runs; both paths write the same pad.
+
 ### Option B — Manual touch capture
 
 1. Confirm `mnk_mode = true` and `bl_touch_input_log = true` in `/sdcard/Android/data/com.borderlands.recomp/files/home/borderlands.toml`.

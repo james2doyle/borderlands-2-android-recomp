@@ -122,7 +122,16 @@ reused evidence is rejected rather than treated as current.
 - `touch_log_to_adb.py` - converts `[borderlands][touch]` lines (recorded with
   `bl_touch_input_log = true` in `borderlands.toml`) into deterministic
   `adb shell input` replay scripts using `mnk_mode` keybindings. Run
-  `python3 -B tools/touch_log_to_adb.py --selftest` for offline checks.
+  `python3 -B tools/touch_log_to_adb.py --selftest` for offline checks. Use
+  `--tap-ms 20` for recorded sessions: the default `150` turns any press shorter
+  than 150 ms into a 1 ms tap that the guest never samples.
+- `replay_continue_save.py` - replays a recorded CONTINUE (load-save) session on the current
+  save: cold boot, wait for the verified title card with no input, run the recorded timeline,
+  require the engine's `[borderlands][state] hud_ready` marker, restore the device TOML, and
+  write `replay_result.json`. Usage: `python3 -B tools/replay_continue_save.py --log
+  <session.log> --out <fresh-dir> [--serial <serial>]`. It refuses a `--tap-ms` that would
+  collapse the shortest recorded press. Run `python3 -B tools/replay_continue_save.py
+  --selftest` for offline checks.
 - `android_cvar.py` - helper for idempotent, duplicate-free, TOML-valid CVAR updates in a local
   config copy. It is not invoked against the device file directly. `--selftest` runs offline
   checks.
