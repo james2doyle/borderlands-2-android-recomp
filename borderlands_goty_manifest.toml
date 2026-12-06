@@ -3022,6 +3022,16 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-12-06 device-replay 0x8280C480 seed-only MISSING_FUNC closure (223-slot/27-unreg vtable run skipped)
+[entrypoint.functions.0x8280C480]
+name = "sub_8280C480"
+
+
+# 2026-12-06 device-replay 0x82D3AE60 seed-only MISSING_FUNC closure (607-slot/7-unreg vtable run skipped)
+[entrypoint.functions.0x82D3AE60]
+name = "sub_82D3AE60"
+
+
 # 2026-12-05 v1.1.0 gameplay freeze: runtime MISSING_FUNC; simple accessor, no tail targets
 [entrypoint.functions.0x833549B0]
 name = "sub_833549B0"
