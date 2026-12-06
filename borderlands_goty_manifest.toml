@@ -3022,6 +3022,50 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-12-06 borderlands_048 MISSING_FUNC closure
+[entrypoint.functions.0x8279F4D8]
+name = "sub_8279F4D8"
+
+[entrypoint.functions.0x82A0D4E8]
+name = "sub_82A0D4E8"
+
+[entrypoint.functions.0x82BB60B8]
+name = "sub_82BB60B8"
+
+# internal unconditional-branch label inside sub_82BB60B8; not a separate entry
+[entrypoint.functions.0x82C84038]
+name = "sub_82C84038"
+
+# internal unconditional-branch label inside sub_82C84038; not a separate entry
+[entrypoint.functions.0x82C840F0]
+name = "sub_82C840F0"
+
+[entrypoint.functions.0x82D1BFB8]
+name = "sub_82D1BFB8"
+
+
+# 2026-12-06 borderlands_047 MISSING_FUNC closure
+[entrypoint.functions.0x82C1C730]
+name = "sub_82C1C730"
+
+[entrypoint.functions.0x82DC4F00]
+name = "sub_82DC4F00"
+
+[entrypoint.functions.0x82ED92E8]
+name = "sub_82ED92E8"
+
+[entrypoint.functions.0x82ED9388]
+name = "sub_82ED9388"
+
+[entrypoint.functions.0x82ED93B8]
+name = "sub_82ED93B8"
+
+
+# 2026-12-06 device-replay 0x82803850 seed-only MISSING_FUNC closure (223-slot/26-unreg vtable run skipped)
+[entrypoint.functions.0x82803850]
+name = "sub_82803850"
+
+
 # 2026-12-06 device-replay 0x8280C480 seed-only MISSING_FUNC closure (223-slot/27-unreg vtable run skipped)
 [entrypoint.functions.0x8280C480]
 name = "sub_8280C480"
