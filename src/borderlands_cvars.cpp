@@ -7,7 +7,7 @@ namespace {
 constexpr const char* kCategory = "Borderlands";
 }  // namespace
 
-REXCVAR_DEFINE_BOOL(bl_intro_skip, true, kCategory,
+REXCVAR_DEFINE_BOOL(bl_intro_skip, false, kCategory,
                     "Skip the startup/intro movie playlist tick (movies_intro_skip)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 

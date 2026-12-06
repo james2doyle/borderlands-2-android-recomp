@@ -35,7 +35,7 @@ public final class ConfigStore {
     public boolean asyncShaders = false;
     public int pipelineThreads = -1;
     public boolean threadPlacement = false;
-    public boolean introSkip = true;
+    public boolean introSkip = false;
     public boolean newGameIntroSkip = false;
     public boolean perfBaseline = false;
 

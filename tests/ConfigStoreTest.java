@@ -35,7 +35,7 @@ public final class ConfigStoreTest {
         assertEq(false, s.asyncShaders, "default asyncShaders");
         assertEq(-1, s.pipelineThreads, "default pipelineThreads");
         assertEq(false, s.threadPlacement, "default threadPlacement");
-        assertEq(true, s.introSkip, "default introSkip");
+        assertEq(false, s.introSkip, "default introSkip");
         assertEq(false, s.newGameIntroSkip, "default newGameIntroSkip");
         assertEq(false, s.perfBaseline, "default perfBaseline");
     }
@@ -51,6 +51,7 @@ public final class ConfigStoreTest {
                 + "vulkan_pipeline_creation_threads = 4 # threads\n"
                 + "bl_thread_placement = true\n"
                 + "bl_intro_skip = false\n"
+                 + "bl_intro_frameskip = true\n"
                 + "perf_baseline = true\n",
                 StandardCharsets.UTF_8);
 
@@ -62,6 +63,7 @@ public final class ConfigStoreTest {
         assertEq(4, s.pipelineThreads, "pipelineThreads");
         assertEq(true, s.threadPlacement, "threadPlacement");
         assertEq(false, s.introSkip, "introSkip");
+        assertEq(true, s.newGameIntroSkip, "newGameIntroSkip");
         assertEq(true, s.perfBaseline, "perfBaseline");
     }
 
@@ -117,6 +119,8 @@ public final class ConfigStoreTest {
         ConfigStore reloaded = ConfigStore.load(home);
         assertEq("full", reloaded.readbackResolve, "reloaded compat readback");
         assertEq(0, reloaded.pipelineThreads, "reloaded compat threads");
+        assertEq(false, reloaded.introSkip, "reloaded default introSkip");
+        assertEq(false, reloaded.newGameIntroSkip, "reloaded default newGameIntroSkip");
     }
 
     private static void testSavePreservesCommentsCustomKeysAndDeduplicates(File tmpRoot)
