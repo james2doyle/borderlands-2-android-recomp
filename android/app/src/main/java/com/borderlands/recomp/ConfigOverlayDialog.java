@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.util.TypedValue;
 import android.view.ContextThemeWrapper;
@@ -146,15 +147,31 @@ public final class ConfigOverlayDialog {
             public void onNothingSelected(AdapterView<?> p) {}
         });
 
-        panel.addView(swRbSwap);
-        panel.addView(swNoMsaa);
-        panel.addView(labeledRow(activity, "Readback resolve", spReadback));
-        panel.addView(swAsync);
-        panel.addView(labeledRow(activity, "Pipeline compile threads", spPipeThreads));
-        panel.addView(swThreads);
-        panel.addView(swIntro);
-        panel.addView(swNewGameIntro);
-        panel.addView(swPerf);
+        panel.addView(settingRow(activity, "Turnip R/B color swap fix",
+                "Swaps red and blue channels at presentation to correct Turnip colors. "
+                        + "Disable it if your driver already shows correct colors.", swRbSwap));
+        panel.addView(settingRow(activity, "Disable MSAA",
+                "Turns off multisample anti-aliasing to reduce GPU work; edges can look more jagged.",
+                swNoMsaa));
+        panel.addView(settingRow(activity, "Readback resolve",
+                "Controls GPU readback resolution: Fast is optimized, None skips it, "
+                        + "and Full uses the conservative path.", spReadback));
+        panel.addView(settingRow(activity, "Async shader compilation",
+                "Builds shaders in the background to reduce rendering stalls; "
+                        + "newly encountered effects may appear late.", swAsync));
+        panel.addView(settingRow(activity, "Pipeline compile threads",
+                "Sets the Vulkan pipeline compiler worker count. Auto chooses a count; "
+                        + "Sync compiles on the calling thread.", spPipeThreads));
+        panel.addView(settingRow(activity, "Helper threads on little cores",
+                "Moves selected lightweight helpers to efficiency cores; game, renderer, "
+                        + "streaming, and pipeline threads remain scheduler-managed.", swThreads));
+        panel.addView(settingRow(activity, "Skip startup intro movies",
+                "Skips startup logo movies so the game reaches the title screen sooner.", swIntro));
+        panel.addView(settingRow(activity, "Skip New Game intro movie",
+                "Skips the MegaIntro cinematic when starting a new game.", swNewGameIntro));
+        panel.addView(settingRow(activity, "Performance baseline logging",
+                "Writes periodic performance metrics to the runtime log for profiling; "
+                        + "leave it off during normal play.", swPerf));
 
         AlertDialog.Builder builder = new AlertDialog.Builder(
                 activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
@@ -249,12 +266,10 @@ public final class ConfigOverlayDialog {
         return tv;
     }
 
-    private static Switch makeSwitch(Context a, String label, boolean checked) {
+    private static Switch makeSwitch(Context a, String title, boolean checked) {
         Switch s = new Switch(a);
-        s.setText(label);
-        s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        s.setContentDescription(title);
         s.setChecked(checked);
-        s.setPadding(0, dp(a, 6), 0, dp(a, 6));
         return s;
     }
 
@@ -268,18 +283,33 @@ public final class ConfigOverlayDialog {
         return sp;
     }
 
-    private static View labeledRow(Context a, String label, View control) {
+    private static View settingRow(Context a, String title, String hint, View control) {
         LinearLayout row = new LinearLayout(a);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(a, 6), 0, dp(a, 6));
-        TextView tv = new TextView(a);
-        tv.setText(label);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+        row.setPadding(0, dp(a, 8), 0, dp(a, 8));
+
+        LinearLayout text = new LinearLayout(a);
+        text.setOrientation(LinearLayout.VERTICAL);
+        text.setPadding(0, 0, dp(a, 16), 0);
+        LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        tv.setLayoutParams(lp);
-        row.addView(tv);
+        text.setLayoutParams(textParams);
+
+        TextView titleView = new TextView(a);
+        titleView.setText(title);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        titleView.setTypeface(titleView.getTypeface(), Typeface.BOLD);
+        text.addView(titleView);
+
+        TextView hintView = new TextView(a);
+        hintView.setText(hint);
+        hintView.setTextColor(0xB3FFFFFF);
+        hintView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        hintView.setPadding(0, dp(a, 2), 0, 0);
+        text.addView(hintView);
+
+        row.addView(text);
         row.addView(control);
         return row;
     }
