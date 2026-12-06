@@ -145,15 +145,45 @@ public final class ConfigStore {
         File tmp = new File(homeDir, FILE_NAME + ".tmp");
         try (FileOutputStream out = new FileOutputStream(tmp)) {
             out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+            out.getFD().sync();
+        } catch (IOException e) {
+            tmp.delete();
+            throw e;
         }
-        if (!tmp.renameTo(file)) {
-            // Fallback for filesystems where renameTo does not overwrite an existing file.
-            file.delete();
-            if (!tmp.renameTo(file)) {
+        replaceFile(tmp, file, File::renameTo);
+    }
+
+    public interface RenameOp {
+        boolean rename(File from, File to);
+    }
+
+    public static void replaceFile(File tmp, File file, RenameOp renamer) throws IOException {
+        if (renamer.rename(tmp, file)) {
+            return;
+        }
+        // Fallback for filesystems where renameTo does not overwrite an existing file:
+        // move the existing target to a backup first so it can be restored if replacement fails.
+        File backup = new File(file.getParentFile(), file.getName() + ".bak");
+        backup.delete();
+        boolean backedUp = false;
+        if (file.exists()) {
+            backedUp = renamer.rename(file, backup);
+            if (!backedUp) {
                 tmp.delete();
                 throw new IOException("Could not replace " + file.getName());
             }
         }
+        if (renamer.rename(tmp, file)) {
+            if (backedUp) {
+                backup.delete();
+            }
+            return;
+        }
+        if (backedUp) {
+            renamer.rename(backup, file);
+        }
+        tmp.delete();
+        throw new IOException("Could not replace " + file.getName());
     }
 
     private void applyParsed(String key, String val) {

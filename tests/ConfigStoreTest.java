@@ -18,6 +18,9 @@ public final class ConfigStoreTest {
             testSaveCreatesHomeDir(tmpRoot);
             testSavePreservesCommentsCustomKeysAndDeduplicates(tmpRoot);
             testSaveOverwritesReadOnlyToml(tmpRoot);
+            testSaveLeavesNoTempOrBackupOnSuccess(tmpRoot);
+            testReplaceFileFallbackSucceedsWithoutArtifacts(tmpRoot);
+            testReplaceFileRestoresOriginalOnFallbackFailure(tmpRoot);
             System.out.println("ALL ConfigStoreTest CHECKS PASSED");
         } finally {
             deleteRecursive(tmpRoot);
@@ -157,6 +160,54 @@ public final class ConfigStoreTest {
 
         ConfigStore reloaded = ConfigStore.load(home);
         assertEq("none", reloaded.readbackResolve, "overwrote read-only toml");
+    }
+
+    private static void testSaveLeavesNoTempOrBackupOnSuccess(File tmpRoot) throws Exception {
+        File home = new File(tmpRoot, "clean");
+        ConfigStore s = new ConfigStore();
+        s.save(home);
+        assertTrue(new File(home, ConfigStore.FILE_NAME).isFile(), "toml exists");
+        assertTrue(!new File(home, ConfigStore.FILE_NAME + ".tmp").exists(), "no .tmp left");
+        assertTrue(!new File(home, ConfigStore.FILE_NAME + ".bak").exists(), "no .bak left");
+    }
+
+    private static void testReplaceFileFallbackSucceedsWithoutArtifacts(File tmpRoot) throws Exception {
+        File home = new File(tmpRoot, "fallback-ok");
+        home.mkdirs();
+        File target = new File(home, ConfigStore.FILE_NAME);
+        File tmp = new File(home, ConfigStore.FILE_NAME + ".tmp");
+        Files.writeString(target.toPath(), "old\n", StandardCharsets.UTF_8);
+        Files.writeString(tmp.toPath(), "new\n", StandardCharsets.UTF_8);
+
+        // Simulate a filesystem where renameTo fails if destination exists.
+        ConfigStore.replaceFile(tmp, target, (from, to) -> !to.exists() && from.renameTo(to));
+
+        assertEq("new\n", Files.readString(target.toPath(), StandardCharsets.UTF_8), "new content installed");
+        assertTrue(!tmp.exists(), "no .tmp left");
+        assertTrue(!new File(home, ConfigStore.FILE_NAME + ".bak").exists(), "no .bak left");
+    }
+
+    private static void testReplaceFileRestoresOriginalOnFallbackFailure(File tmpRoot) throws Exception {
+        File home = new File(tmpRoot, "fallback-fail");
+        home.mkdirs();
+        File target = new File(home, ConfigStore.FILE_NAME);
+        File tmp = new File(home, ConfigStore.FILE_NAME + ".tmp");
+        Files.writeString(target.toPath(), "original\n", StandardCharsets.UTF_8);
+        Files.writeString(tmp.toPath(), "new\n", StandardCharsets.UTF_8);
+
+        boolean threw = false;
+        try {
+            // Deny any rename from tmp, while allowing target <-> backup renames.
+            ConfigStore.replaceFile(tmp, target, (from, to) -> !from.equals(tmp) && from.renameTo(to));
+        } catch (java.io.IOException expected) {
+            threw = true;
+        }
+        assertTrue(threw, "replaceFile must throw on failure");
+        assertTrue(target.isFile(), "original file must be restored on failure");
+        assertEq("original\n", Files.readString(target.toPath(), StandardCharsets.UTF_8),
+                "original content preserved on failure");
+        assertTrue(!tmp.exists(), "no .tmp left after failure");
+        assertTrue(!new File(home, ConfigStore.FILE_NAME + ".bak").exists(), "no .bak left after failure");
     }
 
     private static void assertEq(Object expected, Object actual, String msg) {
