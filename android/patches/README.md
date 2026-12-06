@@ -240,6 +240,12 @@ for p in $(ls android/patches/*.patch | sort -V); do
 done
 ```
 
+`tools/check_patches.py` validates every patch structurally (trailing newline,
+hunk-header arithmetic, body-line prefixes, file headers, no CRLF) without
+needing an SDK tree. It runs in `.githooks/pre-commit` for staged patches and in
+CI for the whole set. It cannot check that context lines exist in the SDK — that
+needs the pinned tree, which is gitignored and requires a network fetch.
+
 There is no `29-*.patch`; the number is unused. `21a` applies cleanly directly
 after `20` and depends on no later patch. `21b` applies on either side of `21`;
 `sort -V` puts it before, which is what the verified chain uses.

@@ -29,6 +29,11 @@ jobs:
       - name: Publish guard
         run: sh scripts/check-publish.sh --all
 
+      - name: Validate SDK patch files
+        run: |
+          python3 -B tools/check_patches.py --selftest
+          python3 -B tools/check_patches.py
+
       - name: Validate TOML manifests and includes
         run: |
           python3 - <<'PY'
