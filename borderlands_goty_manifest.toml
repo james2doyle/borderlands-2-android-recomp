@@ -3022,6 +3022,11 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-12-05 v1.1.0 gameplay freeze: runtime MISSING_FUNC; simple accessor, no tail targets
+[entrypoint.functions.0x833549B0]
+name = "sub_833549B0"
+
+
 # Big manual session 050 MISSING_FUNC closure (2026-12-04)
 [entrypoint.functions.0x825345B0]
 name = "sub_825345B0"

@@ -23,6 +23,14 @@ Device `30c1f958` (`M2102K1AC` / `mars`, Adreno 660 + Mesa Turnip `git-b00479181
 older entries below mislabeled it Redmi Note 10 / Adreno 618). `run_test.sh`
 force-stops the app and clears logcat — never use mid-session.
 
+## 2026-12-05: v1.1.0 gameplay freeze — register 0x833549B0
+
+- **Evidence:** Odin3 PID 20739 showed a static/corrupt center band in `/tmp/opencode/v1.1-freeze-screen.png`. The final FPS report preceded `MISSING_FUNC 0x833549B0 lr=0x833CB4DC` at 20:07:38; subsequent logcat contained wait/watchdog probes but no further frames. The config had `bl_d3d9_ring_poll_yield` absent (therefore off), and no ADPF session was active. Evidence is preserved in `/tmp/opencode/v1.1-freeze-logcat.txt` and `/tmp/opencode/v1.1-freeze-borderlands.toml`.
+- **Change:** registered only the runtime-proven `0x833549B0` in `borderlands_goty_manifest.toml`; `register_closure.py --no-vtable --no-exec-class` found zero tail targets, and the body is `lwz 3, 1176(3); blr`. The other 53 unproven vtable slots were not imported.
+- **Checks:** codegen and Android build pass; `libmain.so` exports `sub_833549B0`; manifest TOML and 4,943 source assertions pass. Patched APK SHA-256 is `7d00a0b4137186b470cbc0564de8fd86c88151835c880b4411838438ce950c65`, installed on the Odin3.
+- **Smoke result:** `/tmp/opencode/gameplay-hud-20261205-833549B0/run_result.json` is `passed` with continuous PID 25898 through `gameplay_hud`; the screenshot visibly shows the first-person Windshear opening. No `FATAL`, `MISSING_FUNC`, `unregistered function`, or `VK_ERROR_DEVICE_LOST` matched. Log collection completed, the app was stopped, and the original TOML was restored exactly.
+- **Not checked:** the original later-game transition has not yet been replayed, so this is a candidate fix, not a confirmed freeze resolution.
+
 ## 2026-12-05: Simpsons-derived upload, ring-wait, and ADPF foundations
 
 - **Evidence/change:** `android/patches/38-vulkan-upload-memory-type.patch` selects expanded upload-buffer memory using `memory_requirements_expanded.memoryTypeBits`. `src/d3d9_poll_yield.cpp` now uses a bounded futex wait for GPU read-pointer progress under `bl_d3d9_ring_poll_yield`, with the old timed fallback; `src/ring_progress_wait_linux.h` uses relative futex timeouts. `android/patches/40-android-performance-hints.patch` adds default-off ADPF API/thread/lifecycle machinery and GPU-worker registration, but deliberately no frame-work reporting or Activity lifecycle call sites.
