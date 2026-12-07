@@ -1,0 +1,12 @@
+diff -ruN '--exclude=out' '--exclude=build' '--exclude=.git' a/src/audio/xma_decoder.cpp b/src/audio/xma_decoder.cpp
+--- a/src/audio/xma_decoder.cpp	2026-12-06 18:06:42.757525357 -0700
++++ b/src/audio/xma_decoder.cpp	2026-12-07 14:11:27.602133827 -0700
+@@ -34,7 +34,7 @@
+ }  // extern "C"
+ 
+ REXCVAR_DEFINE_BOOL(ffmpeg_verbose, false, "Audio", "Verbose FFmpeg output (debug and above)");
+-REXCVAR_DEFINE_BOOL(audio_xma_unknown_register_log, true, "Audio",
++REXCVAR_DEFINE_BOOL(audio_xma_unknown_register_log, false, "Audio",
+                     "Log writes to unknown XMA registers; disable to avoid hot-loop log floods");
+ REXCVAR_DEFINE_BOOL(audio_ffmpeg_simd, true, "Audio",
+                     "Diagnostico: false = el decodificador XMA de FFmpeg usa solo codigo C, sin "

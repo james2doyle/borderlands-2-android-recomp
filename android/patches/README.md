@@ -588,6 +588,13 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   `ConfigStore.java`; **Compatibility** keeps them off). Offline tests:
   `6455 passed, 0 failed`.
 
+## 58 Suppress XMA unknown-register debug log spam by default
+
+- `58-audio-xma-unknown-register-log-default-off.patch` — flips
+  `audio_xma_unknown_register_log` default from `true` to `false` in
+  `xma_decoder.cpp` to eliminate ~93% of runtime log volume (~81k lines per
+  combat session) and 5 MB log rotations every ~30 s.
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the
