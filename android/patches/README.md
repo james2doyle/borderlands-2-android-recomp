@@ -506,6 +506,18 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   `async_shader_compilation` remains default `false` (warm `cache_on` already
   precompiles in 0.22 s with `sync=0`).
 
+## 51 Budgeted texture eviction and pipeline-worker niceness
+
+- `51-vulkan-eviction-budget-and-worker-nice.patch` — implements Phase 6.1
+  (`gpu_texture_eviction_soft_budget=0`, `gpu_texture_eviction_hard_budget=32`,
+  hot-reload, via `eviction_budget.h` with current/previous-frame protection
+  and capped `[texture-eviction]` summary logs) and Phase 6.2
+  (`vulkan_pipeline_worker_nice=false`, init-only, Android `nice 10` on
+  `CreationThread` workers). Offline tests in `tests/tier_a_tests.cpp`:
+  `6140 passed, 0 failed`. Smoke-verified on `30c1f958` (`borderlands_103.log`,
+  `[pipeline-worker-nice] pipeline creation workers niced to 10`, clean
+  `MAIN MENU`, 0 `FATAL`/`DEVICE_LOST`). Defaults preserve legacy behavior.
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the

@@ -38,6 +38,7 @@
 #include "rex/platform/performance_hint.h"
 #include "rex/graphics/pipeline/shader/published_value.h"
 #include "rex/graphics/pipeline/shader/spirv_translation_snapshot.h"
+#include "rex/graphics/pipeline/texture/eviction_budget.h"
 #include "rex/graphics/vulkan/atalho_direct_eligibility.h"
 #include "rex/graphics/vulkan/pipeline_skip_policy.h"
 #include "rex/graphics/vulkan/rt_extent_align.h"
@@ -2746,6 +2747,88 @@ void TestPipelineSkipPolicy() {
   CHECK(!ShouldHoldIncompleteFrame(true, true, false, true, false));   // hold disabled
 }
 
+void TestTextureEvictionBudget() {
+  using rex::graphics::ComputeTextureEvictionBudget;
+  using rex::graphics::IsTextureProtectedFromEviction;
+  using rex::graphics::kTextureEvictionUnbounded;
+
+  constexpr uint64_t kSoftLimit = 400;
+  constexpr uint64_t kHardLimit = 800;
+  constexpr uint32_t kSoftBudget = 8;
+  constexpr uint32_t kHardBudget = 32;
+
+  // Legacy unbounded: a zero soft budget disables budgeting entirely,
+  // whatever the pressure (the cache loop's own break conditions and
+  // lifetime rule still apply, exactly as before).
+  CHECK_EQ(ComputeTextureEvictionBudget(0, kSoftLimit, kHardLimit, 0, kHardBudget),
+           kTextureEvictionUnbounded);
+  CHECK_EQ(ComputeTextureEvictionBudget(401, kSoftLimit, kHardLimit, 0, kHardBudget),
+           kTextureEvictionUnbounded);
+  CHECK_EQ(ComputeTextureEvictionBudget(100000, kSoftLimit, kHardLimit, 0, kHardBudget),
+           kTextureEvictionUnbounded);
+  CHECK_EQ(ComputeTextureEvictionBudget(100000, kSoftLimit, kHardLimit, 0, 0),
+           kTextureEvictionUnbounded);
+
+  // At or below the soft limit: no evictions this pass.
+  CHECK_EQ(ComputeTextureEvictionBudget(0, kSoftLimit, kHardLimit, kSoftBudget, kHardBudget),
+           uint64_t{0});
+  CHECK_EQ(ComputeTextureEvictionBudget(399, kSoftLimit, kHardLimit, kSoftBudget, kHardBudget),
+           uint64_t{0});
+  CHECK_EQ(ComputeTextureEvictionBudget(kSoftLimit, kSoftLimit, kHardLimit, kSoftBudget,
+                                        kHardBudget),
+           uint64_t{0});
+
+  // Between soft and hard (hard limit itself is not yet exceeded): the
+  // small steady-state soft budget.
+  CHECK_EQ(ComputeTextureEvictionBudget(401, kSoftLimit, kHardLimit, kSoftBudget, kHardBudget),
+           uint64_t{kSoftBudget});
+  CHECK_EQ(ComputeTextureEvictionBudget(600, kSoftLimit, kHardLimit, kSoftBudget, kHardBudget),
+           uint64_t{kSoftBudget});
+  CHECK_EQ(ComputeTextureEvictionBudget(kHardLimit, kSoftLimit, kHardLimit, kSoftBudget,
+                                        kHardBudget),
+           uint64_t{kSoftBudget});
+
+  // Above the hard limit: the larger emergency drain.
+  CHECK_EQ(ComputeTextureEvictionBudget(801, kSoftLimit, kHardLimit, kSoftBudget, kHardBudget),
+           uint64_t{kHardBudget});
+  CHECK_EQ(ComputeTextureEvictionBudget(100000, kSoftLimit, kHardLimit, kSoftBudget, kHardBudget),
+           uint64_t{kHardBudget});
+
+  // A zero hard budget falls back to the soft budget, and a hard budget
+  // smaller than the soft budget never shrinks the emergency drain.
+  CHECK_EQ(ComputeTextureEvictionBudget(801, kSoftLimit, kHardLimit, kSoftBudget, 0),
+           uint64_t{kSoftBudget});
+  CHECK_EQ(ComputeTextureEvictionBudget(801, kSoftLimit, kHardLimit, 100, kHardBudget),
+           uint64_t{100});
+
+  // Misconfigured limits (hard < soft): the hard check runs first, so
+  // pressure past the hard limit still gets the emergency drain.
+  CHECK_EQ(ComputeTextureEvictionBudget(900, 1000, kHardLimit, kSoftBudget, kHardBudget),
+           uint64_t{kHardBudget});
+
+  // Current/previous-frame protection.
+  CHECK(IsTextureProtectedFromEviction(5, 5));        // current frame
+  CHECK(IsTextureProtectedFromEviction(4, 5));        // previous frame
+  CHECK_EQ(IsTextureProtectedFromEviction(3, 5), false);  // older
+  CHECK_EQ(IsTextureProtectedFromEviction(0, 5), false);  // much older
+  // Usage ahead of the current clock is in-flight work the completion
+  // clock has not reached; it must not be retired either.
+  CHECK(IsTextureProtectedFromEviction(6, 5));
+
+  // current_frame == 0 has no previous frame and must not underflow-wrap:
+  // frame 0 itself is current (protected), frame 0 stays protected as
+  // the previous frame of frame 1, and unprotected from frame 2 on.
+  CHECK(IsTextureProtectedFromEviction(0, 0));
+  CHECK(IsTextureProtectedFromEviction(0, 1));
+  CHECK_EQ(IsTextureProtectedFromEviction(0, 2), false);
+  CHECK(IsTextureProtectedFromEviction(5, 0));  // ahead of clock 0
+
+  // Top of the range: previous-frame arithmetic must not wrap there either.
+  CHECK(IsTextureProtectedFromEviction(~uint64_t{0}, ~uint64_t{0}));
+  CHECK(IsTextureProtectedFromEviction(~uint64_t{0} - 1, ~uint64_t{0}));
+  CHECK_EQ(IsTextureProtectedFromEviction(0, ~uint64_t{0}), false);
+}
+
 }  // namespace
 
 int main() {
@@ -2781,6 +2864,7 @@ int main() {
   TestRenderTargetExtentAlign16();
   TestPerformanceHintFrameWorkHelpers();
   TestPipelineSkipPolicy();
+  TestTextureEvictionBudget();
 
   std::printf("%d passed, %d failed\n", g_passed, g_failed);
   return g_failed == 0 ? 0 : 1;

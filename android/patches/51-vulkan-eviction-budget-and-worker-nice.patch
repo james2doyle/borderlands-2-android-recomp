@@ -1,0 +1,269 @@
+diff -ruN a/include/rex/graphics/pipeline/texture/eviction_budget.h b/include/rex/graphics/pipeline/texture/eviction_budget.h
+--- a/include/rex/graphics/pipeline/texture/eviction_budget.h	1969-12-31 16:00:00.000000000 -0800
++++ b/include/rex/graphics/pipeline/texture/eviction_budget.h	2026-12-07 11:45:21.937623171 -0700
+@@ -0,0 +1,89 @@
++#pragma once
++// rex-free budgeted texture eviction policy (Phase 6.1).
++//
++// TextureCache::CompletedSubmissionUpdated historically ran an unbounded
++// pressure loop: while host texture memory was over the soft limit (or the
++// hard limit, ignoring lifetime), it destroyed least-recently-used textures
++// until the pressure cleared, all in one submission-completion call. A
++// streaming burst could therefore turn into a long allocation/destruction
++// spike on the command thread.
++//
++// ComputeTextureEvictionBudget caps how many textures a single
++// submission-completion pass may evict:
++//   soft_budget == 0          -> kTextureEvictionUnbounded (legacy loop)
++//   current <= soft_limit     -> 0 (nothing to reclaim this pass)
++//   soft_limit < current
++//     <= hard_limit           -> soft_budget (small steady-state budget)
++//   current > hard_limit      -> hard_budget (larger emergency drain; a
++//                                hard_budget of 0, or one smaller than
++//                                soft_budget, falls back to soft_budget so
++//                                the emergency drain is never smaller)
++// The hard check runs first, so a current inflated past both limits uses
++// the emergency drain even if the limits are misconfigured (hard < soft).
++// Limit comparisons are strict (`>` exceeded, `<=` at limit), matching the
++// cache loop's `total > hard` / `total <= soft` break conditions.
++//
++// The budget is a snapshot computed once per CompletedSubmissionUpdated
++// call from the entry memory total; it does not shrink as evictions proceed.
++//
++// IsTextureProtectedFromEviction protects textures used in the current or
++// previous frame/submission on the caller's monotonic clock (the cache
++// passes submission indices, with the latest completed submission as
++// current_frame): last_usage == current_frame or current_frame - 1. A
++// last-usage stamp ahead of current_frame (in-flight, not yet completed
++// work on that clock) is protected as well. current_frame == 0 has no
++// previous frame; the comparison is written so it cannot underflow-wrap
++// into protecting arbitrary stamps. GPU-completion retirement (never
++// evicting a texture whose last usage is past the completed submission)
++// remains the caller's existing safety check and is unchanged.
++//
++// Baseline: with soft_budget == 0 the caller keeps the legacy unbounded
++// loop and does not apply the protection predicate, preserving prior
++// behaviour exactly. This header deliberately has no ReXGlue/Vulkan types
++// so the policy can be unit-tested offline (tests/tier_a_tests.cpp).
++
++#include <cstdint>
++#include <limits>
++
++namespace rex::graphics {
++
++// Sentinel returned when eviction is unbounded for this pass (legacy
++// behaviour, selected by a zero soft budget).
++inline constexpr uint64_t kTextureEvictionUnbounded =
++    std::numeric_limits<uint64_t>::max();
++
++// Maximum number of textures to evict in one submission-completion pass.
++// See the file comment for the soft/hard/legacy cases.
++inline uint64_t ComputeTextureEvictionBudget(uint64_t current_bytes,
++                                             uint64_t soft_limit_bytes,
++                                             uint64_t hard_limit_bytes,
++                                             uint32_t soft_budget,
++                                             uint32_t hard_budget) {
++  if (soft_budget == 0) {
++    return kTextureEvictionUnbounded;
++  }
++  if (current_bytes > hard_limit_bytes) {
++    // Emergency drain: honour the hard budget, but never let it shrink
++    // below the soft budget (0 hard budget means "use the soft budget").
++    return hard_budget > soft_budget ? uint64_t{hard_budget} : uint64_t{soft_budget};
++  }
++  if (current_bytes > soft_limit_bytes) {
++    return uint64_t{soft_budget};
++  }
++  return 0;
++}
++
++// True when a texture last used at last_usage_frame must not be evicted
++// yet: it was used in current_frame or in the previous frame
++// (current_frame - 1), or its usage stamp is ahead of current_frame
++// (in-flight work the completion clock has not reached). Safe for
++// current_frame == 0 (no previous frame exists; no wrap-around).
++inline bool IsTextureProtectedFromEviction(uint64_t last_usage_frame,
++                                           uint64_t current_frame) {
++  if (last_usage_frame >= current_frame) {
++    return true;
++  }
++  return current_frame != 0 && last_usage_frame == current_frame - 1;
++}
++
++}  // namespace rex::graphics
+diff -ruN a/src/graphics/pipeline/texture/cache.cpp b/src/graphics/pipeline/texture/cache.cpp
+--- a/src/graphics/pipeline/texture/cache.cpp	2026-12-07 11:45:21.933244565 -0700
++++ b/src/graphics/pipeline/texture/cache.cpp	2026-12-07 11:45:21.935344571 -0700
+@@ -10,6 +10,7 @@
+  */
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cstdint>
+ #include <cstdio>
+ #include <string>
+@@ -22,6 +23,7 @@
+ #include <rex/dbg.h>
+ #include <rex/graphics/flags.h>
+ #include <rex/graphics/pipeline/texture/cache.h>
++#include <rex/graphics/pipeline/texture/eviction_budget.h>
+ #include <rex/graphics/pipeline/texture/info.h>
+ #include <rex/graphics/pipeline/texture/util.h>
+ #include <rex/graphics/register_file.h>
+@@ -86,6 +88,22 @@
+                      "Soft texture cache memory limit lifetime (seconds)")
+     .range(1, 3600);
+ 
++// Phase 6.1 budgeted texture eviction. The soft budget defaults to 0, the
++// legacy unbounded per-submission eviction loop; a positive value caps
++// evictions per completed submission while over the soft limit. The hard
++// budget is the larger emergency drain while over the hard limit.
++REXCVAR_DEFINE_INT32(gpu_texture_eviction_soft_budget, 0, "GPU",
++                     "Max textures evicted per completed submission while over the soft "
++                     "texture cache memory limit (0 = legacy unbounded eviction)")
++    .range(0, 4096)
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
++REXCVAR_DEFINE_INT32(gpu_texture_eviction_hard_budget, 32, "GPU",
++                     "Emergency per-submission texture eviction budget while over the hard "
++                     "texture cache memory limit (0 = use gpu_texture_eviction_soft_budget)")
++    .range(0, 4096)
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
+ REXCVAR_DEFINE_BOOL(gpu_3d_to_2d_texture, true, "GPU",
+                     "Sample problematic 3D textures through 2D-compatible wrappers")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+@@ -312,6 +330,31 @@
+   uint32_t limit_hard_mb =
+       REXCVAR_GET(texture_cache_memory_limit_hard) + limit_scaled_resolve_add_mb;
+   uint32_t limit_soft_lifetime = REXCVAR_GET(texture_cache_memory_limit_soft_lifetime) * 1000;
++
++  // Phase 6.1 budgeted eviction: gpu_texture_eviction_soft_budget == 0
++  // (the default) keeps the legacy unbounded loop below; a positive
++  // budget caps evictions per completed submission, with the larger hard
++  // budget as the emergency drain while over the hard limit. The budget
++  // is a snapshot computed once from the entry memory total. Retirement
++  // still waits for GPU completion (the
++  // last_usage_submission_index() > completed_submission_index check
++  // below); in budgeted mode, textures used in the current or previous
++  // submission are additionally protected from eviction.
++  const uint32_t eviction_soft_budget =
++      uint32_t(std::max(INT32_C(0), REXCVAR_GET(gpu_texture_eviction_soft_budget)));
++  const uint32_t eviction_hard_budget =
++      uint32_t(std::max(INT32_C(0), REXCVAR_GET(gpu_texture_eviction_hard_budget)));
++  const bool eviction_budgeted = eviction_soft_budget > 0;
++  const uint64_t eviction_soft_limit_bytes = uint64_t{limit_soft_mb} << 20;
++  const uint64_t eviction_hard_limit_bytes = uint64_t{limit_hard_mb} << 20;
++  const uint64_t eviction_budget = ComputeTextureEvictionBudget(
++      textures_total_host_memory_usage_, eviction_soft_limit_bytes,
++      eviction_hard_limit_bytes, eviction_soft_budget, eviction_hard_budget);
++  const bool hard_limit_exceeded_at_entry =
++      textures_total_host_memory_usage_ > eviction_hard_limit_bytes;
++  uint64_t evicted_count = 0;
++  uint64_t evicted_bytes = 0;
++
+   bool destroyed_any = false;
+   while (texture_used_first_ != nullptr) {
+     uint64_t total_host_memory_usage_mb =
+@@ -320,10 +363,18 @@
+     if (total_host_memory_usage_mb <= limit_soft_mb && !limit_hard_exceeded) {
+       break;
+     }
++    if (eviction_budgeted && evicted_count >= eviction_budget) {
++      break;
++    }
+     Texture* texture = texture_used_first_;
+     if (texture->last_usage_submission_index() > completed_submission_index) {
+       break;
+     }
++    if (eviction_budgeted &&
++        IsTextureProtectedFromEviction(texture->last_usage_submission_index(),
++                                       completed_submission_index)) {
++      break;
++    }
+     if (!limit_hard_exceeded && (texture->last_usage_time() + limit_soft_lifetime) > current_time) {
+       break;
+     }
+@@ -341,6 +392,8 @@
+     perf_baseline.Add(rex::core::PerformanceMetric::kTextureEvictions);
+     perf_baseline.Add(rex::core::PerformanceMetric::kTextureEvictedBytes,
+                       texture->GetHostMemoryUsage());
++    ++evicted_count;
++    evicted_bytes += texture->GetHostMemoryUsage();
+     auto found_texture_it = textures_.find(texture->key());
+     assert_true(found_texture_it != textures_.end());
+     if (found_texture_it != textures_.end()) {
+@@ -351,6 +404,19 @@
+   }
+   if (destroyed_any) {
+     COUNT_profile_set("gpu/texture_cache/textures", textures_.size());
++    // Bounded eviction summary (first 32 batches only) so the per-submission
++    // completion path cannot spam the log during streaming bursts.
++    static std::atomic<uint32_t> eviction_log_count{0};
++    if (eviction_log_count.fetch_add(1, std::memory_order_relaxed) < 32) {
++      REXGPU_INFO(
++          "[texture-eviction] count={} bytes_reclaimed={} reason={} budget={} "
++          "budgeted={} total_bytes={} soft_limit_bytes={} hard_limit_bytes={}",
++          evicted_count, evicted_bytes,
++          hard_limit_exceeded_at_entry ? "hard-limit" : "soft-limit",
++          eviction_budgeted ? std::to_string(eviction_budget) : std::string("unbounded"),
++          eviction_budgeted ? "true" : "false", textures_total_host_memory_usage_,
++          eviction_soft_limit_bytes, eviction_hard_limit_bytes);
++    }
+   }
+ }
+ 
+diff -ruN a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
+--- a/src/graphics/vulkan/pipeline_cache.cpp	2026-12-07 11:45:21.934253817 -0700
++++ b/src/graphics/vulkan/pipeline_cache.cpp	2026-12-07 11:45:21.936340187 -0700
+@@ -58,6 +58,10 @@
+ #include <rex/ui/vulkan/pipeline_cache_storage.h>
+ #include <rex/ui/vulkan/util.h>
+ 
++#ifdef __ANDROID__
++#include <sys/resource.h>
++#endif
++
+ #if REX_PLATFORM_SWITCH
+ #include "../../core/threading_switch.h"
+ #endif
+@@ -81,6 +85,12 @@
+     .range(-1, 32)
+     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+ 
++REXCVAR_DEFINE_BOOL(vulkan_pipeline_worker_nice, false, "GPU/Vulkan",
++                    "Android only: nice(10) the Vulkan pipeline creation worker threads so "
++                    "background precompilation yields to rendering and audio (applied when a "
++                    "worker thread starts)")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++
+ REXCVAR_DEFINE_BOOL(vulkan_pipeline_pressure_log, false, "GPU/Vulkan",
+                     "Log a bounded sample of Vulkan pipeline queue depth and compile latency")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+@@ -4792,6 +4802,26 @@
+ }
+ 
+ void VulkanPipelineCache::CreationThread(size_t thread_index) {
++#ifdef __ANDROID__
++  // Phase 6.2: optionally deprioritise background pipeline compilation so
++  // it yields to the GPU command/render thread and audio. Workers only;
++  // GPU/render priority is never raised. setpriority(PRIO_PROCESS, 0, ...)
++  // applies to the calling thread on Android/Linux. Default off preserves
++  // the prior scheduling for A/B.
++  if (REXCVAR_GET(vulkan_pipeline_worker_nice)) {
++    if (setpriority(PRIO_PROCESS, 0, 10) == 0) {
++      static std::atomic<bool> worker_nice_logged{false};
++      if (!worker_nice_logged.exchange(true, std::memory_order_relaxed)) {
++        REXGPU_INFO("[pipeline-worker-nice] pipeline creation workers niced to 10");
++      }
++    } else {
++      static std::atomic<bool> worker_nice_warned{false};
++      if (!worker_nice_warned.exchange(true, std::memory_order_relaxed)) {
++        REXGPU_WARN("[pipeline-worker-nice] setpriority(10) failed for a pipeline worker");
++      }
++    }
++  }
++#endif
+ #if REX_PLATFORM_SWITCH
+   // Bulk work: with the guest in the time-sliced band (see xthread.cpp), not at
+   // the presenter's cooperative priority, where a long compile would hold the
