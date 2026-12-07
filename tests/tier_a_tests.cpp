@@ -36,6 +36,7 @@
 #include "ring_progress_wait_linux.h"
 #endif
 #include "rex/graphics/pipeline/shader/published_value.h"
+#include "rex/graphics/pipeline/shader/spirv_translation_snapshot.h"
 #include "rex/graphics/vulkan/transfer_guest_pass.h"
 #include "rex/graphics/vulkan/transfer_load_coverage.h"
 #include "rex/ui/vulkan/pipeline_cache_storage.h"
@@ -175,6 +176,180 @@ void TestPublishedShaderSnapshot() {
   failed_publication.Publish(TranslationSnapshot{});
   CHECK_EQ(static_cast<uint8_t>(failed_publication.Load()->status),
            static_cast<uint8_t>(Status::kFailed));
+}
+
+void TestSpirvTranslationSnapshotPublication() {
+  // Mirror of the fields consolidated into the production snapshots
+  // (SpirvShader::BindingsSnapshot + VulkanTranslation::TranslationSnapshot).
+  // The concrete SpirvShader/VulkanShader types pull in Vulkan/SPIR-V SDK
+  // headers that cannot build in this offline harness, so - like
+  // TestPublishedShaderSnapshot above - this exercises the exact production
+  // publication holder (SpirvTranslationSnapshotPublication) that
+  // SpirvShader/VulkanShader readers and writers go through, with encoded
+  // binding records standing in for the bitfield structs.
+  struct Snapshot {
+    bool valid = false;
+    uint32_t error_count = 0;
+    std::vector<uint8_t> spirv_binary;
+    std::vector<uint32_t> texture_bindings;
+    std::vector<uint32_t> sampler_bindings;
+    uint32_t used_texture_mask = 0;
+    uint64_t texture_layout_uid = 0;
+    uint64_t sampler_layout_uid = 0;
+    bool shader_module_prepared = false;
+    uint64_t shader_module = 0;
+  };
+  using Publication = rex::graphics::SpirvTranslationSnapshotPublication<Snapshot>;
+
+  auto MakeSnapshot = [](uint64_t tag) {
+    Snapshot snapshot;
+    snapshot.valid = true;
+    snapshot.spirv_binary = {uint8_t(tag & 0xFF), uint8_t((tag >> 8) & 0xFF), 0x03, 0x02};
+    snapshot.texture_bindings = {uint32_t(tag)};
+    snapshot.sampler_bindings = {uint32_t(tag ^ 0x5A5Au)};
+    snapshot.used_texture_mask = 0x100u | uint32_t(tag);
+    snapshot.texture_layout_uid = tag;
+    snapshot.sampler_layout_uid = tag + 1000;
+    snapshot.shader_module_prepared = true;
+    snapshot.shader_module = tag + 2000;
+    return snapshot;
+  };
+  auto IsConsistentWithTag = [](const Snapshot& snapshot, uint64_t tag) {
+    return snapshot.valid && snapshot.error_count == 0 && snapshot.spirv_binary.size() == 4 &&
+           snapshot.spirv_binary[0] == uint8_t(tag & 0xFF) &&
+           snapshot.spirv_binary[1] == uint8_t((tag >> 8) & 0xFF) &&
+           snapshot.texture_bindings.size() == 1 && snapshot.texture_bindings[0] == tag &&
+           snapshot.sampler_bindings.size() == 1 &&
+           snapshot.sampler_bindings[0] == uint32_t(tag ^ 0x5A5Au) &&
+           snapshot.used_texture_mask == (0x100u | uint32_t(tag)) &&
+           snapshot.texture_layout_uid == tag && snapshot.sampler_layout_uid == tag + 1000 &&
+           snapshot.shader_module_prepared && snapshot.shader_module == tag + 2000;
+  };
+  // The reader-side defaulting production getters apply when no snapshot is
+  // ready: empty bindings/binary, zero mask and layout UIDs, not valid.
+  auto ReaderSeesDefaults = [](Publication& publication) {
+    const Snapshot* snapshot = publication.ReadyValueOrNull();
+    return snapshot == nullptr;
+  };
+
+  // Unpublished: pending, not terminal, readers get empty/default state.
+  {
+    Publication publication;
+    CHECK(publication.IsPending());
+    CHECK(!publication.IsReady());
+    CHECK(!publication.IsFailed());
+    CHECK(!publication.IsTerminal());
+    CHECK(ReaderSeesDefaults(publication));
+    CHECK(publication.Load()->value == std::nullopt);
+  }
+
+  // Concurrent publication rounds: the writer builds the snapshot privately
+  // field by field (yielding between fields, as a translator/worker would)
+  // and publishes once. The reader must only ever observe the pending state
+  // or the complete, tag-consistent snapshot - never a ready-but-partial
+  // one (valid with empty SPIR-V/bindings, bindings without layout UIDs,
+  // a binary without its shader module, and so on).
+  for (uint64_t round = 1; round <= 100; ++round) {
+    Publication publication;
+    std::atomic<bool> stop_reader{false};
+    std::atomic<bool> saw_partial_ready{false};
+    std::atomic<bool> saw_ready{false};
+    std::thread reader([&] {
+      while (!stop_reader.load(std::memory_order_acquire)) {
+        if (const Snapshot* snapshot = publication.ReadyValueOrNull()) {
+          saw_ready.store(true, std::memory_order_release);
+          if (!IsConsistentWithTag(*snapshot, round)) {
+            saw_partial_ready.store(true, std::memory_order_release);
+          }
+        } else if (publication.IsFailed()) {
+          saw_partial_ready.store(true, std::memory_order_release);
+        }
+      }
+    });
+
+    Snapshot private_result;
+    private_result.valid = true;
+    std::this_thread::yield();
+    private_result.spirv_binary = {uint8_t(round & 0xFF), uint8_t((round >> 8) & 0xFF), 0x03,
+                                   0x02};
+    std::this_thread::yield();
+    private_result.texture_bindings = {uint32_t(round)};
+    private_result.sampler_bindings = {uint32_t(round ^ 0x5A5Au)};
+    private_result.used_texture_mask = 0x100u | uint32_t(round);
+    std::this_thread::yield();
+    private_result.texture_layout_uid = round;
+    private_result.sampler_layout_uid = round + 1000;
+    private_result.shader_module_prepared = true;
+    private_result.shader_module = round + 2000;
+    CHECK(ReaderSeesDefaults(publication));
+    publication.Publish(std::move(private_result));
+
+    while (!saw_ready.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    stop_reader.store(true, std::memory_order_release);
+    reader.join();
+
+    CHECK(!saw_partial_ready.load(std::memory_order_acquire));
+    CHECK(saw_ready.load(std::memory_order_acquire));
+    CHECK(publication.IsReady());
+    CHECK(publication.IsTerminal());
+    const Snapshot* ready = publication.ReadyValueOrNull();
+    CHECK(ready != nullptr);
+    CHECK(IsConsistentWithTag(*ready, round));
+  }
+
+  // Failed translation: terminal failed snapshot with default/empty reader
+  // state, and publication attempts afterwards cannot revive it.
+  {
+    Publication publication;
+    std::atomic<bool> saw_ready{false};
+    std::atomic<bool> saw_failed{false};
+    std::atomic<bool> stop_reader{false};
+    std::thread reader([&] {
+      while (!stop_reader.load(std::memory_order_acquire)) {
+        if (publication.ReadyValueOrNull()) {
+          saw_ready.store(true, std::memory_order_release);
+        }
+        if (publication.IsFailed()) {
+          saw_failed.store(true, std::memory_order_release);
+        }
+      }
+    });
+    publication.Fail();
+    while (!saw_failed.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    stop_reader.store(true, std::memory_order_release);
+    reader.join();
+
+    CHECK(!saw_ready.load(std::memory_order_acquire));
+    CHECK(saw_failed.load(std::memory_order_acquire));
+    CHECK(publication.IsFailed());
+    CHECK(!publication.IsPending());
+    CHECK(publication.IsTerminal());
+    CHECK(ReaderSeesDefaults(publication));
+
+    publication.Publish(MakeSnapshot(7));
+    CHECK(publication.IsFailed());
+    CHECK(ReaderSeesDefaults(publication));
+    publication.Fail();
+    CHECK(publication.IsFailed());
+  }
+
+  // Ready wins over a later failure: the published snapshot is immutable.
+  {
+    Publication publication;
+    publication.Publish(MakeSnapshot(42));
+    publication.Fail();
+    const Snapshot* ready = publication.ReadyValueOrNull();
+    CHECK(ready != nullptr);
+    CHECK(IsConsistentWithTag(*ready, 42));
+    publication.Publish(MakeSnapshot(43));
+    ready = publication.ReadyValueOrNull();
+    CHECK(ready != nullptr);
+    CHECK(IsConsistentWithTag(*ready, 42));
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1855,6 +2030,7 @@ void TestTransferGuestPassEligibility() {
 
 int main() {
   TestPublishedShaderSnapshot();
+  TestSpirvTranslationSnapshotPublication();
   TestTrimGuestPath();
   TestContainsCI();
   TestEndsWithCI();

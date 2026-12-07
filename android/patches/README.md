@@ -427,6 +427,19 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   render targets. Screened neutral on `30c1f958` `MAIN MENU` (2026-12-07); the
   default remains false. See `docs/VALIDATION.md`.
 
+## 44 transfer guest-pass merging
+
+- `44-vulkan-transfer-merge-guest-pass.patch` — adds
+  `gpu_transfer_merge_guest_pass` (default false) so eligible ownership
+  transfers run inside the upcoming guest render pass instead of a separate
+  single-attachment transfer pass, with guest-pass-compatible transfer
+  pipelines and a `gpu_cronometro` merged-pass counter (offline tests in
+  `tests/tier_a_tests.cpp`: `5071 passed, 0 failed`). Screened neutral on
+  `30c1f958` `MAIN MENU` (2026-12-07): merged `37.0 / 49.0` transfer
+  passes/frame (75.5%) with clean `MAIN MENU` and 0 `FATAL`/`DEVICE_LOST`,
+  but `transferencias` remained neutral; the default remains false. See
+  `docs/VALIDATION.md`.
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the

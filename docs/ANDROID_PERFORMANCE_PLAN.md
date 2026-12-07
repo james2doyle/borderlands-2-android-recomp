@@ -1,22 +1,11 @@
 # Android Borderlands 2 Performance Improvement Plan
 
-- **Status:** Phase 0 complete; the 2026-11-26 MAIN MENU profile identifies generated guest/runtime CPU as the primary current bottleneck. Phase 1.2 remains default-off after a rejected ABBA and an inconclusive reliability smoke. The adaptive D3D9 ring-poll backoff is enabled by default for CPU efficiency after matched profiles showed a 39.9% app-CPU reduction and neutral cadence; it is not an FPS improvement. The every-wait `bl_workqueue_kick` pre-signal is a large CPU regression: disabling it removes the work-queue thread from the hot table and improves gameplay-HUD mean frame, command CPU, and worst frame. A 2026-11-27 four-pair confirmation measured −9.50%, −16.93%, and −19.24% median deltas, and the no-kick default is promoted to false on 2026-11-27. The query-poll backoff is rejected. The 2026-11-27 ThinLTO and
-`armv8.2-a+dotprod+fp16+rcpc` target screens are both null on MAIN MENU and not
-promoted. The zero-timeout fence-poll screen shows no reproducible MAIN MENU win; its 4-pair
-gameplay follow-up was inconclusive, and it is not promoted.
-The Bink validation passed 4/4 with vision-checked movie frames. The no-kick work-queue default is promoted. The focused same-build menu A/B confirms the new
-default: app CPU −41.3% median, FPS +26.0%, mean frame −20.4%, command CPU −39.2%. The ring gate
-is default-on for CPU efficiency, not an FPS improvement. Save/load is
-validated by the vision-checked HUD frames (see the 2026-11-26 correction in
-[VALIDATION.md](VALIDATION.md)); the earlier D3D9 query-completion stall and unlocated spin
-function were a screen-classifier false positive:
-The 2026-11-26 load run reached the Claptrap's Place gameplay HUD (`+90` health, `LV 01`, `7/37`
-ammo, minimap, objective, crosshair). The screen classifier had labeled the dark gameplay frame
-`unknown` and the Windshear loading card `title`. `hud_ready` is absent from both the app log and
-the filtered logcat, so the screenshots are the gameplay evidence; the save-file I/O is separate.
-The load profile is a gameplay/loading CPU profile, not a stall report. The save menu opened and
-the save file was touched; the transition to the HUD completed.
-- **Date:** 2026-11-26
+- **Status:** CPU busy-waits promoted (`bl_workqueue_kick=false`,
+  `bl_d3d9_ring_poll_yield=true`) and warm pipeline cache promoted
+  (`11.33 s → 0.22 s`); the current limiter is GPU frame time
+  (~34.3 ms/frame with `gpu_atalho_resolve=true`, ~60–62 ms/frame with
+  `gpu_atalho_resolve=false`).
+- **Date:** 2026-12-07
 - **Target:** Android arm64 Borderlands 2 on the local ReXGlue 0.10.0 Android fork.
 - **Reference device:** `30c1f958` (`M2102K1AC` / `mars`, Adreno 660, Mesa Turnip `git-b00479181d`). Campaigns use whichever device is currently connected, but its serial, model, GPU, and driver identity must be recorded and must not change within a campaign.
 
@@ -57,6 +46,20 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
    unavailable.
 4. **Keep caches focused on boot and first-use cost.** Phase 2 remains the boot/pipeline priority, but a warm cache cannot fix the measured steady-state guest CPU saturation by itself.
 5. **Retain memory and thermal guardrails.** Reject changes that grow PSS/GPU allocation, thread count, or sustained skin temperature materially; do not trade stability for a small CPU win.
+
+### Remaining work by ROI
+
+| Priority | Next task |
+|---|---|
+| Highest | Atalho direct-to-texture `imageStore` (Candidate 3) — est. 0.5–1.5 ms/frame, Medium effort/risk. |
+| High | Finish async shader compilation (Phase 2.5–2.6) — eliminates first-use GPU-thread compile stutters, Medium effort/risk. |
+| Closed (2026-12-07) | Verify `EXT_shader_stencil_export` on device (Candidate 5) — already enabled (`* VK_EXT_shader_stencil_export` in `borderlands_089.log` on `30c1f958`); single-draw export path is active. |
+| Medium | Adreno 16-px RT alignment padding (Phase 12.1) — 4 confirmed non-16-aligned 4× MSAA targets (`360×1824`, `680×968`, `440×1496`, `200×3280`), Low effort/risk. |
+| Medium | Stencil `DONT_CARE` on non-stencil pass epochs (Candidate 4) — est. 0.3–1.5 ms/frame of `desenho`, Medium effort/risk. |
+| Medium | ADPF / thermal guard wiring (Phase 6.5) — sustained-session stability, Low–Med effort / Low risk. |
+| Low–Med | Budgeted texture eviction + worker niceness (Phase 6.1–6.2) — smoother streaming / less background jitter, Low effort/risk. |
+| Low | Cache compaction & safe-start recovery (Phase 2.7) — boot resilience / disk hygiene, Medium effort / Low risk. |
+| Low | Gameplay/combat PGO profile (Phase 5.2) — speculative CPU win (MAIN MENU PGO was null), Medium effort / Low risk. |
 
 ### Immediate work items
 
@@ -894,6 +897,7 @@ Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T
 - [x] `vulkan_max_frames_in_flight=2` rejected on CONTINUE 2026-12-06: mean frame +8.79%, command CPU +5.42%, worst window +19.45%; keep default 1. Corrected evidence shows a D3D9 ring/query thread, not a stale movie clock; next work must reduce the measured drawing/transfer GPU cost rather than add queueing.
 - [x] Exact transfer render-pass reuse screened on CONTINUE 2026-12-06 (`android/patches/42-vulkan-transfer-render-pass-reuse.patch`): 8/8 valid runs and real activation, but mean frame +1.62%, command CPU +0.03%, worst window +0.85% paired medians. Correctness/images pass; no cadence or GPU-time win is claimed, so `gpu_transfer_reuse_render_pass=false` remains the default. See [VALIDATION.md](VALIDATION.md#2026-12-06-exact-transfer-render-pass-reuse-stays-default-off).
 - [x] Transfer `LOAD_OP_DONT_CARE` + tight `renderArea` screened on `30c1f958` `MAIN MENU` 2026-12-07 (`gpu_transfer_load_dont_care`, patch `android/patches/43-vulkan-transfer-load-dont-care.patch`, `gpu_cronometro` pass/coverage counters, `5053 passed, 0 failed` in `tests/tier_a_tests.cpp`): `47.0 / 49.0` transfer passes/frame activated `LOAD_OP_DONT_CARE` + tight `renderArea`, clean `MAIN MENU`, 0 `FATAL`/`DEVICE_LOST`, but `transferencias` neutral (`12.4–14.8 ms` T vs `12.8–13.0 ms` C; total GPU `59.1–66.9 ms` T vs `61.3–62.1 ms` C). Default remains `false`.
+- [x] Transfer guest-pass merging screened on `30c1f958` `MAIN MENU` 2026-12-07 (`gpu_transfer_merge_guest_pass`, patch `android/patches/44-vulkan-transfer-merge-guest-pass.patch`, `5071 passed, 0 failed` in `tests/tier_a_tests.cpp`): `borderlands_088.log` T1 vs `borderlands_089.log` C1 merged `37.0 / 49.0` transfer passes/frame (75.5%) into the upcoming guest render pass with clean `MAIN MENU` and 0 `FATAL`/`DEVICE_LOST`, but `transferencias` remained neutral (`12.8–13.1 ms` T vs `12.6–13.1 ms` C; total GPU `61.1–62.0 ms` T vs `59.5–62.4 ms` C), confirming the ~12.9 ms cost is transfer-shader memory bandwidth rather than TBDR pass setup/reload. Default remains `false`.
 - [x] Adreno 16-pixel alignment inventory completed 2026-12-07: the `[rt-align]` creation probe confirmed 4 non-16-aligned 4× MSAA render targets on `MAIN MENU` (`360×1824`, `680×968`, `440×1496` depth `fmt=0`, and `200×3280` color `fmt=5`), checking off the first two inventory items in Section 12.1; padding/clamping remain open.
 - [x] Save/load gate closed 2026-11-26: the load reaches the Claptrap's Place gameplay HUD
       (vision-verified `+90`, `LV 01`, `7/37`, minimap, objective). The earlier D3D9

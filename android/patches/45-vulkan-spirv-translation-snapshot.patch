@@ -1,0 +1,640 @@
+diff -ruN '--exclude=out' '--exclude=build' a/include/rex/graphics/pipeline/shader/spirv.h b/include/rex/graphics/pipeline/shader/spirv.h
+--- a/include/rex/graphics/pipeline/shader/spirv.h	2026-12-04 18:31:29.287080251 -0700
++++ b/include/rex/graphics/pipeline/shader/spirv.h	2026-12-07 08:59:07.749205396 -0700
+@@ -11,9 +11,12 @@
+  */
+ 
+ #include <atomic>
++#include <optional>
++#include <utility>
+ #include <vector>
+ 
+ #include <rex/graphics/pipeline/shader/shader.h>
++#include <rex/graphics/pipeline/shader/spirv_translation_snapshot.h>
+ #include <rex/graphics/pipeline/shader/spirv_translator.h>
+ #include <rex/graphics/xenos.h>
+ 
+@@ -21,31 +24,12 @@
+ 
+ class SpirvShader : public Shader {
+  public:
+-  class SpirvTranslation : public Translation {
+-   public:
+-    explicit SpirvTranslation(SpirvShader& shader, uint64_t modification)
+-        : Translation(shader, modification) {}
+-  };
+-
+-  explicit SpirvShader(xenos::ShaderType shader_type, uint64_t ucode_data_hash,
+-                       const uint32_t* ucode_dwords, size_t ucode_dword_count,
+-                       std::endian ucode_source_endian = std::endian::big);
+-
+-  // Resource bindings are gathered after the successful translation of any
+-  // modification for simplicity of translation (and they don't depend on
+-  // modification bits).
+-
+   struct TextureBinding {
+     uint32_t fetch_constant : 5;
+     // Stacked and 3D are separate TextureBindings.
+     xenos::FetchOpDimension dimension : 2;
+     uint32_t is_signed : 1;
+   };
+-  // Safe to hash and compare with memcmp for layout hashing.
+-  const std::vector<TextureBinding>& GetTextureBindingsAfterTranslation() const {
+-    return texture_bindings_;
+-  }
+-  const uint32_t GetUsedTextureMaskAfterTranslation() const { return used_texture_mask_; }
+ 
+   struct SamplerBinding {
+     uint32_t fetch_constant : 5;
+@@ -54,8 +38,93 @@
+     xenos::TextureFilter mip_filter : 2;
+     xenos::AnisoFilter aniso_filter : 3;
+   };
++
++  // Immutable, shader-scoped binding state. Resource bindings are gathered
++  // after the successful translation of any modification for simplicity of
++  // translation (and they don't depend on modification bits), so this
++  // snapshot - not the per-translation SPIR-V - is published once per
++  // shader. It is built privately by the translator (or restored from the
++  // persistent SPIR-V cache) on the translation that produced it, the
++  // owning pipeline cache fills in the binding-layout user UIDs, and the
++  // whole struct is then published atomically through
++  // bindings_snapshot_ in a single release store. Readers therefore see
++  // either no bindings at all (empty/default below) or the complete set of
++  // texture bindings, sampler bindings, used-texture mask and layout UIDs
++  // together - never a partially filled vector.
++  //
++  // The layout UIDs are host binding-layout identifiers assigned by the
++  // owning pipeline cache (Vulkan) before publication; they stay 0 (the
++  // empty layout) for consumers that do not assign them.
++  struct BindingsSnapshot {
++    std::vector<TextureBinding> texture_bindings;
++    std::vector<SamplerBinding> sampler_bindings;
++    uint32_t used_texture_mask = 0;
++    size_t texture_binding_layout_user_uid = 0;
++    size_t sampler_binding_layout_user_uid = 0;
++  };
++
++  class SpirvTranslation : public Translation {
++   public:
++    explicit SpirvTranslation(SpirvShader& shader, uint64_t modification)
++        : Translation(shader, modification) {}
++
++    // Privately built bindings for this translation, before the owning
++    // pipeline cache has assigned layout UIDs and published the shader's
++    // immutable snapshot. Only the translating thread touches this (the
++    // translator fills it in PostTranslation / cache restore, the pipeline
++    // cache reads it on the same call stack); readers outside the
++    // translation must use the shader's published snapshot instead.
++    void SetPendingBindingsSnapshot(BindingsSnapshot snapshot) {
++      pending_bindings_snapshot_ = std::move(snapshot);
++    }
++    const std::optional<BindingsSnapshot>& pending_bindings_snapshot() const {
++      return pending_bindings_snapshot_;
++    }
++
++   private:
++    std::optional<BindingsSnapshot> pending_bindings_snapshot_;
++  };
++
++  explicit SpirvShader(xenos::ShaderType shader_type, uint64_t ucode_data_hash,
++                       const uint32_t* ucode_dwords, size_t ucode_dword_count,
++                       std::endian ucode_source_endian = std::endian::big);
++
++  // Safe to hash and compare with memcmp for layout hashing. When no
++  // snapshot has been published yet (translation still pending or failed),
++  // these return a shared empty vector rather than partially initialized
++  // bindings.
++  const std::vector<TextureBinding>& GetTextureBindingsAfterTranslation() const {
++    static const std::vector<TextureBinding> empty;
++    const BindingsSnapshot* snapshot = PublishedBindingsSnapshot();
++    return snapshot ? snapshot->texture_bindings : empty;
++  }
++  const uint32_t GetUsedTextureMaskAfterTranslation() const {
++    const BindingsSnapshot* snapshot = PublishedBindingsSnapshot();
++    return snapshot ? snapshot->used_texture_mask : 0;
++  }
+   const std::vector<SamplerBinding>& GetSamplerBindingsAfterTranslation() const {
+-    return sampler_bindings_;
++    static const std::vector<SamplerBinding> empty;
++    const BindingsSnapshot* snapshot = PublishedBindingsSnapshot();
++    return snapshot ? snapshot->sampler_bindings : empty;
++  }
++
++  // The published immutable bindings snapshot, or nullptr while no
++  // translation has completed module/binding preparation and published one.
++  // The pointer stays valid until this shader is destroyed.
++  const BindingsSnapshot* PublishedBindingsSnapshot() const {
++    return bindings_snapshot_.ReadyValueOrNull();
++  }
++  bool HasPublishedBindingsSnapshot() const {
++    return bindings_snapshot_.IsReady();
++  }
++  // Atomically publishes the complete bindings snapshot (single release
++  // store). The first publication wins; later publications for other
++  // modifications of the same shader are ignored because the bindings do
++  // not depend on the modification bits. Must only be called by the owning
++  // pipeline cache after the translation's shader module was prepared and
++  // the layout UIDs in the snapshot were assigned.
++  void PublishBindingsSnapshot(BindingsSnapshot snapshot) {
++    bindings_snapshot_.Publish(std::move(snapshot));
+   }
+ 
+  protected:
+@@ -64,10 +133,7 @@
+  private:
+   friend class SpirvShaderTranslator;
+ 
+-  std::atomic_flag bindings_setup_entered_ = ATOMIC_FLAG_INIT;
+-  std::vector<TextureBinding> texture_bindings_;
+-  std::vector<SamplerBinding> sampler_bindings_;
+-  uint32_t used_texture_mask_ = 0;
++  SpirvTranslationSnapshotPublication<BindingsSnapshot> bindings_snapshot_;
+ };
+ 
+ }  // namespace rex::graphics
+diff -ruN '--exclude=out' '--exclude=build' a/include/rex/graphics/pipeline/shader/spirv_translation_snapshot.h b/include/rex/graphics/pipeline/shader/spirv_translation_snapshot.h
+--- a/include/rex/graphics/pipeline/shader/spirv_translation_snapshot.h	1969-12-31 16:00:00.000000000 -0800
++++ b/include/rex/graphics/pipeline/shader/spirv_translation_snapshot.h	2026-12-07 08:59:01.763242628 -0700
+@@ -0,0 +1,67 @@
++#pragma once
++// Atomic publication holder for immutable shader-translation snapshots
++// (Phase 2.5 of docs/ANDROID_PERFORMANCE_PLAN.md).
++//
++// A snapshot is built privately by the translating/pipeline-cache worker
++// thread and published through this holder in a single release store (see
++// PublishedValue) only after every field is populated: SPIR-V binary,
++// validity/errors, texture/sampler bindings, used-texture mask,
++// binding-layout IDs and shader-module preparation state. Readers load
++// through the acquire side and therefore either observe the previous
++// (pending) state or the complete snapshot - never a partially initialized
++// one. Failure is published through Fail(), which is terminal: once a
++// snapshot is ready or failed, later Publish()/Fail() calls are ignored, so
++// readers can never spin forever waiting for a result that will not come.
++//
++// This header is deliberately free of Vulkan/ReXGlue SDK types beyond
++// PublishedValue so the publication semantics can be unit-tested offline
++// (tests/tier_a_tests.cpp). SpirvShader and VulkanShader instantiate it with
++// their concrete snapshot structs, whose binding records are the
++// SpirvShader::TextureBinding / SamplerBinding bitfield structs.
++
++#include <utility>
++
++#include <rex/graphics/pipeline/shader/published_value.h>
++
++namespace rex::graphics {
++
++template <typename Snapshot>
++class SpirvTranslationSnapshotPublication final {
++ public:
++  using Publication = PublishedValue<Snapshot>;
++  using Status = typename Publication::Status;
++  using PublishedSnapshot = typename Publication::Snapshot;
++
++  // Acquire-loads the currently published snapshot header. The returned
++  // pointer stays valid until the owning shader/translation is destroyed
++  // (PublishedValue retains every published snapshot) and the pointee is
++  // immutable after publication.
++  const PublishedSnapshot* Load() const { return published_.Load(); }
++
++  // The complete snapshot value if one has been published ready, otherwise
++  // nullptr (still pending, or terminally failed). This is the only way
++  // production readers access snapshot fields.
++  const Snapshot* ReadyValueOrNull() const {
++    const PublishedSnapshot* snapshot = published_.Load();
++    return snapshot->status == Status::kReady && snapshot->value ? &*snapshot->value : nullptr;
++  }
++
++  bool IsPending() const { return published_.Load()->status == Status::kPending; }
++  bool IsReady() const { return ReadyValueOrNull() != nullptr; }
++  bool IsFailed() const { return published_.Load()->status == Status::kFailed; }
++  bool IsTerminal() const { return !IsPending(); }
++
++  // Publishes a fully-populated snapshot with a single release store.
++  // Ignored if a ready or failed snapshot was already published: the first
++  // terminal publication wins and remains immutable for the object's life.
++  void Publish(Snapshot snapshot) { published_.Publish(std::move(snapshot)); }
++
++  // Publishes the terminal failed state (no value). Readers observe the
++  // failed status and default/empty fields, never partial bindings.
++  void Fail() { published_.Fail(); }
++
++ private:
++  Publication published_;
++};
++
++}  // namespace rex::graphics
+diff -ruN '--exclude=out' '--exclude=build' a/include/rex/graphics/vulkan/pipeline_cache.h b/include/rex/graphics/vulkan/pipeline_cache.h
+--- a/include/rex/graphics/vulkan/pipeline_cache.h	2026-12-05 16:39:07.160716711 -0700
++++ b/include/rex/graphics/vulkan/pipeline_cache.h	2026-12-07 08:59:26.051097128 -0700
+@@ -506,7 +506,10 @@
+   void WriteSpirvCacheEntries(std::deque<borderlands::spirv_cache::Entry>& entries);
+   void StoreSpirvCacheRecord(SpirvShader& shader,
+                              const VulkanShader::VulkanTranslation& translation);
+-  void SetupShaderBindingLayout(VulkanShader& shader);
++  // Assigns the binding-layout UIDs from the translation's privately built
++  // bindings and publishes the shader's immutable bindings snapshot.
++  void SetupShaderBindingLayout(VulkanShader& shader,
++                                VulkanShader::VulkanTranslation& translation);
+   std::mutex storage_write_request_lock_;
+   std::condition_variable storage_write_request_cond_;
+   // Storage thread input is protected with storage_write_request_lock_, and the
+diff -ruN '--exclude=out' '--exclude=build' a/include/rex/graphics/vulkan/shader.h b/include/rex/graphics/vulkan/shader.h
+--- a/include/rex/graphics/vulkan/shader.h	2026-12-05 16:39:07.119189521 -0700
++++ b/include/rex/graphics/vulkan/shader.h	2026-12-07 08:59:42.080283901 -0700
+@@ -13,8 +13,11 @@
+ #include <atomic>
+ #include <cstdint>
+ #include <mutex>
++#include <utility>
++#include <vector>
+ 
+ #include <rex/graphics/pipeline/shader/spirv.h>
++#include <rex/graphics/pipeline/shader/spirv_translation_snapshot.h>
+ #include <rex/graphics/xenos.h>
+ #include <rex/ui/vulkan/device.h>
+ 
+@@ -24,20 +27,50 @@
+  public:
+   class VulkanTranslation : public SpirvTranslation {
+    public:
++    // Immutable per-translation result, built privately on the preparation
++    // thread and published atomically (single release store through
++    // backend_snapshot_) by MarkBackendReady() only after the SPIR-V
++    // binary (including the loop-watchdog backend rewrite when applied),
++    // errors/validity, bindings, layout UIDs and the VkShaderModule are
++    // all complete. MarkBackendFailed() publishes the terminal failed
++    // state instead. Readers load through the acquire side, so they either
++    // observe the pending state or this complete snapshot - never partial
++    // bindings, a binary without its module, or valid data with empty
++    // bindings. The shader-scoped BindingsSnapshot is published through
++    // SpirvShader immediately before this snapshot (same thread, release
++    // stores in that order), so a reader that observes this snapshot as
++    // ready also observes the published bindings/layout UIDs it copies.
++    struct TranslationSnapshot {
++      bool valid = false;
++      std::vector<Shader::Error> errors;
++      std::vector<uint8_t> binary;
++      bool shader_module_prepared = false;
++      VkShaderModule shader_module = VK_NULL_HANDLE;
++      std::vector<SpirvShader::TextureBinding> texture_bindings;
++      std::vector<SpirvShader::SamplerBinding> sampler_bindings;
++      uint32_t used_texture_mask = 0;
++      size_t texture_binding_layout_user_uid = 0;
++      size_t sampler_binding_layout_user_uid = 0;
++    };
++
+     explicit VulkanTranslation(VulkanShader& shader, uint64_t modification)
+         : SpirvTranslation(shader, modification) {}
+     ~VulkanTranslation() override;
+ 
+-    bool is_translated() const {
+-      return backend_ready_.load(std::memory_order_acquire) ||
+-             backend_failed_.load(std::memory_order_acquire);
+-    }
++    bool is_translated() const { return backend_snapshot_.IsTerminal(); }
+     bool is_valid() const {
+-      return SpirvTranslation::is_valid() && backend_ready_.load(std::memory_order_acquire);
++      const TranslationSnapshot* snapshot = backend_snapshot_.ReadyValueOrNull();
++      return snapshot && snapshot->valid && snapshot->shader_module_prepared &&
++             SpirvTranslation::is_valid();
+     }
+     bool is_pending() const {
+       return backend_translation_started_.load(std::memory_order_acquire) && !is_translated();
+     }
++    // The published snapshot if backend preparation completed ready,
++    // otherwise nullptr (pending or terminally failed).
++    const TranslationSnapshot* PublishedSnapshot() const {
++      return backend_snapshot_.ReadyValueOrNull();
++    }
+ 
+     VkShaderModule GetOrCreateShaderModule();
+     bool SetBackendTranslatedBinary(std::vector<uint8_t> binary) {
+@@ -47,26 +80,41 @@
+       backend_binary_set_.store(true, std::memory_order_release);
+       return true;
+     }
++    // Before publication this falls back to the private preparation state
++    // (backend binary if the watchdog rewrote it, otherwise the base
++    // translation binary) for the preparing thread only; every other
++    // reader must gate on is_valid() and then observes the immutable
++    // snapshot binary.
+     const std::vector<uint8_t>& backend_translated_binary() const {
+-      return backend_binary_set_.load(std::memory_order_acquire) ? backend_binary_ : translated_binary();
++      if (const TranslationSnapshot* snapshot = backend_snapshot_.ReadyValueOrNull()) {
++        return snapshot->binary;
++      }
++      return backend_binary_set_.load(std::memory_order_acquire) ? backend_binary_
++                                                                : translated_binary();
+     }
+     bool has_backend_translated_binary() const {
+       return backend_binary_set_.load(std::memory_order_acquire);
+     }
++    // Only the published snapshot module is exposed - VK_NULL_HANDLE while
++    // preparation is pending or has failed.
+     VkShaderModule shader_module() const {
+-      return shader_module_.load(std::memory_order_acquire);
+-    }
+-    void MarkBackendReady() {
+-      backend_ready_.store(true, std::memory_order_release);
+-      backend_translation_started_.store(true, std::memory_order_release);
++      const TranslationSnapshot* snapshot = backend_snapshot_.ReadyValueOrNull();
++      return snapshot ? snapshot->shader_module : VK_NULL_HANDLE;
+     }
++    // Builds the immutable snapshot from the private preparation state and
++    // publishes it atomically. Must be called only after the shader-module
++    // was created and the shader's bindings snapshot (with layout UIDs)
++    // was published. First terminal publication (ready or failed) wins.
++    void MarkBackendReady();
+     bool TryBeginBackendTranslation() {
+       bool expected = false;
+       return backend_translation_started_.compare_exchange_strong(
+           expected, true, std::memory_order_acq_rel, std::memory_order_acquire);
+     }
++    // Publishes the terminal failed snapshot: readers stop seeing this
++    // translation as pending and observe no (partial) results from it.
+     void MarkBackendFailed() {
+-      backend_failed_.store(true, std::memory_order_release);
++      backend_snapshot_.Fail();
+       backend_translation_started_.store(true, std::memory_order_release);
+     }
+     bool backend_translation_started() const {
+@@ -74,14 +122,16 @@
+     }
+ 
+    private:
++    // Private preparation state, touched only until MarkBackendReady()
++    // copies it into the immutable snapshot: the optional watchdog-rewritten
++    // backend binary and the created shader module handle.
+     mutable std::mutex shader_module_mutex_;
+     mutable std::mutex backend_binary_mutex_;
+     std::vector<uint8_t> backend_binary_;
+     std::atomic<bool> backend_binary_set_{false};
+     std::atomic<VkShaderModule> shader_module_{VK_NULL_HANDLE};
+-    std::atomic<bool> backend_ready_{false};
+-    std::atomic<bool> backend_failed_{false};
+     std::atomic<bool> backend_translation_started_{false};
++    SpirvTranslationSnapshotPublication<TranslationSnapshot> backend_snapshot_;
+   };
+ 
+   explicit VulkanShader(const ui::vulkan::VulkanDevice* vulkan_device,
+@@ -92,15 +142,25 @@
+   // For owning subsystem like the pipeline cache, accessors for unique
+   // identifiers (used instead of hashes to make sure collisions can't happen)
+   // of binding layouts used by the shader, for invalidation if a shader with an
+-  // incompatible layout has been bound.
+-  size_t GetTextureBindingLayoutUserUID() const { return texture_binding_layout_user_uid_; }
+-  size_t GetSamplerBindingLayoutUserUID() const { return sampler_binding_layout_user_uid_; }
++  // incompatible layout has been bound. The UIDs live in the shader's
++  // immutable BindingsSnapshot and are 0 (the empty layout) until a
++  // translation has published it; the two UIDs are always observed together
++  // with the bindings they describe.
++  size_t GetTextureBindingLayoutUserUID() const {
++    const SpirvShader::BindingsSnapshot* snapshot = PublishedBindingsSnapshot();
++    return snapshot ? snapshot->texture_binding_layout_user_uid : 0;
++  }
++  size_t GetSamplerBindingLayoutUserUID() const {
++    const SpirvShader::BindingsSnapshot* snapshot = PublishedBindingsSnapshot();
++    return snapshot ? snapshot->sampler_binding_layout_user_uid : 0;
++  }
+   // Modifications of the same shader can be translated on different threads.
+-  // The "set" function must only be called if "enter" returned true - these are
+-  // set up only once.
++  // Returns true only for the first caller, which must then assign the
++  // layout UIDs and publish the bindings snapshot (see
++  // SpirvShader::PublishBindingsSnapshot) while holding the pipeline
++  // cache's layout lock, so the claim and the publication cannot be split
++  // by a second setup attempt.
+   bool EnterBindingLayoutUserUIDSetup() { return !binding_layout_user_uids_set_up_.test_and_set(); }
+-  void SetTextureBindingLayoutUserUID(size_t uid) { texture_binding_layout_user_uid_ = uid; }
+-  void SetSamplerBindingLayoutUserUID(size_t uid) { sampler_binding_layout_user_uid_ = uid; }
+ 
+  protected:
+   Translation* CreateTranslationInstance(uint64_t modification) override;
+@@ -109,8 +169,6 @@
+   const ui::vulkan::VulkanDevice* vulkan_device_;
+ 
+   std::atomic_flag binding_layout_user_uids_set_up_ = ATOMIC_FLAG_INIT;
+-  size_t texture_binding_layout_user_uid_ = 0;
+-  size_t sampler_binding_layout_user_uid_ = 0;
+ };
+ 
+ }  // namespace rex::graphics::vulkan
+diff -ruN '--exclude=out' '--exclude=build' a/src/graphics/pipeline/shader/spirv_translator.cpp b/src/graphics/pipeline/shader/spirv_translator.cpp
+--- a/src/graphics/pipeline/shader/spirv_translator.cpp	2026-12-05 16:39:07.113385575 -0700
++++ b/src/graphics/pipeline/shader/spirv_translator.cpp	2026-12-07 08:59:24.252107405 -0700
+@@ -131,27 +131,35 @@
+       entry.sampler_bindings.size() % sizeof(SpirvShader::SamplerBinding) != 0) {
+     return false;
+   }
++  if (&translation.shader() != &shader) {
++    return false;
++  }
+   const size_t texture_count = entry.texture_bindings.size() / sizeof(SpirvShader::TextureBinding);
+   const size_t sampler_count =
+       entry.sampler_bindings.size() / sizeof(SpirvShader::SamplerBinding);
++  // Build the bindings privately on this translation. They become visible
++  // only when the owning pipeline cache publishes the shader's immutable
++  // bindings snapshot after shader-module preparation and layout-UID
++  // assignment - readers never observe this in-progress state.
++  SpirvShader::BindingsSnapshot snapshot;
+   if (texture_count) {
+-    shader.texture_bindings_.assign(
++    snapshot.texture_bindings.assign(
+         reinterpret_cast<const SpirvShader::TextureBinding*>(entry.texture_bindings.data()),
+         reinterpret_cast<const SpirvShader::TextureBinding*>(entry.texture_bindings.data()) +
+             texture_count);
+-  } else {
+-    shader.texture_bindings_.clear();
+   }
+   if (sampler_count) {
+-    shader.sampler_bindings_.assign(
++    snapshot.sampler_bindings.assign(
+         reinterpret_cast<const SpirvShader::SamplerBinding*>(entry.sampler_bindings.data()),
+         reinterpret_cast<const SpirvShader::SamplerBinding*>(entry.sampler_bindings.data()) +
+             sampler_count);
+-  } else {
+-    shader.sampler_bindings_.clear();
+   }
+-  shader.used_texture_mask_ = static_cast<uint32_t>(entry.binding_mask);
+-  shader.bindings_setup_entered_.test_and_set(std::memory_order_relaxed);
++  snapshot.used_texture_mask = static_cast<uint32_t>(entry.binding_mask);
++  auto* spirv_translation = dynamic_cast<SpirvShader::SpirvTranslation*>(&translation);
++  if (!spirv_translation) {
++    return false;
++  }
++  spirv_translation->SetPendingBindingsSnapshot(std::move(snapshot));
+ 
+   std::vector<uint8_t> binary(entry.spirv.size() * sizeof(uint32_t));
+   std::memcpy(binary.data(), entry.spirv.data(), binary.size());
+@@ -1465,30 +1473,38 @@
+     }
+   }
+   Shader::Translation& translation = current_translation();
+-  SpirvShader* spirv_shader = dynamic_cast<SpirvShader*>(&translation.shader());
+-  if (spirv_shader &&
+-      !spirv_shader->bindings_setup_entered_.test_and_set(std::memory_order_relaxed)) {
+-    spirv_shader->texture_bindings_.clear();
+-    spirv_shader->texture_bindings_.reserve(texture_bindings_.size());
++  if (auto* spirv_translation = dynamic_cast<SpirvShader::SpirvTranslation*>(&translation)) {
++    // Build the bindings privately on this translation instead of mutating
++    // the shader in place: they become visible only when the owning
++    // pipeline cache publishes the shader's immutable bindings snapshot
++    // after shader-module preparation and layout-UID assignment, so no
++    // reader can observe a half-cleared, half-filled binding vector. If a
++    // snapshot was already published for this shader (by another
++    // modification), that first publication wins and this candidate is
++    // discarded at publish time.
++    SpirvShader::BindingsSnapshot snapshot;
++    snapshot.texture_bindings.reserve(texture_bindings_.size());
+     for (const TextureBinding& translator_binding : texture_bindings_) {
+-      SpirvShader::TextureBinding& shader_binding = spirv_shader->texture_bindings_.emplace_back();
++      SpirvShader::TextureBinding& shader_binding =
++          snapshot.texture_bindings.emplace_back();
+       // For a stable hash.
+       std::memset(&shader_binding, 0, sizeof(shader_binding));
+       shader_binding.fetch_constant = translator_binding.fetch_constant;
+       shader_binding.dimension = translator_binding.dimension;
+       shader_binding.is_signed = translator_binding.is_signed;
+-      spirv_shader->used_texture_mask_ |= UINT32_C(1) << translator_binding.fetch_constant;
++      snapshot.used_texture_mask |= UINT32_C(1) << translator_binding.fetch_constant;
+     }
+-    spirv_shader->sampler_bindings_.clear();
+-    spirv_shader->sampler_bindings_.reserve(sampler_bindings_.size());
++    snapshot.sampler_bindings.reserve(sampler_bindings_.size());
+     for (const SamplerBinding& translator_binding : sampler_bindings_) {
+-      SpirvShader::SamplerBinding& shader_binding = spirv_shader->sampler_bindings_.emplace_back();
++      SpirvShader::SamplerBinding& shader_binding =
++          snapshot.sampler_bindings.emplace_back();
+       shader_binding.fetch_constant = translator_binding.fetch_constant;
+       shader_binding.mag_filter = translator_binding.mag_filter;
+       shader_binding.min_filter = translator_binding.min_filter;
+       shader_binding.mip_filter = translator_binding.mip_filter;
+       shader_binding.aniso_filter = translator_binding.aniso_filter;
+     }
++    spirv_translation->SetPendingBindingsSnapshot(std::move(snapshot));
+   }
+ }
+ 
+diff -ruN '--exclude=out' '--exclude=build' a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
+--- a/src/graphics/vulkan/pipeline_cache.cpp	2026-12-05 16:39:07.161391385 -0700
++++ b/src/graphics/vulkan/pipeline_cache.cpp	2026-12-07 08:59:34.757048511 -0700
+@@ -2101,7 +2101,7 @@
+   };
+   auto setup_binding_layout = [&]() {
+     const auto start = std::chrono::steady_clock::now();
+-    SetupShaderBindingLayout(shader);
++    SetupShaderBindingLayout(shader, translation);
+     if (binding_layout_time_ns) {
+       binding_layout_time_ns->fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                     std::chrono::steady_clock::now() - start)
+@@ -2167,17 +2167,34 @@
+   return true;
+ }
+ 
+-void VulkanPipelineCache::SetupShaderBindingLayout(VulkanShader& shader) {
++void VulkanPipelineCache::SetupShaderBindingLayout(VulkanShader& shader,
++                                                   VulkanShader::VulkanTranslation& translation) {
+   std::lock_guard<std::mutex> layout_lock(layouts_mutex_);
++  if (shader.HasPublishedBindingsSnapshot()) {
++    // Another modification already published the shader's immutable
++    // bindings snapshot (bindings don't depend on the modification bits).
++    return;
++  }
+   if (!shader.EnterBindingLayoutUserUIDSetup()) {
+     return;
+   }
+ 
++  // Work from the bindings this translation built privately - the shader's
++  // published snapshot does not exist yet, and readers must not observe
++  // the in-progress vectors through the shader getters. The layout UIDs
++  // are filled into the snapshot and the whole snapshot is published
++  // atomically below, still under layouts_mutex_, so the setup claim and
++  // the publication cannot be split by another setup attempt.
++  SpirvShader::BindingsSnapshot snapshot;
++  if (translation.pending_bindings_snapshot().has_value()) {
++    snapshot = *translation.pending_bindings_snapshot();
++  }
++
+   // Obtain the unique IDs of the binding layout if there are any texture
+   // bindings, for invalidation in the command processor.
+   size_t texture_binding_layout_uid = kLayoutUIDEmpty;
+   const std::vector<VulkanShader::TextureBinding>& texture_bindings =
+-      shader.GetTextureBindingsAfterTranslation();
++      snapshot.texture_bindings;
+   size_t texture_binding_count = texture_bindings.size();
+   if (texture_binding_count) {
+     size_t texture_binding_layout_bytes = texture_binding_count * sizeof(*texture_bindings.data());
+@@ -2207,7 +2224,7 @@
+       texture_binding_layout_map_.emplace(texture_binding_layout_hash, new_uid);
+     }
+   }
+-  shader.SetTextureBindingLayoutUserUID(texture_binding_layout_uid);
++  snapshot.texture_binding_layout_user_uid = texture_binding_layout_uid;
+ 
+   // Use the sampler count for samplers because it's the only thing that must
+   // be the same for layouts to be compatible in this case
+@@ -2216,7 +2233,13 @@
+   static_assert(kLayoutUIDEmpty == 0,
+                 "Empty layout UID is assumed to be 0 because for bindful samplers, the "
+                 "UID is their count");
+-  shader.SetSamplerBindingLayoutUserUID(shader.GetSamplerBindingsAfterTranslation().size());
++  snapshot.sampler_binding_layout_user_uid = snapshot.sampler_bindings.size();
++
++  // Publish bindings, used-texture mask and both layout UIDs together in
++  // one atomic snapshot. The per-translation backend snapshot is published
++  // by MarkBackendReady() right after this, so readers that gate on the
++  // translation being valid always observe this complete state.
++  shader.PublishBindingsSnapshot(std::move(snapshot));
+ }
+ 
+ void VulkanPipelineCache::StoreSpirvCacheRecord(
+diff -ruN '--exclude=out' '--exclude=build' a/src/graphics/vulkan/shader.cpp b/src/graphics/vulkan/shader.cpp
+--- a/src/graphics/vulkan/shader.cpp	2026-12-05 16:39:07.121412577 -0700
++++ b/src/graphics/vulkan/shader.cpp	2026-12-07 08:59:42.080502479 -0700
+@@ -31,6 +31,45 @@
+ 
+ }  // namespace
+ 
++void VulkanShader::VulkanTranslation::MarkBackendReady() {
++  // Build the immutable snapshot privately from the preparation state: the
++  // base translation result (validity/errors/SPIR-V), the optional
++  // watchdog-rewritten backend binary, the created shader module, and the
++  // shader's published bindings snapshot (published by the pipeline cache
++  // immediately before this call, carrying the layout UIDs). Only the
++  // single release store inside Publish() makes any of it visible.
++  TranslationSnapshot snapshot;
++  const VkShaderModule module = shader_module_.load(std::memory_order_acquire);
++  snapshot.shader_module = module;
++  snapshot.shader_module_prepared = module != VK_NULL_HANDLE;
++  snapshot.valid = SpirvTranslation::is_valid() && snapshot.shader_module_prepared;
++  snapshot.errors = SpirvTranslation::errors();
++  if (backend_binary_set_.load(std::memory_order_acquire)) {
++    std::lock_guard<std::mutex> lock(backend_binary_mutex_);
++    snapshot.binary = backend_binary_;
++  } else {
++    snapshot.binary = translated_binary();
++  }
++  const auto& spirv_shader = static_cast<const SpirvShader&>(shader());
++  if (const SpirvShader::BindingsSnapshot* bindings =
++      spirv_shader.PublishedBindingsSnapshot()) {
++    snapshot.texture_bindings = bindings->texture_bindings;
++    snapshot.sampler_bindings = bindings->sampler_bindings;
++    snapshot.used_texture_mask = bindings->used_texture_mask;
++    snapshot.texture_binding_layout_user_uid = bindings->texture_binding_layout_user_uid;
++    snapshot.sampler_binding_layout_user_uid = bindings->sampler_binding_layout_user_uid;
++  } else if (pending_bindings_snapshot().has_value()) {
++    const SpirvShader::BindingsSnapshot& bindings = *pending_bindings_snapshot();
++    snapshot.texture_bindings = bindings.texture_bindings;
++    snapshot.sampler_bindings = bindings.sampler_bindings;
++    snapshot.used_texture_mask = bindings.used_texture_mask;
++    snapshot.texture_binding_layout_user_uid = bindings.texture_binding_layout_user_uid;
++    snapshot.sampler_binding_layout_user_uid = bindings.sampler_binding_layout_user_uid;
++  }
++  backend_snapshot_.Publish(std::move(snapshot));
++  backend_translation_started_.store(true, std::memory_order_release);
++}
++
+ VulkanShader::VulkanTranslation::~VulkanTranslation() {
+   const VkShaderModule shader_module = shader_module_.load(std::memory_order_acquire);
+   if (shader_module) {
