@@ -36,6 +36,8 @@ public final class LauncherActivity extends Activity {
     private static final String TAG = "Borderlands";
     private static final int REQ_PICK_ISO = 1001;
     private static final int REQ_PICK_TURNIP = 1002;
+    private static final int REQ_EXPORT_SAVES = 1003;
+    private static final int REQ_IMPORT_SAVES = 1004;
     private static final long FREE_SPACE_HEADROOM_BYTES = 256L * 1024 * 1024;
     public static final String EXTRA_REIMPORT = "reimport";
 
@@ -156,6 +158,17 @@ public final class LauncherActivity extends Activity {
                                         android.widget.Toast.LENGTH_SHORT).show();
                             }
                         },
+                        new ConfigOverlayDialog.SaveActions() {
+                            @Override
+                            public void onExportSaves() {
+                                openExportSavesPicker();
+                            }
+
+                            @Override
+                            public void onImportSaves() {
+                                openImportSavesPicker();
+                            }
+                        },
                         null));
         buttons.addView(settingsButton);
 
@@ -204,6 +217,21 @@ public final class LauncherActivity extends Activity {
         startActivityForResult(intent, REQ_PICK_TURNIP);
     }
 
+    private void openExportSavesPicker() {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        intent.putExtra(Intent.EXTRA_TITLE, SaveDataManager.defaultBackupFilename());
+        startActivityForResult(intent, REQ_EXPORT_SAVES);
+    }
+
+    private void openImportSavesPicker() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, REQ_IMPORT_SAVES);
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
@@ -218,6 +246,44 @@ public final class LauncherActivity extends Activity {
             startExtraction(uri);
         } else if (requestCode == REQ_PICK_TURNIP) {
             installTurnipFromUri(uri);
+        } else if (requestCode == REQ_EXPORT_SAVES) {
+            exportSavesToUri(uri);
+        } else if (requestCode == REQ_IMPORT_SAVES) {
+            importSavesFromUri(uri);
+        }
+    }
+
+    private void exportSavesToUri(Uri uri) {
+        try (java.io.OutputStream out = getContentResolver().openOutputStream(uri)) {
+            if (out == null) {
+                throw new IllegalStateException("Could not open destination file");
+            }
+            int count = SaveDataManager.exportToZip(new File(baseDir, "home"), out);
+            android.widget.Toast.makeText(this,
+                    "Exported " + count + " save file(s).",
+                    android.widget.Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Log.e(TAG, "Save data export failed", e);
+            android.widget.Toast.makeText(this,
+                    "Save export failed: " + e.getMessage(),
+                    android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void importSavesFromUri(Uri uri) {
+        try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) {
+                throw new IllegalStateException("Could not open selected .zip");
+            }
+            int count = SaveDataManager.importFromZip(in, new File(baseDir, "home"));
+            android.widget.Toast.makeText(this,
+                    "Imported " + count + " save file(s).",
+                    android.widget.Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Log.e(TAG, "Save data import failed", e);
+            android.widget.Toast.makeText(this,
+                    "Save import failed: " + e.getMessage(),
+                    android.widget.Toast.LENGTH_LONG).show();
         }
     }
 

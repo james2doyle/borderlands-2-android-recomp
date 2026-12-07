@@ -44,6 +44,11 @@ public final class ConfigOverlayDialog {
         void onRemoveTurnip();
     }
 
+    public interface SaveActions {
+        void onExportSaves();
+        void onImportSaves();
+    }
+
     public static void promptRestart(Activity activity, String title, String message, Runnable onRestart) {
         new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle(title)
@@ -63,6 +68,7 @@ public final class ConfigOverlayDialog {
                                    boolean inGame,
                                    InGameActions actions,
                                    DriverActions driverActions,
+                                   SaveActions saveActions,
                                    Runnable onDismiss) {
         ConfigStore store = ConfigStore.load(homeDir);
         Context themed = new ContextThemeWrapper(
@@ -201,6 +207,29 @@ public final class ConfigOverlayDialog {
             }
         }
         panel.addView(driverRow);
+
+        // Save Data section (available both pre-launch and in-game)
+        if (saveActions != null) {
+            boolean hasSaves = SaveDataManager.hasSaveData(homeDir);
+            panel.addView(sectionHeader(themed, "Save Data"));
+            LinearLayout saveRow = new LinearLayout(themed);
+            saveRow.setOrientation(LinearLayout.HORIZONTAL);
+            saveRow.setGravity(Gravity.CENTER_HORIZONTAL);
+            Button exportBtn = smallButton(activity, "Export Saves (.zip)", 0xFF2A3440, v -> {
+                if (holder[0] != null) holder[0].dismiss();
+                saveActions.onExportSaves();
+            });
+            exportBtn.setEnabled(hasSaves);
+            if (!hasSaves) {
+                exportBtn.setAlpha(0.45f);
+            }
+            saveRow.addView(exportBtn);
+            saveRow.addView(smallButton(activity, "Import Saves (.zip)", 0xFF2A3440, v -> {
+                if (holder[0] != null) holder[0].dismiss();
+                saveActions.onImportSaves();
+            }));
+            panel.addView(saveRow);
+        }
 
         if (inGame) {
             panel.addView(sectionHeader(activity, "Game & Controls"));

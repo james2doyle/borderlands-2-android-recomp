@@ -144,6 +144,8 @@ public final class BorderlandsActivity extends SDLActivity
     private static final String TURNIP_ZIP = "Turnip-Rutabaga-v3.zip";
     private static final String TURNIP_LIB = "libvulkan_freedreno.so";
     private static final int REQ_PICK_TURNIP = 1002;
+    private static final int REQ_EXPORT_SAVES = 1003;
+    private static final int REQ_IMPORT_SAVES = 1004;
 
     public static native void pgoChdir(String path);
 
@@ -874,6 +876,27 @@ public final class BorderlandsActivity extends SDLActivity
                                 BorderlandsActivity.this::restartApp);
                     }
                 },
+                new ConfigOverlayDialog.SaveActions() {
+                    @Override
+                    public void onExportSaves() {
+                        android.content.Intent intent = new android.content.Intent(
+                                android.content.Intent.ACTION_CREATE_DOCUMENT);
+                        intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+                        intent.setType("application/zip");
+                        intent.putExtra(android.content.Intent.EXTRA_TITLE,
+                                SaveDataManager.defaultBackupFilename());
+                        startActivityForResult(intent, REQ_EXPORT_SAVES);
+                    }
+
+                    @Override
+                    public void onImportSaves() {
+                        android.content.Intent intent = new android.content.Intent(
+                                android.content.Intent.ACTION_OPEN_DOCUMENT);
+                        intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+                        intent.setType("*/*");
+                        startActivityForResult(intent, REQ_IMPORT_SAVES);
+                    }
+                },
                 () -> configDialog = null);
     }
 
@@ -890,31 +913,72 @@ public final class BorderlandsActivity extends SDLActivity
     @Override
     protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQ_PICK_TURNIP || resultCode != RESULT_OK || data == null) {
+        if (resultCode != RESULT_OK || data == null) {
             return;
         }
         android.net.Uri uri = data.getData();
         if (uri == null) {
             return;
         }
-        try (InputStream in = getContentResolver().openInputStream(uri)) {
-            if (in == null) {
-                throw new IllegalStateException("Could not open selected .zip");
+        if (requestCode == REQ_PICK_TURNIP) {
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) {
+                    throw new IllegalStateException("Could not open selected .zip");
+                }
+                String driverName = TurnipDriverManager.installFromZip(in, getFilesDir());
+                Log.i(TAG, "Installed custom Turnip driver from picker: " + driverName);
+                ConfigOverlayDialog.promptRestart(
+                        this,
+                        "Turnip Driver Installed",
+                        "Installed " + driverName + ". Restart the game now to apply the new Vulkan driver?",
+                        this::restartApp);
+            } catch (Exception e) {
+                Log.e(TAG, "Custom Turnip driver install failed", e);
+                new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Driver Install Failed")
+                        .setMessage(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName())
+                        .setPositiveButton("OK", null)
+                        .show();
             }
-            String driverName = TurnipDriverManager.installFromZip(in, getFilesDir());
-            Log.i(TAG, "Installed custom Turnip driver from picker: " + driverName);
-            ConfigOverlayDialog.promptRestart(
-                    this,
-                    "Turnip Driver Installed",
-                    "Installed " + driverName + ". Restart the game now to apply the new Vulkan driver?",
-                    this::restartApp);
-        } catch (Exception e) {
-            Log.e(TAG, "Custom Turnip driver install failed", e);
-            new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                    .setTitle("Driver Install Failed")
-                    .setMessage(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName())
-                    .setPositiveButton("OK", null)
-                    .show();
+        } else if (requestCode == REQ_EXPORT_SAVES) {
+            try (java.io.OutputStream out = getContentResolver().openOutputStream(uri)) {
+                if (out == null) {
+                    throw new IllegalStateException("Could not open destination file");
+                }
+                int count = SaveDataManager.exportToZip(homeDir, out);
+                Log.i(TAG, "Exported " + count + " save file(s)");
+                android.widget.Toast.makeText(
+                        this,
+                        "Exported " + count + " save file(s).",
+                        android.widget.Toast.LENGTH_LONG).show();
+            } catch (Exception e) {
+                Log.e(TAG, "Save data export failed", e);
+                new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Save Export Failed")
+                        .setMessage(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName())
+                        .setPositiveButton("OK", null)
+                        .show();
+            }
+        } else if (requestCode == REQ_IMPORT_SAVES) {
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) {
+                    throw new IllegalStateException("Could not open selected .zip");
+                }
+                int count = SaveDataManager.importFromZip(in, homeDir);
+                Log.i(TAG, "Imported " + count + " save file(s)");
+                ConfigOverlayDialog.promptRestart(
+                        this,
+                        "Save Data Imported",
+                        "Imported " + count + " save file(s). Restart the game now to load the imported saves?",
+                        this::restartApp);
+            } catch (Exception e) {
+                Log.e(TAG, "Save data import failed", e);
+                new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Save Import Failed")
+                        .setMessage(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName())
+                        .setPositiveButton("OK", null)
+                        .show();
+            }
         }
     }
 
