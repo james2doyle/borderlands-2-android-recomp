@@ -154,7 +154,14 @@ def image_policy(args):
                 DEFAULT_IMAGE_POLICY["required_by_target"].items()}
     diagnostics = {target: list(names) for target, names in
                    DEFAULT_IMAGE_POLICY["diagnostic_by_target"].items()}
-    if args.target == "gameplay-hud":
+    if args.target == "continue-hud":
+        # A CONTINUE load never shows CLASS SELECT or CONFIRM CHARACTER, so the
+        # NEW GAME confirm_char.png gate does not exist. The required image is the
+        # title card the replay started from; the HUD frame is diagnostic because
+        # the loaded scene and animation timing differ between runs.
+        required[args.target] = ["title_card.png"]
+        diagnostics[args.target] = ["gameplay_hud.png"]
+    elif args.target == "gameplay-hud":
         observations = [float(value) for value in args.gp_times.split()]
         if observations:
             diagnostics[args.target] = ["gp_{:g}s.png".format(max(observations))]
@@ -189,6 +196,12 @@ def build_plan(args, out_dir):
         if role == "treatment":
             env["BL_TEST_CVAR"] = args.cvar
             env["BL_TEST_VALUE"] = args.treatment_value
+        # Identical in every run, so it cannot confound the pair.
+        for entry in args.harness_env:
+            name, _, value = entry.partition("=")
+            if not name or not value:
+                raise ABError("--harness-env expects NAME=VALUE, got {!r}".format(entry))
+            env[name] = value
         runs.append({
             **item,
             "index": index,
@@ -697,18 +710,29 @@ def _invoke_harness(plan_item, args, run_dir):
     return exit_code, timed_out, error
 
 
-def _invoke_verifier(args, run_dir):
-    command = ["bash", str(args.verifier), str(run_dir)]
-    if args.baseline:
-        command += ["--baseline", str(args.baseline)]
+def _verifier_environment(args):
     env = os.environ.copy()
     for name in ("REQUIRED_SCREENSHOTS", "REQUIRED_GP_TIMES", "REQUIRED_MILESTONES"):
         env.pop(name, None)
+    if args.target == "continue-hud":
+        # A CONTINUE load has no NEW GAME character-creation milestones or timed
+        # navigation screenshots. Match the requirements exported by its harness.
+        env["REQUIRED_MILESTONES"] = "gameplay_hud"
+        env["REQUIRED_SCREENSHOTS"] = "title_card.png gameplay_hud.png"
+        env["REQUIRED_GP_TIMES"] = ""
     env["SKIP_CLOSURE"] = "1"
     env["ADB"] = args.adb
     # The shell harness does not need to export this variable for its own
     # children, so propagate the campaign's exact observation schedule here.
     env["GP_TIMES"] = args.gp_times
+    return env
+
+
+def _invoke_verifier(args, run_dir):
+    command = ["bash", str(args.verifier), str(run_dir)]
+    if args.baseline:
+        command += ["--baseline", str(args.baseline)]
+    env = _verifier_environment(args)
     log_path = run_dir / "verify.log"
     try:
         with log_path.open("w", encoding="utf-8") as log:
@@ -1013,6 +1037,101 @@ def _self_tests():
             self.assertIn("gp_150s.png", diagnostic)
             self.assertNotIn("gameplay_hud.png", required + diagnostic)
 
+        def test_continue_hud_target_uses_title_card_image_gate(self):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                status = main([
+                    "--cvar", "bl_thread_placement",
+                    "--treatment-value", "true", "--pairs", "2", "--dry-run",
+                    "--target", "continue-hud", "--gp-times", "3 8 15",
+                ])
+            self.assertEqual(status, 0)
+            plan = json.loads(output.getvalue())
+            policy = plan["settings"]["image_policy"]
+            # A CONTINUE load never reaches CONFIRM CHARACTER, so the NEW GAME
+            # confirm_char.png gate must not be required for this target.
+            self.assertEqual(policy["required_by_target"]["continue-hud"],
+                             ["title_card.png"])
+            self.assertEqual(policy["diagnostic_by_target"]["continue-hud"],
+                             ["gameplay_hud.png"])
+            self.assertEqual(policy["required_by_target"]["gameplay-hud"],
+                             ["confirm_char.png"])
+            self.assertTrue(all(run["environment_changes"]["TARGET"] == "continue-hud"
+                                for run in plan["runs"]))
+
+        def test_harness_env_reaches_every_run_and_treatment_stays_isolated(self):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                status = main([
+                    "--cvar", "bl_thread_placement",
+                    "--treatment-value", "true", "--pairs", "2", "--dry-run",
+                    "--target", "continue-hud",
+                    "--harness-env", "CONTINUE_REPLAY_LOG=/tmp/session.log",
+                    "--harness-env", "POST_HUD_SECONDS=25",
+                ])
+            self.assertEqual(status, 0)
+            plan = json.loads(output.getvalue())
+            for run in plan["runs"]:
+                env = run["environment_changes"]
+                self.assertEqual(env["CONTINUE_REPLAY_LOG"], "/tmp/session.log")
+                self.assertEqual(env["POST_HUD_SECONDS"], "25")
+                if run["role"] == "treatment":
+                    self.assertEqual(env["BL_TEST_CVAR"], "bl_thread_placement")
+                    self.assertEqual(env["BL_TEST_VALUE"], "true")
+                else:
+                    self.assertNotIn("BL_TEST_CVAR", env)
+                    self.assertNotIn("BL_TEST_VALUE", env)
+
+        def test_malformed_harness_env_is_rejected(self):
+            args = argparse.Namespace(
+                pairs=2, cvar="bl_thread_placement", treatment_value="true",
+                target="continue-hud", gp_times="3 8 15", duration=180.0,
+                timeout=480.0, cooldown=30.0, package=PACKAGE, serial=None,
+                adb="adb", harness="tools/test_continue_replay.sh",
+                verifier="tools/verify_run.sh", baseline=None,
+                perf_warmup_samples=1, frame_regression_pct=5.0,
+                cpu_regression_pct=5.0, worst_regression_pct=10.0,
+                noise_band_pct=5.0, image_mae=12.0, image_rmse=24.0,
+                image_dhash=8, harness_env=["NO_EQUALS"], nav_max_seconds="180")
+            with self.assertRaises(ABError):
+                build_plan(args, "/tmp/unused")
+
+        def test_verifier_environment_matches_continue_hud_harness(self):
+            inherited = {
+                "REQUIRED_MILESTONES": "inherited_milestone",
+                "REQUIRED_SCREENSHOTS": "inherited.png",
+                "REQUIRED_GP_TIMES": "99",
+            }
+            args = argparse.Namespace(
+                target="continue-hud", adb="adb-test", gp_times="3 8 15")
+            with mock.patch.dict(os.environ, inherited):
+                env = _verifier_environment(args)
+            self.assertEqual(env["REQUIRED_MILESTONES"], "gameplay_hud")
+            self.assertEqual(env["REQUIRED_SCREENSHOTS"],
+                             "title_card.png gameplay_hud.png")
+            self.assertEqual(env["REQUIRED_GP_TIMES"], "")
+            self.assertEqual(env["GP_TIMES"], "3 8 15")
+            self.assertEqual(env["ADB"], "adb-test")
+            self.assertEqual(env["SKIP_CLOSURE"], "1")
+
+        def test_new_game_verifier_environment_is_unchanged(self):
+            inherited = {
+                "REQUIRED_MILESTONES": "inherited_milestone",
+                "REQUIRED_SCREENSHOTS": "inherited.png",
+                "REQUIRED_GP_TIMES": "99",
+            }
+            args = argparse.Namespace(adb="adb-test", gp_times="30 60")
+            for target in ("post-confirm", "gameplay-hud"):
+                with self.subTest(target=target):
+                    args.target = target
+                    with mock.patch.dict(os.environ, inherited):
+                        env = _verifier_environment(args)
+                    for name in inherited:
+                        self.assertNotIn(name, env)
+                    self.assertEqual(env["GP_TIMES"], "30 60")
+                    self.assertEqual(env["ADB"], "adb-test")
+                    self.assertEqual(env["SKIP_CLOSURE"], "1")
+
         def test_result_metadata_and_config_are_required_for_infrastructure(self):
             result = {
                 "status": "passed", "milestones": ["post_confirm"],
@@ -1142,7 +1261,7 @@ def main(argv=None):
     parser.add_argument("--duration", type=float,
                         default=os.environ.get("NAV_MAX_SECONDS", "180"),
                         help="shared navigation budget, exported as NAV_MAX_SECONDS")
-    parser.add_argument("--target", choices=("post-confirm", "gameplay-hud"),
+    parser.add_argument("--target", choices=("post-confirm", "gameplay-hud", "continue-hud"),
                         default="post-confirm", help="harness milestone target")
     parser.add_argument("--timeout", type=float,
                         help="outer timeout per harness run (default: 2*duration + 120)")
@@ -1181,6 +1300,9 @@ def main(argv=None):
     parser.add_argument("--harness", default=str(ROOT / "tools" / "test_gameplay_entry.sh"))
     parser.add_argument("--verifier", default=str(ROOT / "tools" / "verify_run.sh"))
     parser.add_argument("--baseline", help="optional MISSING_FUNC baseline for every verdict")
+    parser.add_argument("--harness-env", action="append", default=[], metavar="NAME=VALUE",
+                        help="environment variable passed to every harness run "
+                             "(for example CONTINUE_REPLAY_LOG=<recorded log>)")
     parser.add_argument("--adb", default="adb", help=argparse.SUPPRESS)
     parser.add_argument("--dry-run", action="store_true",
                         help="print the ABBA plan without adb or harness execution")

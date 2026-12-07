@@ -215,9 +215,16 @@ def run(args) -> int:
 
     serial = args.serial
     adb(serial, "get-state")
+    # Two config modes. Standalone: this tool owns the device TOML (backup, add
+    # its recording key, restore). Embedded: the caller already wrote the
+    # effective config (an A/B harness that must keep control and treatment
+    # differing in exactly one key), so this tool only reads it and never writes
+    # or restores it.
+    embedded = args.effective_config is not None
     original = read_toml(serial, args.toml)
     original_sha = sha256_bytes(original)
-    (out / "config.before.toml").write_bytes(original)
+    if not embedded:
+        (out / "config.before.toml").write_bytes(original)
     result = {
         "schema_version": 1,
         "package": PACKAGE,
@@ -243,11 +250,20 @@ def run(args) -> int:
         adb(serial, "shell", "am", "force-stop", PACKAGE)
         if title_watch.game_pid(serial, PACKAGE):
             raise ReplayError("app is still running after force-stop")
-        import android_cvar
-        effective = android_cvar.update(
-            original.decode("utf-8"), ["bl_touch_input_log=true"])
-        write_toml(serial, args.toml, effective.encode("utf-8"))
-        result["config_effective_sha256"] = sha256_bytes(effective.encode("utf-8"))
+        if embedded:
+            effective_bytes = Path(args.effective_config).read_bytes()
+            if effective_bytes != original:
+                raise ReplayError("embedded effective config is not the config on the "
+                                  "device; the caller must push it before this run")
+            result["config_effective_sha256"] = sha256_bytes(effective_bytes)
+            result["config_mode"] = "embedded"
+        else:
+            import android_cvar
+            effective = android_cvar.update(
+                original.decode("utf-8"), ["bl_touch_input_log=true"])
+            write_toml(serial, args.toml, effective.encode("utf-8"))
+            result["config_effective_sha256"] = sha256_bytes(effective.encode("utf-8"))
+            result["config_mode"] = "standalone"
         adb(serial, "logcat", "-c", check=False)
 
         adb(serial, "shell", "am", "start", "-W", "-n", f"{PACKAGE}/.BorderlandsActivity",
@@ -277,14 +293,22 @@ def run(args) -> int:
         # settle budget expires, without sending any further input.
         deadline = time.monotonic() + args.settle_seconds
         logcat = ""
+        hud_at = None
         while time.monotonic() < deadline:
             logcat = adb(serial, "logcat", "-d", "-v", "threadtime", check=False).stdout
-            if HUD_READY_RE.search(logcat):
-                break
+            if hud_at is None and HUD_READY_RE.search(logcat):
+                hud_at = time.monotonic()
+                result["load_seconds"] = round(hud_at - started, 3)
+                if args.post_hud_seconds <= 0:
+                    break
+                deadline = hud_at + args.post_hud_seconds
             if title_watch.check_alive(serial, PACKAGE, pid, str(out), "settle") is None:
                 break
             time.sleep(2.0)
-        result["load_seconds"] = round(time.monotonic() - started, 3)
+        if hud_at is None:
+            result["load_seconds"] = round(time.monotonic() - started, 3)
+        result["post_hud_observed_seconds"] = (
+            round(time.monotonic() - hud_at, 3) if hud_at is not None else 0.0)
 
         end_shot = shots / "end_screen.png"
         try:
@@ -323,13 +347,14 @@ def run(args) -> int:
             result["cleanup"]["app_stopped"] = not title_watch.game_pid(serial, PACKAGE)
         except (ReplayError, title_watch.AdbError, OSError) as exc:
             result["cleanup"]["app_stop_error"] = str(exc)
-        try:
-            write_toml(serial, args.toml, original)
-            restored = read_toml(serial, args.toml)
-            result["cleanup"]["config_restore_ok"] = restored == original
-            result["config_restored_sha256"] = sha256_bytes(restored)
-        except (ReplayError, OSError) as exc:
-            result["cleanup"]["config_restore_error"] = str(exc)
+        if not embedded:
+            try:
+                write_toml(serial, args.toml, original)
+                restored = read_toml(serial, args.toml)
+                result["cleanup"]["config_restore_ok"] = restored == original
+                result["config_restored_sha256"] = sha256_bytes(restored)
+            except (ReplayError, OSError) as exc:
+                result["cleanup"]["config_restore_error"] = str(exc)
         result["save_after_sha256"] = save_hash(serial)
         (out / "replay_result.json").write_text(
             json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -424,7 +449,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--title-timeout", type=float, default=120.0,
                         help="seconds to wait for the verified title card")
     parser.add_argument("--settle-seconds", type=float, default=90.0,
-                        help="seconds to keep observing for hud_ready after the replay")
+                        help="seconds to keep waiting for hud_ready after the replay")
+    parser.add_argument("--post-hud-seconds", type=float, default=0.0,
+                        help="seconds to keep observing after hud_ready; the A/B "
+                             "verdict layer needs at least 15 s of post-HUD FPS "
+                             "windows (1 warmup + 2 samples of 5 s)")
+    parser.add_argument("--effective-config", type=Path,
+                        help="config the caller already pushed to the device; this "
+                             "tool then neither writes nor restores the device TOML")
     parser.add_argument("--interval", type=float, default=2.0,
                         help="title observation interval in seconds")
     parser.add_argument("--selftest", action="store_true")
@@ -438,7 +470,8 @@ def main(argv=None) -> int:
     if not args.log or not args.out:
         print("replay_continue_save: --log and --out are required", file=sys.stderr)
         return 2
-    if args.tap_ms < 1 or args.title_timeout <= 0 or args.settle_seconds <= 0 or args.interval <= 0:
+    if (args.tap_ms < 1 or args.title_timeout <= 0 or args.settle_seconds <= 0
+            or args.interval <= 0 or args.post_hud_seconds < 0):
         print("replay_continue_save: timings must be positive", file=sys.stderr)
         return 2
     try:

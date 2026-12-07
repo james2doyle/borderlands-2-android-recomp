@@ -95,7 +95,17 @@ reused evidence is rejected rather than treated as current.
   installed device APK must match `build/android/borderlands.apk`. Example:
   `python3 -B tools/ab_test.py --cvar bl_a29d08_full --treatment-value false --pairs 2 --out
   /tmp/ab_a29d08`. Use `--target gameplay-hud --gp-times "30 60" --duration 120`
-  for runtime placement/audio comparisons. Pair count must be even; two pairs execute control, treatment,
+  for runtime placement/audio comparisons. For load-save comparisons, select
+  `--target continue-hud --harness tools/test_continue_replay.sh` and pass the same recording to
+  every arm with `--harness-env CONTINUE_REPLAY_LOG=<session.log>`; `--serial <serial>` selects the
+  device. `--harness-env NAME=VALUE` is repeatable, applies identically to every run, and is stored
+  in `plan.json`; `POST_HUD_SECONDS=25` is another useful harness setting. The CONTINUE verifier
+  requires `gameplay_hud`, `title_card.png`, and `gameplay_hud.png`, with no NEW GAME milestones or
+  timed-GP screenshots. Its required cross-arm image gate is `title_card.png`; the HUD is
+  diagnostic-only. The CONTINUE harness owns the effective config and restores the original TOML,
+  while `replay_continue_save.py` runs in embedded mode and never writes that config. Use two pairs
+  only for a screen and at least four when confirming a change or resolving noisy pair deltas.
+  Pair count must be even; two pairs execute control, treatment,
   treatment, control. Only treatment applies the named override, and parsed configs must differ
   in exactly that key. `summary.json` separates experiment outcomes from infrastructure validity;
   outer harness timeouts, invalid records, and incomplete cleanup/log collection invalidate the
