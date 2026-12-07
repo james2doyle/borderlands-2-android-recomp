@@ -412,6 +412,21 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   `gpu_readback_nonblocking` and `gpu_atalho_rg16f` by default on non-Turnip
   drivers. Turnip keeps both off.
 
+## 43 transfer LOAD_OP_DONT_CARE and tight render area
+
+- `43-vulkan-transfer-load-dont-care.patch` — adds
+  `gpu_transfer_load_dont_care` (default false, hot-reload) so a transfer
+  pass whose rectangles fully cover their tight bounding-box render area uses
+  `VK_ATTACHMENT_LOAD_OP_DONT_CARE` instead of `LOAD` (dynamic rendering only)
+  and tightens `renderArea` to that bounding box, clamped to the host extent;
+  depth destinations additionally require `depth_transfer_not_equal_test=0`.
+  The rex-free coverage decision lives in `transfer_load_coverage.h` (offline
+  tests in `tests/tier_a_tests.cpp`: `5053 passed, 0 failed`), and the patch
+  also adds the `gpu_cronometro` transfer-pass/full-coverage/don't-care
+  counters and the bounded `[rt-align]` creation probe for non-16-aligned
+  render targets. Screened neutral on `30c1f958` `MAIN MENU` (2026-12-07); the
+  default remains false. See `docs/VALIDATION.md`.
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the

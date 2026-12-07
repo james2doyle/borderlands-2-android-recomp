@@ -1,0 +1,598 @@
+diff -ruN '--exclude=out' '--exclude=build' a/include/rex/graphics/cp_times.h b/include/rex/graphics/cp_times.h
+--- a/include/rex/graphics/cp_times.h	2026-12-05 16:39:07.166506200 -0700
++++ b/include/rex/graphics/cp_times.h	2026-12-07 08:10:42.599530099 -0700
+@@ -48,6 +48,13 @@
+   std::atomic<uint32_t> transfer_calls{0};
+   std::atomic<uint32_t> transfer_draws{0};
+   std::atomic<uint32_t> transfer_render_passes{0};
++  // gpu_transfer_load_dont_care probe (only counted while gpu_cronometro or
++  // gpu_transfer_load_dont_care is on): transfer passes entered at the
++  // transfer site, how many fully cover the destination extent, and how many
++  // actually used LOAD_OP_DONT_CARE.
++  std::atomic<uint32_t> transfer_passes{0};
++  std::atomic<uint32_t> transfer_full_coverage_passes{0};
++  std::atomic<uint32_t> transfer_dont_care_passes{0};
+ };
+ 
+ extern CpTimes g_cp_times;
+diff -ruN '--exclude=out' '--exclude=build' a/include/rex/graphics/vulkan/command_processor.h b/include/rex/graphics/vulkan/command_processor.h
+--- a/include/rex/graphics/vulkan/command_processor.h	2026-12-05 16:39:07.192113278 -0700
++++ b/include/rex/graphics/vulkan/command_processor.h	2026-12-07 08:18:15.023140200 -0700
+@@ -224,9 +224,21 @@
+   void SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+       VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer);
+   // Overload for transfer operations with dynamic rendering.
++  // load_dont_care / stencil_load_dont_care use
++  // VK_ATTACHMENT_LOAD_OP_DONT_CARE in the dynamic-rendering path only (the
++  // classic render-pass path keeps the loadOp baked into the render pass);
++  // the caller must guarantee the draws fully overwrite the extent.
++  // render_area_override, when non-null, tightens the dynamic-rendering
++  // renderArea to that rect instead of the full host_extent (the caller
++  // must guarantee every draw / clear in the pass stays inside it, and
++  // that load_dont_care was evaluated against that same area); a null
++  // override keeps {0, 0, host_extent} exactly as before. The classic
++  // render-pass path ignores the override.
+   void SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+       VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer,
+-      VkImageView transfer_dest_view, bool transfer_dest_is_depth);
++      VkImageView transfer_dest_view, bool transfer_dest_is_depth,
++      bool load_dont_care = false, bool stencil_load_dont_care = false,
++      const VkRect2D* render_area_override = nullptr);
+   // Must be called before doing anything outside the render pass scope,
+   // including adding pipeline barriers that are not a part of the render pass
+   // scope. Submission must be open.
+diff -ruN '--exclude=out' '--exclude=build' a/include/rex/graphics/vulkan/transfer_load_coverage.h b/include/rex/graphics/vulkan/transfer_load_coverage.h
+--- a/include/rex/graphics/vulkan/transfer_load_coverage.h	1969-12-31 16:00:00.000000000 -0800
++++ b/include/rex/graphics/vulkan/transfer_load_coverage.h	2026-12-07 08:17:55.894072780 -0700
+@@ -0,0 +1,328 @@
++#pragma once
++// rex-free coverage decision for VK_ATTACHMENT_LOAD_OP_DONT_CARE on host
++// render-target transfer passes (gpu_transfer_load_dont_care).
++//
++// A transfer pass may skip loading the destination only when the transfer
++// draws are guaranteed to overwrite every pixel of the render area. The
++// render area is the bounding box of the transfer rectangles (clamped to
++// the destination extent) rather than the full extent: on BL2 the host
++// extent is the full EDRAM-period height (e.g. 1280x2048) while the
++// transfers only cover 1280x720 (or smaller), so evaluating against the
++// full extent would never qualify and would keep Adreno TBDR binning /
++// loading / storing the unused rows. Evaluating against the tight
++// bounding box makes LOAD_OP_DONT_CARE fire whenever the rectangles cover
++// their own bounding box, and the tight renderArea keeps the tile work
++// proportional to what the transfers actually touch.
++//
++// This header is deliberately free of Vulkan/ReXGlue types so the exact
++// rectangle-union logic can be unit-tested offline (tests/tier_a_tests.cpp);
++// the caller scales guest rectangles to host pixels with HostScaleX/Y and
++// passes transfer_framebuffer->host_extent.
++
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <initializer_list>
++#include <span>
++#include <vector>
++
++namespace rex::graphics::vulkan {
++
++struct TransferCoverageRectangle {
++  uint32_t x_pixels = 0;
++  uint32_t y_pixels = 0;
++  uint32_t width_pixels = 0;
++  uint32_t height_pixels = 0;
++};
++
++// Tight render area for a transfer pass: the bounding box of the transfer
++// rectangles, clamped to the destination extent. Plain host-pixel
++// coordinates, freely convertible to VkRect2D by the caller.
++struct TransferRenderArea {
++  uint32_t x = 0;
++  uint32_t y = 0;
++  uint32_t width = 0;
++  uint32_t height = 0;
++
++  bool operator==(const TransferRenderArea& other) const {
++    return x == other.x && y == other.y && width == other.width &&
++           height == other.height;
++  }
++};
++
++struct TransferLoadDontCareDecision {
++  // Color attachment (color destinations) or depth attachment (depth
++  // destinations) may use LOAD_OP_DONT_CARE.
++  bool color_or_depth = false;
++  // Stencil attachment may also use LOAD_OP_DONT_CARE. Only true when the
++  // stencil is written by draws covering the same area (the separate
++  // stencil-bit draws, or EXT_shader_stencil_export in the depth draws).
++  bool stencil = false;
++};
++
++// Bounding box of `rectangles`, clipped to
++// [0, extent_width] x [0, extent_height]. Zero-size rectangles and
++// rectangles lying wholly outside the extent contribute nothing. When no
++// rectangle contributes (empty / degenerate input), the full extent is
++// returned so the caller falls back to the historic full-extent render
++// area and the coverage check below conservatively fails. Edge sums are
++// computed in 64-bit, so x + width cannot wrap.
++inline TransferRenderArea ComputeTransferRenderArea(
++    std::span<const TransferCoverageRectangle> rects, uint32_t extent_width,
++    uint32_t extent_height) {
++  const TransferRenderArea full_extent{0, 0, extent_width, extent_height};
++  if (extent_width == 0 || extent_height == 0 || rects.empty()) {
++    return full_extent;
++  }
++
++  uint64_t min_x = extent_width;
++  uint64_t min_y = extent_height;
++  uint64_t max_x = 0;
++  uint64_t max_y = 0;
++  bool found = false;
++  for (const TransferCoverageRectangle& rectangle : rects) {
++    if (rectangle.width_pixels == 0 || rectangle.height_pixels == 0) {
++      continue;
++    }
++    const uint64_t x0 = rectangle.x_pixels;
++    const uint64_t y0 = rectangle.y_pixels;
++    if (x0 >= extent_width || y0 >= extent_height) {
++      continue;
++    }
++    const uint64_t x1 =
++        std::min<uint64_t>(x0 + rectangle.width_pixels, extent_width);
++    const uint64_t y1 =
++        std::min<uint64_t>(y0 + rectangle.height_pixels, extent_height);
++    if (x1 <= x0 || y1 <= y0) {
++      continue;
++    }
++    found = true;
++    min_x = std::min(min_x, x0);
++    min_y = std::min(min_y, y0);
++    max_x = std::max(max_x, x1);
++    max_y = std::max(max_y, y1);
++  }
++  if (!found) {
++    return full_extent;
++  }
++  return TransferRenderArea{static_cast<uint32_t>(min_x),
++                            static_cast<uint32_t>(min_y),
++                            static_cast<uint32_t>(max_x - min_x),
++                            static_cast<uint32_t>(max_y - min_y)};
++}
++
++// Returns true only when the union of `rectangles`, clipped to
++// [area_x, area_x + area_width) x [area_y, area_y + area_height), covers
++// that whole area. Exact (coordinate decomposition over all rectangle
++// edges), conservative on any gap, and overflow-safe: edge sums are
++// computed in 64-bit.
++inline bool TransferRectanglesCoverRect(
++    std::span<const TransferCoverageRectangle> rectangles, uint32_t area_x,
++    uint32_t area_y, uint32_t area_width, uint32_t area_height) {
++  if (area_width == 0 || area_height == 0 || rectangles.empty()) {
++    return false;
++  }
++  const uint64_t area_x0 = area_x;
++  const uint64_t area_y0 = area_y;
++  const uint64_t area_x1 = area_x0 + area_width;
++  const uint64_t area_y1 = area_y0 + area_height;
++
++  struct ClippedRectangle {
++    uint64_t x0;
++    uint64_t y0;
++    uint64_t x1;
++    uint64_t y1;
++  };
++  std::vector<ClippedRectangle> clipped;
++  clipped.reserve(rectangles.size());
++  std::vector<uint64_t> xs{area_x0, area_x1};
++  std::vector<uint64_t> ys{area_y0, area_y1};
++  xs.reserve(rectangles.size() * 2 + 2);
++  ys.reserve(rectangles.size() * 2 + 2);
++
++  for (const TransferCoverageRectangle& rectangle : rectangles) {
++    if (rectangle.width_pixels == 0 || rectangle.height_pixels == 0) {
++      continue;
++    }
++    const uint64_t rect_x0 = rectangle.x_pixels;
++    const uint64_t rect_y0 = rectangle.y_pixels;
++    const uint64_t rect_x1 = rect_x0 + rectangle.width_pixels;
++    const uint64_t rect_y1 = rect_y0 + rectangle.height_pixels;
++    const uint64_t x0 = std::max(rect_x0, area_x0);
++    const uint64_t y0 = std::max(rect_y0, area_y0);
++    const uint64_t x1 = std::min(rect_x1, area_x1);
++    const uint64_t y1 = std::min(rect_y1, area_y1);
++    if (x1 <= x0 || y1 <= y0) {
++      continue;
++    }
++    clipped.push_back({x0, y0, x1, y1});
++    xs.push_back(x0);
++    xs.push_back(x1);
++    ys.push_back(y0);
++    ys.push_back(y1);
++  }
++  if (clipped.empty()) {
++    return false;
++  }
++
++  std::sort(xs.begin(), xs.end());
++  xs.erase(std::unique(xs.begin(), xs.end()), xs.end());
++  std::sort(ys.begin(), ys.end());
++  ys.erase(std::unique(ys.begin(), ys.end()), ys.end());
++
++  // Every cell of the edge decomposition lies either wholly inside or wholly
++  // outside each rectangle, so checking one containment per cell is exact.
++  for (size_t yi = 0; yi + 1 < ys.size(); ++yi) {
++    for (size_t xi = 0; xi + 1 < xs.size(); ++xi) {
++      bool covered = false;
++      for (const ClippedRectangle& rectangle : clipped) {
++        if (rectangle.x0 <= xs[xi] && rectangle.x1 >= xs[xi + 1] &&
++            rectangle.y0 <= ys[yi] && rectangle.y1 >= ys[yi + 1]) {
++          covered = true;
++          break;
++        }
++      }
++      if (!covered) {
++        return false;
++      }
++    }
++  }
++  return true;
++}
++
++inline bool TransferRectanglesCoverRect(
++    std::span<const TransferCoverageRectangle> rectangles,
++    const TransferRenderArea& area) {
++  return TransferRectanglesCoverRect(rectangles, area.x, area.y, area.width,
++                                     area.height);
++}
++
++// Whole-extent coverage: the render area is the full destination extent
++// anchored at the origin. Kept as a thin wrapper so existing callers and
++// tests keep their original meaning.
++inline bool TransferRectanglesCoverExtent(
++    std::span<const TransferCoverageRectangle> rectangles, uint32_t host_width,
++    uint32_t host_height) {
++  return TransferRectanglesCoverRect(rectangles, 0, 0, host_width, host_height);
++}
++
++// Full decision for one transfer destination, evaluated against the
++// (tight) render area:
++// - a resolve-clear cutout (has_resolve_clear_cutout) is cleared, not
++//   transferred, so it disqualifies the whole pass;
++// - empty rectangles and a zero-sized area never qualify;
++// - stencil qualifies only when stencil-bit draws or the stencil-export
++//   depth draws write the same (fully covering) rectangles. When neither
++//   writes stencil, the caller must keep stencilLoadOp = LOAD even if the
++//   color/depth decision qualifies.
++inline TransferLoadDontCareDecision DecideTransferLoadDontCare(
++    std::span<const TransferCoverageRectangle> rectangles, uint32_t area_x,
++    uint32_t area_y, uint32_t area_width, uint32_t area_height,
++    bool has_resolve_clear_cutout, bool need_stencil_bit_draws,
++    bool ext_shader_stencil_export_active) {
++  TransferLoadDontCareDecision decision;
++  if (has_resolve_clear_cutout) {
++    return decision;
++  }
++  if (!TransferRectanglesCoverRect(rectangles, area_x, area_y, area_width,
++                                   area_height)) {
++    return decision;
++  }
++  decision.color_or_depth = true;
++  decision.stencil = need_stencil_bit_draws || ext_shader_stencil_export_active;
++  return decision;
++}
++
++inline TransferLoadDontCareDecision DecideTransferLoadDontCare(
++    std::span<const TransferCoverageRectangle> rectangles,
++    const TransferRenderArea& area, bool has_resolve_clear_cutout,
++    bool need_stencil_bit_draws, bool ext_shader_stencil_export_active) {
++  return DecideTransferLoadDontCare(rectangles, area.x, area.y, area.width,
++                                    area.height, has_resolve_clear_cutout,
++                                    need_stencil_bit_draws,
++                                    ext_shader_stencil_export_active);
++}
++
++// Legacy whole-extent overload: the render area is the full extent.
++inline TransferLoadDontCareDecision DecideTransferLoadDontCare(
++    std::span<const TransferCoverageRectangle> rectangles, uint32_t host_width,
++    uint32_t host_height, bool has_resolve_clear_cutout,
++    bool need_stencil_bit_draws, bool ext_shader_stencil_export_active) {
++  return DecideTransferLoadDontCare(rectangles, 0, 0, host_width, host_height,
++                                    has_resolve_clear_cutout,
++                                    need_stencil_bit_draws,
++                                    ext_shader_stencil_export_active);
++}
++
++// Initializer-list conveniences delegating to the span versions above.
++inline TransferRenderArea ComputeTransferRenderArea(
++    std::initializer_list<TransferCoverageRectangle> rects,
++    uint32_t extent_width, uint32_t extent_height) {
++  return ComputeTransferRenderArea(
++      std::span<const TransferCoverageRectangle>(rects.begin(), rects.end()),
++      extent_width, extent_height);
++}
++
++inline bool TransferRectanglesCoverRect(
++    std::initializer_list<TransferCoverageRectangle> rectangles,
++    uint32_t area_x, uint32_t area_y, uint32_t area_width,
++    uint32_t area_height) {
++  return TransferRectanglesCoverRect(
++      std::span<const TransferCoverageRectangle>(rectangles.begin(),
++                                                 rectangles.end()),
++      area_x, area_y, area_width, area_height);
++}
++
++inline bool TransferRectanglesCoverRect(
++    std::initializer_list<TransferCoverageRectangle> rectangles,
++    const TransferRenderArea& area) {
++  return TransferRectanglesCoverRect(
++      std::span<const TransferCoverageRectangle>(rectangles.begin(),
++                                                 rectangles.end()),
++      area);
++}
++
++inline bool TransferRectanglesCoverExtent(
++    std::initializer_list<TransferCoverageRectangle> rectangles,
++    uint32_t host_width, uint32_t host_height) {
++  return TransferRectanglesCoverExtent(
++      std::span<const TransferCoverageRectangle>(rectangles.begin(),
++                                                  rectangles.end()),
++      host_width, host_height);
++}
++
++inline TransferLoadDontCareDecision DecideTransferLoadDontCare(
++    std::initializer_list<TransferCoverageRectangle> rectangles,
++    const TransferRenderArea& area, bool has_resolve_clear_cutout,
++    bool need_stencil_bit_draws, bool ext_shader_stencil_export_active) {
++  return DecideTransferLoadDontCare(
++      std::span<const TransferCoverageRectangle>(rectangles.begin(),
++                                                  rectangles.end()),
++      area, has_resolve_clear_cutout, need_stencil_bit_draws,
++      ext_shader_stencil_export_active);
++}
++
++inline TransferLoadDontCareDecision DecideTransferLoadDontCare(
++    std::initializer_list<TransferCoverageRectangle> rectangles,
++    uint32_t area_x, uint32_t area_y, uint32_t area_width,
++    uint32_t area_height, bool has_resolve_clear_cutout,
++    bool need_stencil_bit_draws, bool ext_shader_stencil_export_active) {
++  return DecideTransferLoadDontCare(
++      std::span<const TransferCoverageRectangle>(rectangles.begin(),
++                                                  rectangles.end()),
++      area_x, area_y, area_width, area_height, has_resolve_clear_cutout,
++      need_stencil_bit_draws, ext_shader_stencil_export_active);
++}
++
++inline TransferLoadDontCareDecision DecideTransferLoadDontCare(
++    std::initializer_list<TransferCoverageRectangle> rectangles,
++    uint32_t host_width, uint32_t host_height, bool has_resolve_clear_cutout,
++    bool need_stencil_bit_draws, bool ext_shader_stencil_export_active) {
++  return DecideTransferLoadDontCare(
++      std::span<const TransferCoverageRectangle>(rectangles.begin(),
++                                                  rectangles.end()),
++      host_width, host_height, has_resolve_clear_cutout, need_stencil_bit_draws,
++      ext_shader_stencil_export_active);
++}
++
++} // namespace rex::graphics::vulkan
+diff -ruN '--exclude=out' '--exclude=build' a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+--- a/src/graphics/vulkan/command_processor.cpp	2026-12-05 18:06:09.782858052 -0700
++++ b/src/graphics/vulkan/command_processor.cpp	2026-12-07 08:18:19.289937969 -0700
+@@ -2998,6 +2998,11 @@
+         }
+         REXGPU_INFO("transferencias por quadro: {:.1f} chamadas, {:.1f} draws de transferencia",
+                     count(g_cp_times.transfer_calls), count(g_cp_times.transfer_draws));
++        REXGPU_INFO("transfer load probe por quadro: transfer_passes {:.1f}, "
++                    "transfer_full_coverage_passes {:.1f}, transfer_dont_care_passes {:.1f}",
++                    count(g_cp_times.transfer_passes),
++                    count(g_cp_times.transfer_full_coverage_passes),
++                    count(g_cp_times.transfer_dont_care_passes));
+         REXGPU_INFO("atalho de resolve por quadro: {:.1f} resolves, {:.1f} texturas preenchidas, {:.2f} perdidos",
+                     count(g_cp_times.atalho_resolves), count(g_cp_times.atalho_hits),
+                     count(g_cp_times.atalho_misses));
+@@ -4032,14 +4037,20 @@
+ 
+ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+     VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer,
+-    VkImageView transfer_dest_view, bool transfer_dest_is_depth) {
++    VkImageView transfer_dest_view, bool transfer_dest_is_depth, bool load_dont_care,
++    bool stencil_load_dont_care, const VkRect2D* render_area_override) {
+   SubmitBarriers(false);
+   const ui::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
+   bool use_dynamic_rendering =
+       REXCVAR_GET(vulkan_dynamic_rendering) && vulkan_device->properties().dynamicRendering;
+ 
+   if (use_dynamic_rendering) {
+-    if (in_render_pass_ && current_framebuffer_ == framebuffer &&
++    // A requested render_area_override must not be dropped by reusing the
++    // open pass: that pass carries its own renderArea, which may differ
++    // from the override, so fall through and end / re-begin it below
++    // (the in_render_pass_ handling further down closes the old pass).
++    if (render_area_override == nullptr && in_render_pass_ &&
++        current_framebuffer_ == framebuffer &&
+         current_render_pass_ == VK_NULL_HANDLE) {
+       return;
+     }
+@@ -4074,10 +4085,15 @@
+       depth_attachment.resolveMode = VK_RESOLVE_MODE_NONE;
+       depth_attachment.resolveImageView = VK_NULL_HANDLE;
+       depth_attachment.resolveImageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+-      depth_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
++      depth_attachment.loadOp = load_dont_care ? VK_ATTACHMENT_LOAD_OP_DONT_CARE
++                                               : VK_ATTACHMENT_LOAD_OP_LOAD;
+       depth_attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+       depth_attachment.clearValue = {};
+       stencil_attachment = depth_attachment;
++      // Stencil keeps LOAD unless the caller proved the stencil is also
++      // fully overwritten (stencil-bit draws or stencil export).
++      stencil_attachment.loadOp = stencil_load_dont_care ? VK_ATTACHMENT_LOAD_OP_DONT_CARE
++                                                         : VK_ATTACHMENT_LOAD_OP_LOAD;
+     } else {
+       color_attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+       color_attachment.pNext = nullptr;
+@@ -4086,7 +4102,8 @@
+       color_attachment.resolveMode = VK_RESOLVE_MODE_NONE;
+       color_attachment.resolveImageView = VK_NULL_HANDLE;
+       color_attachment.resolveImageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+-      color_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
++      color_attachment.loadOp =
++          load_dont_care ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
+       color_attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+       color_attachment.clearValue = {};
+     }
+@@ -4095,9 +4112,13 @@
+     rendering_info.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+     rendering_info.pNext = nullptr;
+     rendering_info.flags = 0;
+-    rendering_info.renderArea.offset.x = 0;
+-    rendering_info.renderArea.offset.y = 0;
+-    rendering_info.renderArea.extent = framebuffer->host_extent;
++    if (render_area_override != nullptr) {
++      rendering_info.renderArea = *render_area_override;
++    } else {
++      rendering_info.renderArea.offset.x = 0;
++      rendering_info.renderArea.offset.y = 0;
++      rendering_info.renderArea.extent = framebuffer->host_extent;
++    }
+     rendering_info.layerCount = 1;
+     rendering_info.viewMask = 0;
+     rendering_info.colorAttachmentCount = transfer_dest_is_depth ? 0 : 1;
+diff -ruN '--exclude=out' '--exclude=build' a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
+--- a/src/graphics/vulkan/render_target_cache.cpp	2026-12-06 19:34:12.430912679 -0700
++++ b/src/graphics/vulkan/render_target_cache.cpp	2026-12-07 08:18:38.541050946 -0700
+@@ -38,6 +38,7 @@
+ #include <rex/graphics/vulkan/command_processor.h>
+ #include <rex/graphics/vulkan/deferred_command_buffer.h>
+ #include <rex/graphics/vulkan/render_target_cache.h>
++#include <rex/graphics/vulkan/transfer_load_coverage.h>
+ #include <rex/graphics/vulkan/transfer_render_pass.h>
+ #include <rex/graphics/xenos.h>
+ #include <rex/logging.h>
+@@ -78,6 +79,7 @@
+ #endif
+ 
+ REXCVAR_DECLARE(int32_t, gpu_sonda_faixas);
++REXCVAR_DECLARE(bool, gpu_cronometro);
+ 
+ REXCVAR_DEFINE_BOOL(gpu_atalho_resolve, true, "GPU",
+                     "Resolve shortcut: a resolve read back only by one texture of the same format and size copies "
+@@ -109,6 +111,13 @@
+ REXCVAR_DEFINE_BOOL(gpu_transfer_reuse_render_pass, false, "GPU/Vulkan",
+                     "Reuse the exact current render pass for natively compatible ownership transfers")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++REXCVAR_DEFINE_BOOL(gpu_transfer_load_dont_care, false, "GPU/Vulkan",
++                    "Transfer passes whose draws fully cover the destination extent use "
++                    "VK_ATTACHMENT_LOAD_OP_DONT_CARE instead of LOAD (dynamic rendering only), "
++                    "skipping the destination load on tile-based GPUs. Default off for A/B; "
++                    "depth destinations additionally require depth_transfer_not_equal_test=0 "
++                    "because that test reads the loaded depth")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ REXCVAR_DEFINE_BOOL(gpu_dedupe_resolve, true, "GPU",
+                     "Skip back-to-back identical resolve copies (no intervening draw): keeps texture "
+                     "invalidation, skips the redundant dump and copy dispatches")
+@@ -4864,6 +4873,21 @@
+   image_create_info.extent.height =
+       HostScaleY(GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples));
+   image_create_info.extent.depth = 1;
++  // Phase 12.1 Adreno alignment inventory: log only the first 32 creations
++  // whose extent is not 16-aligned in either dimension (creation-time only,
++  // so this is bounded and off the frame path).
++  if ((image_create_info.extent.width & 15) != 0 || (image_create_info.extent.height & 15) != 0) {
++    static std::atomic<uint32_t> rt_align_logged{0};
++    if (rt_align_logged.load(std::memory_order_relaxed) < 32) {
++      const uint32_t n = rt_align_logged.fetch_add(1, std::memory_order_relaxed) + 1;
++      if (n <= 32) {
++        REXGPU_INFO("[rt-align] n={} extent={}x{} depth={} fmt={} pitch_tiles={} msaa={}", n,
++                    image_create_info.extent.width, image_create_info.extent.height,
++                    uint32_t(key.is_depth), uint32_t(key.resource_format),
++                    uint32_t(key.pitch_tiles_at_32bpp), uint32_t(key.msaa_samples));
++      }
++    }
++  }
+   image_create_info.mipLevels = 1;
+   image_create_info.arrayLayers = 1;
+   if (key.msaa_samples == xenos::MsaaSamples::k2X && !msaa_2x_attachments_supported_) {
+@@ -8095,9 +8119,84 @@
+ 
+       // Perform the transfers for the render target.
+ 
++      // gpu_transfer_load_dont_care: decide before entering the pass whether
++      // the transfer rectangles (scaled to host pixels, with the resolve-clear
++      // cutout applied exactly as the draws below apply it) cover the whole
++      // render area. The render area is tightened to the rectangles'
++      // bounding box (clamped to host_extent): host_extent is the full
++      // EDRAM-period height (e.g. 1280x2048) while BL2 transfers cover only
++      // 1280x720 or smaller, so evaluating against the full extent would
++      // never qualify for LOAD_OP_DONT_CARE and would keep TBDR binning /
++      // loading / storing the unused rows on every transfer pass. Skipped
++      // entirely (zero overhead) unless the feature or the gpu_cronometro
++      // probe counters are on.
++      bool load_dont_care = false;
++      bool stencil_load_dont_care = false;
++      VkRect2D vk_render_area{};
++      const VkRect2D* render_area_override = nullptr;
++      if (REXCVAR_GET(gpu_transfer_load_dont_care) || REXCVAR_GET(gpu_cronometro)) {
++        std::vector<TransferCoverageRectangle> scaled_rectangles;
++        scaled_rectangles.reserve(current_transfers.size());
++        for (const Transfer& transfer : current_transfers) {
++          Transfer::Rectangle transfer_rectangles[Transfer::kMaxRectanglesWithCutout];
++          const uint32_t transfer_rectangle_count = transfer.GetRectangles(
++              dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
++              transfer_rectangles, resolve_clear_rectangle);
++          for (uint32_t j = 0; j < transfer_rectangle_count; ++j) {
++            scaled_rectangles.push_back(
++                {HostScaleX(transfer_rectangles[j].x_pixels),
++                 HostScaleY(transfer_rectangles[j].y_pixels),
++                 HostScaleX(transfer_rectangles[j].width_pixels),
++                 HostScaleY(transfer_rectangles[j].height_pixels)});
++          }
++        }
++        const TransferRenderArea render_area = ComputeTransferRenderArea(
++            scaled_rectangles, transfer_framebuffer->host_extent.width,
++            transfer_framebuffer->host_extent.height);
++        const TransferLoadDontCareDecision decision = DecideTransferLoadDontCare(
++            scaled_rectangles, render_area, resolve_clear_rectangle != nullptr,
++            need_stencil_bit_draws, vulkan_device->extensions().ext_EXT_shader_stencil_export);
++        const bool full_coverage = decision.color_or_depth;
++        // Depth transfers read the loaded depth when the not-equal test is
++        // on (the default), so a covered depth pixel is not guaranteed to be
++        // written then; color draws (no blend, no depth read) and the
++        // always-replace stencil ops are. Stencil follows the helper: only
++        // when stencil-bit draws or stencil export write the same rects.
++        const bool primary_dont_care =
++            full_coverage &&
++            (!dest_rt_key.is_depth || !REXCVAR_GET(depth_transfer_not_equal_test));
++        load_dont_care = REXCVAR_GET(gpu_transfer_load_dont_care) && primary_dont_care;
++        stencil_load_dont_care = REXCVAR_GET(gpu_transfer_load_dont_care) && full_coverage &&
++                                 decision.stencil && dest_rt_key.is_depth;
++        // Tighten the pass to the covered bounding box even when the
++        // rectangles do not cover it (LOAD still applies, TBDR just stops
++        // binning / loading / storing outside it). Gated on the feature
++        // cvar alone - probe-only (gpu_cronometro) runs keep the historic
++        // full-extent render area.
++        if (REXCVAR_GET(gpu_transfer_load_dont_care) && render_area.width > 0 &&
++            render_area.height > 0) {
++          vk_render_area.offset.x = int32_t(render_area.x);
++          vk_render_area.offset.y = int32_t(render_area.y);
++          vk_render_area.extent.width = render_area.width;
++          vk_render_area.extent.height = render_area.height;
++          render_area_override = &vk_render_area;
++        }
++        g_cp_times.transfer_passes.fetch_add(1, std::memory_order_relaxed);
++        if (full_coverage) {
++          g_cp_times.transfer_full_coverage_passes.fetch_add(1, std::memory_order_relaxed);
++        }
++        if (load_dont_care || stencil_load_dont_care) {
++          g_cp_times.transfer_dont_care_passes.fetch_add(1, std::memory_order_relaxed);
++        }
++      }
++
+       command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+-          transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth);
++          transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth,
++          load_dont_care, stencil_load_dont_care, render_area_override);
+ 
++      // The stencil clear rects below come from the same
++      // transfer.GetRectangles(...) set the tight render_area was computed
++      // from, so every clear rect lies inside renderArea.
+       if (stencil_clear_rectangle_count) {
+         VkClearAttachment* stencil_clear_attachment;
+         VkClearRect* stencil_clear_rect_write_ptr;

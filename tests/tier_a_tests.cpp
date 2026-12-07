@@ -36,6 +36,7 @@
 #include "ring_progress_wait_linux.h"
 #endif
 #include "rex/graphics/pipeline/shader/published_value.h"
+#include "rex/graphics/vulkan/transfer_load_coverage.h"
 #include "rex/ui/vulkan/pipeline_cache_storage.h"
 #include "spirv_cache_format.h"
 
@@ -1371,6 +1372,274 @@ void TestSpirvCacheHeaderGates() {
   std::filesystem::remove_all(dir);
 }
 
+void TestTransferLoadDontCareCoverage() {
+  using rex::graphics::vulkan::DecideTransferLoadDontCare;
+  using rex::graphics::vulkan::TransferCoverageRectangle;
+  using rex::graphics::vulkan::TransferRectanglesCoverExtent;
+
+  const std::vector<TransferCoverageRectangle> kFull = {{0, 0, 1280, 720}};
+  const std::vector<TransferCoverageRectangle> kEmpty;
+
+  // Empty and zero-extent inputs can never qualify.
+  CHECK_EQ(TransferRectanglesCoverExtent(kEmpty, 1280, 720), false);
+  CHECK_EQ(TransferRectanglesCoverExtent(kFull, 0, 720), false);
+  CHECK_EQ(TransferRectanglesCoverExtent(kFull, 1280, 0), false);
+  CHECK_EQ(TransferRectanglesCoverExtent(kFull, 0, 0), false);
+  CHECK_EQ(DecideTransferLoadDontCare(kEmpty, 1280, 720, false, true, false)
+               .color_or_depth,
+           false);
+  CHECK_EQ(DecideTransferLoadDontCare(kFull, 0, 0, false, true, false).stencil, false);
+
+  // Partial coverage: any missing edge or interior pixel disqualifies.
+  CHECK_EQ(TransferRectanglesCoverExtent({{0, 0, 640, 720}}, 1280, 720), false);
+  CHECK_EQ(TransferRectanglesCoverExtent({{0, 0, 1280, 719}}, 1280, 720), false);
+  CHECK_EQ(TransferRectanglesCoverExtent({{1, 0, 1280, 720}}, 1280, 720), false);
+  CHECK_EQ(TransferRectanglesCoverExtent({{0, 1, 1280, 720}}, 1280, 720), false);
+  CHECK_EQ(TransferRectanglesCoverExtent({{0, 0, 0, 720}}, 1280, 720), false);
+
+  // Single full-coverage rectangle, including oversized / saturating sizes
+  // (clipped in 64-bit, so x + width cannot wrap).
+  CHECK(TransferRectanglesCoverExtent(kFull, 1280, 720));
+  CHECK(TransferRectanglesCoverExtent({{0, 0, 2000, 1000}}, 1280, 720));
+  CHECK(TransferRectanglesCoverExtent({{0, 0, 0xFFFFFFFFu, 720}}, 1280, 720));
+  CHECK(TransferRectanglesCoverExtent({{0, 0, 0xFFFFFFFFu, 0xFFFFFFFFu}}, 1280, 720));
+  CHECK_EQ(TransferRectanglesCoverExtent({{0xFFFFFFF0u, 0, 100, 100}}, 100, 100), false);
+
+  // Multi-band coverage: vertical bands (out of order) and horizontal bands.
+  CHECK(TransferRectanglesCoverExtent(
+      {{0, 480, 1280, 240}, {0, 0, 1280, 240}, {0, 240, 1280, 240}}, 1280, 720));
+  CHECK(TransferRectanglesCoverExtent({{0, 0, 640, 720}, {640, 0, 640, 720}}, 1280, 720));
+  // Rectangles may extend past the right/bottom edge; they clip to the extent.
+  CHECK(TransferRectanglesCoverExtent({{0, 0, 50, 100}, {50, 0, 100, 100}}, 100, 100));
+
+  // A one-pixel gap between bands (or a missing corner) disqualifies, even
+  // when the summed rectangle areas would reach the extent area.
+  CHECK_EQ(TransferRectanglesCoverExtent({{0, 0, 100, 50}, {0, 51, 100, 49}}, 100, 100),
+           false);
+  CHECK_EQ(TransferRectanglesCoverExtent({{0, 0, 80, 80}, {20, 20, 80, 80}}, 100, 100),
+           false);  // Overlap double-counts area; corners stay uncovered.
+  CHECK_EQ(TransferRectanglesCoverExtent({{0, 0, 50, 100}, {0, 0, 50, 100}}, 100, 100),
+           false);  // Duplicates do not add coverage.
+
+  // Overlapping rectangles whose union really is the whole extent qualify.
+  CHECK(TransferRectanglesCoverExtent({{0, 0, 100, 60}, {0, 40, 100, 60}}, 100, 100));
+  CHECK(TransferRectanglesCoverExtent({{0, 0, 100, 100}, {0, 0, 100, 100}}, 100, 100));
+
+  // A resolve-clear cutout leaves pixels unwritten by the transfers, so the
+  // decision is false even for geometrically full coverage.
+  {
+    auto decision = DecideTransferLoadDontCare(kFull, 1280, 720, true, true, true);
+    CHECK_EQ(decision.color_or_depth, false);
+    CHECK_EQ(decision.stencil, false);
+  }
+
+  // Stencil: DONT_CARE only when a writing mechanism covers the same rects -
+  // the separate stencil-bit draws, or EXT_shader_stencil_export in the main
+  // depth draws. With neither, the primary (color/depth) decision still
+  // qualifies but stencil must keep LOAD.
+  {
+    auto by_stencil_bits = DecideTransferLoadDontCare(kFull, 1280, 720, false, true, false);
+    CHECK(by_stencil_bits.color_or_depth);
+    CHECK(by_stencil_bits.stencil);
+
+    auto by_stencil_export = DecideTransferLoadDontCare(kFull, 1280, 720, false, false, true);
+    CHECK(by_stencil_export.color_or_depth);
+    CHECK(by_stencil_export.stencil);
+
+    auto not_written = DecideTransferLoadDontCare(kFull, 1280, 720, false, false, false);
+    CHECK(not_written.color_or_depth);
+    CHECK_EQ(not_written.stencil, false);
+
+    auto partial = DecideTransferLoadDontCare({{0, 0, 10, 10}}, 1280, 720, false, true, true);
+    CHECK_EQ(partial.color_or_depth, false);
+    CHECK_EQ(partial.stencil, false);
+  }
+}
+
+void TestTransferRenderAreaAndTightCoverage() {
+  using rex::graphics::vulkan::ComputeTransferRenderArea;
+  using rex::graphics::vulkan::DecideTransferLoadDontCare;
+  using rex::graphics::vulkan::TransferCoverageRectangle;
+  using rex::graphics::vulkan::TransferRectanglesCoverExtent;
+  using rex::graphics::vulkan::TransferRectanglesCoverRect;
+  using rex::graphics::vulkan::TransferRenderArea;
+
+  // Single 1280x720 rect inside a 1280x2048 host extent (the BL2 device
+  // probe shape): the tight render area is the rect itself, and against
+  // that area - unlike the full extent - it fully qualifies.
+  {
+    const std::vector<TransferCoverageRectangle> rects = {{0, 0, 1280, 720}};
+    const TransferRenderArea area = ComputeTransferRenderArea(rects, 1280, 2048);
+    CHECK_EQ(area.x, 0u);
+    CHECK_EQ(area.y, 0u);
+    CHECK_EQ(area.width, 1280u);
+    CHECK_EQ(area.height, 720u);
+    CHECK_EQ(TransferRectanglesCoverExtent(rects, 1280, 2048), false);
+    CHECK(TransferRectanglesCoverRect(rects, area));
+    CHECK(TransferRectanglesCoverRect(rects, 0, 0, 1280, 720));
+    const auto decision = DecideTransferLoadDontCare(rects, area, false, false, false);
+    CHECK(decision.color_or_depth);
+    CHECK_EQ(decision.stencil, false);
+    const auto by_stencil_bits =
+        DecideTransferLoadDontCare(rects, 0, 0, 1280, 720, false, true, false);
+    CHECK(by_stencil_bits.color_or_depth);
+    CHECK(by_stencil_bits.stencil);
+  }
+
+  // Two rects forming an L-shape: the render area is their union bounding
+  // box, but the missing corner means the rects do not cover it.
+  {
+    const std::vector<TransferCoverageRectangle> rects = {{0, 0, 1280, 360},
+                                                          {0, 360, 640, 360}};
+    const TransferRenderArea area = ComputeTransferRenderArea(rects, 1280, 2048);
+    CHECK_EQ(area.x, 0u);
+    CHECK_EQ(area.y, 0u);
+    CHECK_EQ(area.width, 1280u);
+    CHECK_EQ(area.height, 720u);
+    CHECK_EQ(TransferRectanglesCoverRect(rects, area), false);
+    const auto decision = DecideTransferLoadDontCare(rects, area, false, true, true);
+    CHECK_EQ(decision.color_or_depth, false);
+    CHECK_EQ(decision.stencil, false);
+  }
+
+  // Offset rect: the render area follows the rect, not the origin, and a
+  // render area that is shifted or enlarged relative to the rect fails.
+  {
+    const std::vector<TransferCoverageRectangle> rects = {{64, 128, 256, 256}};
+    const TransferRenderArea area = ComputeTransferRenderArea(rects, 1280, 2048);
+    CHECK_EQ(area.x, 64u);
+    CHECK_EQ(area.y, 128u);
+    CHECK_EQ(area.width, 256u);
+    CHECK_EQ(area.height, 256u);
+    const auto decision = DecideTransferLoadDontCare(rects, area, false, false, false);
+    CHECK(decision.color_or_depth);
+    CHECK_EQ(TransferRectanglesCoverRect(rects, 0, 128, 256, 256), false);
+    CHECK_EQ(DecideTransferLoadDontCare(rects, 0, 128, 256, 256, false, false, false)
+                 .color_or_depth,
+             false);
+    // A one-pixel gap inside the bounding box also disqualifies.
+    const std::vector<TransferCoverageRectangle> gapped = {{64, 128, 256, 128},
+                                                           {64, 257, 256, 127}};
+    const TransferRenderArea gapped_area = ComputeTransferRenderArea(gapped, 1280, 2048);
+    CHECK_EQ(gapped_area.x, 64u);
+    CHECK_EQ(gapped_area.y, 128u);
+    CHECK_EQ(gapped_area.width, 256u);
+    CHECK_EQ(gapped_area.height, 256u);
+    CHECK_EQ(DecideTransferLoadDontCare(gapped, gapped_area, false, true, true)
+                 .color_or_depth,
+             false);
+    // A resolve-clear cutout still disqualifies against the tight area.
+    const auto cutout = DecideTransferLoadDontCare(rects, area, true, true, true);
+    CHECK_EQ(cutout.color_or_depth, false);
+    CHECK_EQ(cutout.stencil, false);
+  }
+
+  // Rectangles extending past the host extent clamp cleanly, including
+  // saturating sizes (no 32-bit wrap in x + width / y + height).
+  {
+    const std::vector<TransferCoverageRectangle> past_edge = {{1200, 700, 200, 100}};
+    const TransferRenderArea area = ComputeTransferRenderArea(past_edge, 1280, 720);
+    CHECK_EQ(area.x, 1200u);
+    CHECK_EQ(area.y, 700u);
+    CHECK_EQ(area.width, 80u);
+    CHECK_EQ(area.height, 20u);
+    CHECK(DecideTransferLoadDontCare(past_edge, area, false, false, false).color_or_depth);
+
+    const std::vector<TransferCoverageRectangle> oversized = {{0, 0, 2000, 1000}};
+    const TransferRenderArea oversized_area =
+        ComputeTransferRenderArea(oversized, 1280, 720);
+    CHECK_EQ(oversized_area.x, 0u);
+    CHECK_EQ(oversized_area.y, 0u);
+    CHECK_EQ(oversized_area.width, 1280u);
+    CHECK_EQ(oversized_area.height, 720u);
+    CHECK(
+        DecideTransferLoadDontCare(oversized, oversized_area, false, false, false)
+            .color_or_depth);
+
+    const std::vector<TransferCoverageRectangle> saturating = {
+        {0, 0, 0xFFFFFFFFu, 0xFFFFFFFFu}};
+    const TransferRenderArea saturating_area =
+        ComputeTransferRenderArea(saturating, 1280, 2048);
+    CHECK_EQ(saturating_area.width, 1280u);
+    CHECK_EQ(saturating_area.height, 2048u);
+    CHECK(
+        DecideTransferLoadDontCare(saturating, saturating_area, false, false, false)
+            .color_or_depth);
+
+    // A rect starting past the extent contributes nothing: fall back to
+    // the full extent, where it (correctly) does not qualify.
+    const std::vector<TransferCoverageRectangle> outside = {{0xFFFFFFF0u, 0, 100, 100}};
+    const TransferRenderArea outside_area = ComputeTransferRenderArea(outside, 100, 100);
+    CHECK_EQ(outside_area.x, 0u);
+    CHECK_EQ(outside_area.y, 0u);
+    CHECK_EQ(outside_area.width, 100u);
+    CHECK_EQ(outside_area.height, 100u);
+    CHECK_EQ(DecideTransferLoadDontCare(outside, outside_area, false, true, true)
+                 .color_or_depth,
+             false);
+  }
+
+  // Empty and degenerate inputs fall back to the full extent and never
+  // qualify against it.
+  {
+    const std::vector<TransferCoverageRectangle> empty;
+    const TransferRenderArea empty_area = ComputeTransferRenderArea(empty, 1280, 2048);
+    CHECK_EQ(empty_area.x, 0u);
+    CHECK_EQ(empty_area.y, 0u);
+    CHECK_EQ(empty_area.width, 1280u);
+    CHECK_EQ(empty_area.height, 2048u);
+    CHECK_EQ(DecideTransferLoadDontCare(empty, empty_area, false, true, false)
+                 .color_or_depth,
+             false);
+
+    const std::vector<TransferCoverageRectangle> degenerate = {{0, 0, 0, 720},
+                                                               {10, 10, 100, 0}};
+    const TransferRenderArea degenerate_area =
+        ComputeTransferRenderArea(degenerate, 1280, 2048);
+    CHECK_EQ(degenerate_area.x, 0u);
+    CHECK_EQ(degenerate_area.y, 0u);
+    CHECK_EQ(degenerate_area.width, 1280u);
+    CHECK_EQ(degenerate_area.height, 2048u);
+    CHECK_EQ(DecideTransferLoadDontCare(degenerate, degenerate_area, false, true, false)
+                 .color_or_depth,
+             false);
+
+    const std::vector<TransferCoverageRectangle> rects = {{0, 0, 1280, 720}};
+    const TransferRenderArea zero_area = ComputeTransferRenderArea(rects, 0, 720);
+    CHECK_EQ(zero_area.x, 0u);
+    CHECK_EQ(zero_area.y, 0u);
+    CHECK_EQ(zero_area.width, 0u);
+    CHECK_EQ(zero_area.height, 720u);
+    CHECK_EQ(DecideTransferLoadDontCare(rects, zero_area, false, true, false)
+                 .color_or_depth,
+             false);
+  }
+
+  // Multiple rects (out of order) whose union really is their bounding
+  // box qualify against the tight area.
+  {
+    const std::vector<TransferCoverageRectangle> bands = {{64, 256, 256, 128},
+                                                          {64, 128, 256, 128}};
+    const TransferRenderArea area = ComputeTransferRenderArea(bands, 1280, 2048);
+    CHECK_EQ(area.x, 64u);
+    CHECK_EQ(area.y, 128u);
+    CHECK_EQ(area.width, 256u);
+    CHECK_EQ(area.height, 256u);
+    CHECK(DecideTransferLoadDontCare(bands, area, false, false, false).color_or_depth);
+    CHECK_EQ(TransferRectanglesCoverExtent(bands, 1280, 2048), false);
+
+    const std::vector<TransferCoverageRectangle> halves = {{0, 360, 1280, 360},
+                                                           {0, 0, 1280, 360}};
+    const TransferRenderArea halves_area = ComputeTransferRenderArea(halves, 1280, 2048);
+    CHECK_EQ(halves_area.x, 0u);
+    CHECK_EQ(halves_area.y, 0u);
+    CHECK_EQ(halves_area.width, 1280u);
+    CHECK_EQ(halves_area.height, 720u);
+    CHECK(
+        DecideTransferLoadDontCare(halves, halves_area, false, true, false).stencil);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1397,6 +1666,8 @@ int main() {
   TestThreadAffinityEdgeCases();
   TestSyncSkipFrameTargetBoundaries();
   TestSpirvCacheHeaderGates();
+  TestTransferLoadDontCareCoverage();
+  TestTransferRenderAreaAndTightCoverage();
 
   std::printf("%d passed, %d failed\n", g_passed, g_failed);
   return g_failed == 0 ? 0 : 1;

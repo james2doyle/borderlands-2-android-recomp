@@ -772,13 +772,27 @@ This is a support feature, not a performance optimization.
 
 ### 12.1 Adreno 16-pixel alignment audit
 
-- [ ] First inventory actual host render-target extents, especially MSAA targets.
-- [ ] Confirm whether any hot target has a non-16-aligned width or height.
+- [x] First inventory actual host render-target extents, especially MSAA targets.
+- [x] Confirm whether any hot target has a non-16-aligned width or height.
 - [ ] Only then test padding host allocations to 16-pixel multiples.
 - [ ] Clamp viewport, resolve, and copy bounds to guest-visible dimensions.
 - [ ] Do not alter guest pitch or EDRAM ownership.
 
 Normal 1x BL2 targets are already tile-aligned. MSAA heights can be 40 pixels at `tools/rexglue-sdk-android/src/graphics/pipeline/render_target/cache.cpp:819`.
+
+**Inventory (2026-12-07).** The `[rt-align]` creation probe in
+`android/patches/43-vulkan-transfer-load-dont-care.patch` confirmed 4
+non-16-aligned 4× MSAA render targets on `MAIN MENU` on `30c1f958`
+(`borderlands_085.log`): `360×1824`, `680×968`, `440×1496` (depth, `fmt=0`),
+and `200×3280` (color, `fmt=5`). This checks off the first two inventory
+items above; padding and guest-visible clamping remain open. The same patch's
+`gpu_transfer_load_dont_care` (tightened transfer `renderArea` plus
+`gpu_cronometro` pass/coverage counters; `5053 passed, 0 failed` in
+`tests/tier_a_tests.cpp`) was screened on `30c1f958` `MAIN MENU`: `47.0 / 49.0`
+transfer passes/frame activated `LOAD_OP_DONT_CARE` + tight `renderArea`, with
+a clean `MAIN MENU` and 0 `FATAL`/`DEVICE_LOST`, but `transferencias` remained
+neutral (`12.4–14.8 ms` T vs `12.8–13.0 ms` C; total GPU `59.1–66.9 ms` T vs
+`61.3–62.1 ms` C). Default remains `false`.
 
 BioShock measured 22 → 46 FPS after aligning a 540p Adreno 710 target, but that result is not automatically transferable.
 
@@ -879,6 +893,8 @@ Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T
 - [x] XMA unknown-register log-suppression screen completed 2026-12-06: four-pair ABBA removes ~95% of post-HUD log volume but is neutral (mean frame −1.21% / command CPU +2.33% / worst window −0.90%); default remains true, no performance promotion.
 - [x] `vulkan_max_frames_in_flight=2` rejected on CONTINUE 2026-12-06: mean frame +8.79%, command CPU +5.42%, worst window +19.45%; keep default 1. Corrected evidence shows a D3D9 ring/query thread, not a stale movie clock; next work must reduce the measured drawing/transfer GPU cost rather than add queueing.
 - [x] Exact transfer render-pass reuse screened on CONTINUE 2026-12-06 (`android/patches/42-vulkan-transfer-render-pass-reuse.patch`): 8/8 valid runs and real activation, but mean frame +1.62%, command CPU +0.03%, worst window +0.85% paired medians. Correctness/images pass; no cadence or GPU-time win is claimed, so `gpu_transfer_reuse_render_pass=false` remains the default. See [VALIDATION.md](VALIDATION.md#2026-12-06-exact-transfer-render-pass-reuse-stays-default-off).
+- [x] Transfer `LOAD_OP_DONT_CARE` + tight `renderArea` screened on `30c1f958` `MAIN MENU` 2026-12-07 (`gpu_transfer_load_dont_care`, patch `android/patches/43-vulkan-transfer-load-dont-care.patch`, `gpu_cronometro` pass/coverage counters, `5053 passed, 0 failed` in `tests/tier_a_tests.cpp`): `47.0 / 49.0` transfer passes/frame activated `LOAD_OP_DONT_CARE` + tight `renderArea`, clean `MAIN MENU`, 0 `FATAL`/`DEVICE_LOST`, but `transferencias` neutral (`12.4–14.8 ms` T vs `12.8–13.0 ms` C; total GPU `59.1–66.9 ms` T vs `61.3–62.1 ms` C). Default remains `false`.
+- [x] Adreno 16-pixel alignment inventory completed 2026-12-07: the `[rt-align]` creation probe confirmed 4 non-16-aligned 4× MSAA render targets on `MAIN MENU` (`360×1824`, `680×968`, `440×1496` depth `fmt=0`, and `200×3280` color `fmt=5`), checking off the first two inventory items in Section 12.1; padding/clamping remain open.
 - [x] Save/load gate closed 2026-11-26: the load reaches the Claptrap's Place gameplay HUD
       (vision-verified `+90`, `LV 01`, `7/37`, minimap, objective). The earlier D3D9
       query-completion "hang" and unlocated spin function were a screen-classifier false positive;
