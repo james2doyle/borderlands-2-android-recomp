@@ -494,6 +494,18 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   `DONT_CARE`/`NONE` with `0.0` re-entries and clean `MAIN MENU`, but packed
   `D24S8` still transfers the 32-bit plane for depth; default remains `false`.
 
+## 50 Async persistent-draw policy and held-frame accounting
+
+- `50-vulkan-async-persistent-draws.patch` — fixes cumulative `held` frame
+  accounting under `vulkan_async_skip_incomplete_frames` and adds
+  `vulkan_async_never_skip_persistent_draws` (default `true`, hot-reload) to
+  compile memexport / no-depth / 2D UI draws synchronously on async misses
+  via `pipeline_skip_policy.h` (offline tests in `tests/tier_a_tests.cpp`:
+  `6113 passed, 0 failed`). On `30c1f958` `cache_off` (`borderlands_102.log`),
+  Scaleform menu text still had dropped glyphs under `never_blocks`, so
+  `async_shader_compilation` remains default `false` (warm `cache_on` already
+  precompiles in 0.22 s with `sync=0`).
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the

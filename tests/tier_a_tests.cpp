@@ -39,6 +39,7 @@
 #include "rex/graphics/pipeline/shader/published_value.h"
 #include "rex/graphics/pipeline/shader/spirv_translation_snapshot.h"
 #include "rex/graphics/vulkan/atalho_direct_eligibility.h"
+#include "rex/graphics/vulkan/pipeline_skip_policy.h"
 #include "rex/graphics/vulkan/rt_extent_align.h"
 #include "rex/graphics/vulkan/stencil_pass_epoch.h"
 #include "rex/graphics/vulkan/transfer_guest_pass.h"
@@ -98,6 +99,14 @@ std::string ShowVal(rex::graphics::vulkan::StencilPassState state) {
 
 std::string ShowVal(rex::ui::vulkan::PipelineCacheFile::Status status) {
   return rex::ui::vulkan::PipelineCacheFile::StatusToString(status);
+}
+
+std::string ShowVal(rex::graphics::vulkan::PipelineMissingAction action) {
+  switch (action) {
+    case rex::graphics::vulkan::PipelineMissingAction::kSkipDraw: return "skip";
+    case rex::graphics::vulkan::PipelineMissingAction::kCompileSynchronously: return "sync";
+  }
+  return "<unknown missing action>";
 }
 
 std::string ShowVal(const std::vector<uint8_t>& value) {
@@ -2647,6 +2656,96 @@ void TestPerformanceHintFrameWorkHelpers() {
   CHECK(!rex::platform::PerformanceHintEnabled());
 }
 
+// ---------------------------------------------------------------------------
+// Async pipeline-miss skip policy (Phase 2.6 cold-cache glyph loss)
+// ---------------------------------------------------------------------------
+
+void TestPipelineSkipPolicy() {
+  using rex::graphics::vulkan::DecidePipelineMissingAction;
+  using rex::graphics::vulkan::PipelineMissingAction;
+  using rex::graphics::vulkan::PipelineSkipPolicyInput;
+  using rex::graphics::vulkan::ShouldHoldIncompleteFrame;
+
+  // Args: never_skip_persistent, async_compilation, never_blocks,
+  // memexport, has_depth_attachment, depth_test_enabled, depth_write_enabled.
+  auto decide = [](bool never_skip_persistent, bool async_compilation, bool never_blocks,
+                   bool memexport, bool has_depth_attachment, bool depth_test_enabled,
+                   bool depth_write_enabled) {
+    PipelineSkipPolicyInput input;
+    input.cvar_enabled = never_skip_persistent;
+    input.async_shader_compilation = async_compilation;
+    input.never_blocks = never_blocks;
+    input.memexport_writes_possible = memexport;
+    input.has_depth_attachment = has_depth_attachment;
+    input.depth_test_enabled = depth_test_enabled;
+    input.depth_write_enabled = depth_write_enabled;
+    return DecidePipelineMissingAction(input);
+  };
+
+  // No async skipping configured: misses already compile synchronously,
+  // whatever the draw shape (default behaviour is preserved).
+  CHECK_EQ(decide(true, false, false, false, false, false, false),
+           PipelineMissingAction::kCompileSynchronously);
+  CHECK_EQ(decide(true, false, false, true, false, false, false),
+           PipelineMissingAction::kCompileSynchronously);
+  CHECK_EQ(decide(false, false, false, false, true, true, true),
+           PipelineMissingAction::kCompileSynchronously);
+
+  // Phase 2.6 never-blocks mode: transient 3D scene draws (depth
+  // attachment bound AND depth test/write enabled) may be skipped and
+  // the frame held; persistent-risk draws must not.
+  // 3D opaque scene draw: test + write on.
+  CHECK_EQ(decide(true, true, true, false, true, true, true), PipelineMissingAction::kSkipDraw);
+  // 3D transparent scene draw: test on, write off.
+  CHECK_EQ(decide(true, false, true, false, true, true, false), PipelineMissingAction::kSkipDraw);
+  // Depth write on (test off) with an attachment still counts as a
+  // depth-using scene draw.
+  CHECK_EQ(decide(true, true, true, false, true, false, true), PipelineMissingAction::kSkipDraw);
+  // Memexport writes guest memory: dropping the draw loses the write.
+  CHECK_EQ(decide(true, true, true, true, true, true, true),
+           PipelineMissingAction::kCompileSynchronously);
+  CHECK_EQ(decide(true, true, true, true, false, false, false),
+           PipelineMissingAction::kCompileSynchronously);
+  // Color-only no-attachment 2D/UI/font-atlas draws may resolve into a
+  // guest-cached texture; one skip permanently blanks those glyphs.
+  CHECK_EQ(decide(true, true, true, false, false, false, false),
+           PipelineMissingAction::kCompileSynchronously);
+  // No attachment stays persistent-risk even if RB_DEPTHCONTROL has
+  // test/write bits set.
+  CHECK_EQ(decide(true, true, true, false, false, true, true),
+           PipelineMissingAction::kCompileSynchronously);
+  // Scaleform/UE3 UI with a D24S8 attachment still bound (stencil
+  // clipping/masking) but z_enable == z_write_enable == false: pure 2D
+  // glyph/post draws. Attachment presence alone must not classify
+  // these transient - one cold-cache skip permanently blanks glyphs.
+  CHECK_EQ(decide(true, true, true, false, true, false, false),
+           PipelineMissingAction::kCompileSynchronously);
+
+  // Placeholder mode (async on, never-blocks off) skips draws the same
+  // way, so the same protection applies there.
+  CHECK_EQ(decide(true, true, false, false, true, true, true), PipelineMissingAction::kSkipDraw);
+  CHECK_EQ(decide(true, true, false, false, true, false, false),
+           PipelineMissingAction::kCompileSynchronously);
+  CHECK_EQ(decide(true, true, false, true, true, true, true),
+           PipelineMissingAction::kCompileSynchronously);
+
+  // CVAR off: exact legacy behaviour (any async miss may skip).
+  CHECK_EQ(decide(false, true, true, false, false, false, false), PipelineMissingAction::kSkipDraw);
+  CHECK_EQ(decide(false, true, true, true, true, true, true), PipelineMissingAction::kSkipDraw);
+  CHECK_EQ(decide(false, true, false, false, true, false, false), PipelineMissingAction::kSkipDraw);
+
+  // Swap hold predicate: only when async skipping is on, incomplete
+  // frames are hidden, and this frame actually used placeholder or
+  // pending work.
+  CHECK(ShouldHoldIncompleteFrame(true, true, true, false, true));
+  CHECK(ShouldHoldIncompleteFrame(true, false, true, true, false));
+  CHECK(ShouldHoldIncompleteFrame(false, true, true, true, true));
+  CHECK(!ShouldHoldIncompleteFrame(true, true, true, false, false));
+  CHECK(!ShouldHoldIncompleteFrame(false, false, true, true, true));
+  CHECK(!ShouldHoldIncompleteFrame(true, true, false, false, true));   // hold disabled
+  CHECK(!ShouldHoldIncompleteFrame(true, true, false, true, false));   // hold disabled
+}
+
 }  // namespace
 
 int main() {
@@ -2681,6 +2780,7 @@ int main() {
   TestAtalhoDirectEligibility();
   TestRenderTargetExtentAlign16();
   TestPerformanceHintFrameWorkHelpers();
+  TestPipelineSkipPolicy();
 
   std::printf("%d passed, %d failed\n", g_passed, g_failed);
   return g_failed == 0 ? 0 : 1;

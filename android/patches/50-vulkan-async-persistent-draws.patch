@@ -1,0 +1,546 @@
+diff -ruN '--exclude=out' '--exclude=build' a/include/rex/graphics/vulkan/pipeline_cache.h b/include/rex/graphics/vulkan/pipeline_cache.h
+--- a/include/rex/graphics/vulkan/pipeline_cache.h	2026-12-07 08:59:26.051097128 -0700
++++ b/include/rex/graphics/vulkan/pipeline_cache.h	2026-12-07 11:26:42.550588721 -0700
+@@ -86,17 +86,23 @@
+       const Shader& shader, uint32_t interpolator_mask, uint32_t param_gen_pos,
+       reg::RB_DEPTHCONTROL normalized_depth_control) const;
+ 
++  // force_synchronous: never queue async translation for this draw and
++  // bounded-wait for a translation a worker already started (see
++  // pipeline_skip_policy.h). Default false preserves legacy behaviour.
+   bool EnsureShadersTranslated(VulkanShader::VulkanTranslation* vertex_shader,
+                                VulkanShader::VulkanTranslation* pixel_shader,
+-                               bool* translation_pending_out = nullptr);
++                               bool* translation_pending_out = nullptr,
++                               bool force_synchronous = false);
+   // TODO(Triang3l): Return a deferred creation handle.
++  // memexport_writes_possible feeds the persistent-draw skip policy
++  // (pipeline_skip_policy.h): such draws must not be dropped on a miss.
+   bool ConfigurePipeline(
+       VulkanShader::VulkanTranslation* vertex_shader, VulkanShader::VulkanTranslation* pixel_shader,
+       const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+       reg::RB_DEPTHCONTROL normalized_depth_control, uint32_t normalized_color_mask,
+       VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
+       const PipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr,
+-      bool* pending_out = nullptr);
++      bool* pending_out = nullptr, bool memexport_writes_possible = false);
+   bool IsCreatingPipelines() const;
+   void NoteHeldFrame();
+   void NoteTranslatedShader();
+@@ -395,6 +401,12 @@
+                              VkPipeline* created_pipeline_out = nullptr);
+   bool EnsureShaderTranslated(VulkanShader::VulkanTranslation& translation);
+   bool TranslateShaderOnWorker(VulkanShader::VulkanTranslation& translation);
++  // Bounded waits used only for persistent-risk draws (force_synchronous):
++  // poll a worker-started translation / queued pipeline until it publishes
++  // or the deadline passes. Never hold creation_request_lock_ while
++  // waiting (WaitForPipelineReady publishes completions itself).
++  bool WaitForShaderTranslation(VulkanShader::VulkanTranslation* translation);
++  bool WaitForPipelineReady(Pipeline& pipeline);
+   void CreationThread(size_t thread_index);
+   void CreateQueuedPipelinesOnProcessorThread();
+   void PublishCompletedPipelines();
+diff -ruN '--exclude=out' '--exclude=build' a/include/rex/graphics/vulkan/pipeline_skip_policy.h b/include/rex/graphics/vulkan/pipeline_skip_policy.h
+--- a/include/rex/graphics/vulkan/pipeline_skip_policy.h	1969-12-31 16:00:00.000000000 -0800
++++ b/include/rex/graphics/vulkan/pipeline_skip_policy.h	2026-12-07 11:33:06.079750137 -0700
+@@ -0,0 +1,147 @@
++#pragma once
++// rex-free policy for async Vulkan pipeline misses (Phase 2.6 cold cache).
++//
++// Background: with async shader compilation and/or
++// vulkan_pipeline_compile_never_blocks enabled, a draw whose shader
++// translation or graphics pipeline is not ready yet is silently dropped
++// (queued for a worker; IssueDraw returns without issuing). Dropping a
++// transient draw is recoverable - the guest redraws the scene next frame
++// and vulkan_async_skip_incomplete_frames can hold the incomplete frame
++// at Swap so the partial frame is never presented.
++//
++// Dropping a *persistent* draw is not recoverable. A draw that writes
++// guest-visible state which the guest then caches and never re-renders
++// (memexport to guest memory; a color-only 2D/UI pass that is resolved
++// into a guest texture, e.g. a Scaleform glyph atlas) leaves permanent
++// corruption when skipped once: the guest's CPU-side cache believes the
++// glyphs were rendered, so later frames sample blank texels forever
++// ("MAIN MENU" text missing, "box LI E Party" dropped glyphs on cold
++// cache, while the warm-cache run was clean). Holding the Swap cannot
++// undo a mid-frame resolve/memexport that already happened, and many
++// submissions end before Swap (primary-buffer-end submits) anyway.
++//
++// DecidePipelineMissingAction therefore splits misses into:
++//   kCompileSynchronously - persistent-risk draws: compile/translate on
++//     the command thread (or drain the already-queued job) instead of
++//     dropping the draw. Cost is a one-time cold miss per pipeline,
++//     exactly the pre-async behaviour; warm frames are unchanged.
++//   kSkipDraw - transient scene draws (depth attachment bound AND
++//     depth test or depth write enabled): queue async, drop this
++//     frame's draw, and let the Swap hold hide the incomplete frame.
++//
++// Signals available at draw time (command_processor.cpp IssueDraw):
++//   memexport_writes_possible - vertex/pixel shader writes via memexport
++//     (guest memory side effect). Definitive.
++//   has_depth_attachment - render_pass_key depth bit after the
++//     render-target update.
++//   depth_test_enabled / depth_write_enabled - RB_DEPTHCONTROL
++//     z_enable / z_write_enable.
++// Attachment presence alone does NOT make a draw transient: UE3/
++// Scaleform font-atlas and UI draws leave a D24S8 attachment bound
++// (stencil clipping/masking, or simply the scene depth target still
++// bound) while disabling both depth test and depth write - they are
++// pure 2D glyph/post draws, so one cold-cache skip permanently blanks
++// the cached glyphs ("box LI E Party", spaced "MAIN MENU" text). Only
++// draws with an attachment bound AND depth test or write enabled count
++// as transient 3D scene draws.
++// Known residual risk: a one-shot color target that also binds depth
++// with depth test/write enabled is classified transient. No size/usage
++// signal at ConfigurePipeline time distinguishes it reliably from the
++// main scene target, so it is accepted and documented here; the
++// memexport, no-attachment, and no-depth-test/write cases (the observed
++// glyph-atlas shapes) are covered. Before the render-target update the
++// attachment is not yet known, so the shader-translation path assumes
++// one may be bound and lets depth test/write decide there;
++// ConfigurePipeline re-decides with the real attachment bit.
++//
++// This header deliberately has no Vulkan/ReXGlue types so the exact
++// decisions can be unit-tested offline (tests/tier_a_tests.cpp).
++
++#include <cstdint>
++
++namespace rex::graphics::vulkan {
++
++// What to do when an async-mode draw demands a shader translation or
++// pipeline that is not ready yet.
++enum class PipelineMissingAction : uint8_t {
++  // Drop the draw for now; a worker finishes the translation/pipeline
++  // and a later frame issues it. Only sound for transient draws.
++  kSkipDraw,
++  // Never drop this draw: translate/create on the command thread now,
++  // or bounded-wait for the already-queued worker job to publish.
++  kCompileSynchronously,
++};
++
++struct PipelineSkipPolicyInput {
++  // vulkan_async_never_skip_persistent_draws CVAR. When false the
++  // legacy behaviour is preserved exactly (A/B escape hatch).
++  bool cvar_enabled = true;
++  // async_shader_compilation CVAR.
++  bool async_shader_compilation = false;
++  // vulkan_pipeline_compile_never_blocks CVAR.
++  bool never_blocks = false;
++  // Vertex or pixel shader may write via memexport (guest memory).
++  bool memexport_writes_possible = false;
++  // Depth attachment bound for this draw (render_pass_key depth bit).
++  bool has_depth_attachment = false;
++  // RB_DEPTHCONTROL z_enable (depth test enabled).
++  bool depth_test_enabled = false;
++  // RB_DEPTHCONTROL z_write_enable (depth write enabled).
++  bool depth_write_enabled = false;
++};
++
++inline bool AsyncPipelineSkippingActive(const PipelineSkipPolicyInput& input) {
++  return input.async_shader_compilation || input.never_blocks;
++}
++
++inline PipelineMissingAction DecidePipelineMissingAction(
++    const PipelineSkipPolicyInput& input) {
++  if (!AsyncPipelineSkippingActive(input)) {
++    // No async skipping is configured at all; misses already compile
++    // synchronously on the command thread.
++    return PipelineMissingAction::kCompileSynchronously;
++  }
++  if (!input.cvar_enabled) {
++    // Legacy Phase 2.6 behaviour, preserved for A/B.
++    return PipelineMissingAction::kSkipDraw;
++  }
++  if (input.memexport_writes_possible) {
++    // Guest-memory side effect: a dropped memexport draw writes stale
++    // or untouched guest buffers that are never rewritten.
++    return PipelineMissingAction::kCompileSynchronously;
++  }
++  if (!input.has_depth_attachment) {
++    // Color-only 2D/UI/post draw. May be a one-shot offscreen render
++    // (font glyph atlas) that is resolved into a cached guest texture;
++    // dropping it leaves permanently blank glyphs/UI.
++    return PipelineMissingAction::kCompileSynchronously;
++  }
++  if (!input.depth_test_enabled && !input.depth_write_enabled) {
++    // 2D/UI/Scaleform font-atlas/glyph draw with a depth/stencil
++    // attachment still bound (e.g. D24S8 left bound for stencil
++    // clipping/masking) but depth test and write both disabled in
++    // RB_DEPTHCONTROL. Same persistent risk as the no-attachment case:
++    // the glyphs land in a guest-cached texture that is never
++    // re-rendered, so a cold-cache skip blanks them permanently.
++    return PipelineMissingAction::kCompileSynchronously;
++  }
++  // Transient 3D scene draw (attachment bound and depth test or write
++  // enabled): safe to skip this frame and hold the Swap (see
++  // ShouldHoldIncompleteFrame).
++  return PipelineMissingAction::kSkipDraw;
++}
++
++// Swap-time hold predicate (pre-existing behaviour, extracted so the
++// held-frame accounting is unit-testable): present nothing for a frame
++// that used a placeholder or pending pipeline, when async skipping is
++// on and incomplete frames are to be hidden. Note this only gates
++// presentation; it cannot undo persistent side effects of skipped
++// draws, which DecidePipelineMissingAction exists to prevent.
++inline bool ShouldHoldIncompleteFrame(bool async_shader_compilation, bool never_blocks,
++                                      bool skip_incomplete_frames, bool used_placeholder,
++                                      bool used_pending) {
++  return (async_shader_compilation || never_blocks) && skip_incomplete_frames &&
++         (used_placeholder || used_pending);
++}
++
++}  // namespace rex::graphics::vulkan
+diff -ruN '--exclude=out' '--exclude=build' a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+--- a/src/graphics/vulkan/command_processor.cpp	2026-12-07 11:15:08.937488636 -0700
++++ b/src/graphics/vulkan/command_processor.cpp	2026-12-07 11:33:11.392766227 -0700
+@@ -48,6 +48,7 @@
+ #include <rex/platform/performance_hint.h>
+ #include <rex/graphics/vulkan/command_processor.h>
+ #include <rex/graphics/vulkan/pipeline_cache.h>
++#include <rex/graphics/vulkan/pipeline_skip_policy.h>
+ #include <rex/graphics/vulkan/render_target_cache.h>
+ #include <rex/graphics/vulkan/shader.h>
+ #include <rex/graphics/vulkan/shared_memory.h>
+@@ -392,6 +393,7 @@
+ 
+ REXCVAR_DECLARE(uint32_t, gpu_probe_texload_poison);
+ REXCVAR_DECLARE(bool, vulkan_pipeline_compile_never_blocks);
++REXCVAR_DECLARE(bool, vulkan_async_never_skip_persistent_draws);
+ 
+ namespace rex::graphics::vulkan {
+ 
+@@ -3146,11 +3148,14 @@
+     return;
+   }
+ 
+-  bool skip_present_due_async_placeholder =
+-      (REXCVAR_GET(async_shader_compilation) ||
+-       REXCVAR_GET(vulkan_pipeline_compile_never_blocks)) &&
+-      REXCVAR_GET(vulkan_async_skip_incomplete_frames) &&
+-      (frame_used_async_placeholder_pipeline_ || frame_used_pending_pipeline_);
++  // Presentation hold only: this hides incomplete frames, but cannot
++  // undo persistent side effects of already-skipped draws (mid-frame
++  // resolves/memexports). Persistent-risk draws are kept from being
++  // skipped in the first place via pipeline_skip_policy.h.
++  bool skip_present_due_async_placeholder = ShouldHoldIncompleteFrame(
++      REXCVAR_GET(async_shader_compilation), REXCVAR_GET(vulkan_pipeline_compile_never_blocks),
++      REXCVAR_GET(vulkan_async_skip_incomplete_frames), frame_used_async_placeholder_pipeline_,
++      frame_used_pending_pipeline_);
+   if (skip_present_due_async_placeholder) {
+     static uint32_t skipped_incomplete_frames = 0;
+     if (skipped_incomplete_frames++ < 8) {
+@@ -4983,8 +4988,28 @@
+         pixel_shader ? static_cast<VulkanShader::VulkanTranslation*>(
+                            pixel_shader->GetOrCreateTranslation(pixel_shader_modification.value))
+                      : nullptr;
++    // Pre-render-target-update skip policy: the pass key is not known
++    // yet, so assume a depth attachment may be bound and let
++    // RB_DEPTHCONTROL depth test/write decide here. Memexport and
++    // no-depth-test/write (2D/UI/font-atlas) draws must compile
++    // synchronously rather than be dropped on a cold-cache miss -
++    // dropping one permanently blanks guest-cached glyphs/UI
++    // (pipeline_skip_policy.h). Scaleform draws keep D24S8 bound with
++    // z_enable/z_write_enable both 0, so they are caught by the
++    // test/write check even before the render pass exists.
++    // ConfigurePipeline re-decides with the real render-pass depth bit.
++    const bool depth_test_enabled = normalized_depth_control.z_enable != 0;
++    const bool depth_write_enabled = normalized_depth_control.z_write_enable != 0;
++    const bool force_synchronous_translation =
++        DecidePipelineMissingAction(PipelineSkipPolicyInput{
++            REXCVAR_GET(vulkan_async_never_skip_persistent_draws),
++            REXCVAR_GET(async_shader_compilation),
++            REXCVAR_GET(vulkan_pipeline_compile_never_blocks), memexport_writes_possible,
++            true, depth_test_enabled, depth_write_enabled}) ==
++        PipelineMissingAction::kCompileSynchronously;
+     if (!pipeline_cache_->EnsureShadersTranslated(vertex_shader_translation,
+-                                                  pixel_shader_translation)) {
++                                                  pixel_shader_translation, nullptr,
++                                                  force_synchronous_translation)) {
+       if ((vertex_shader_translation && vertex_shader_translation->is_pending()) ||
+           (pixel_shader_translation && pixel_shader_translation->is_pending())) {
+         frame_used_pending_pipeline_ = true;
+@@ -5097,7 +5122,7 @@
+                                           normalized_color_mask,
+                                           render_target_cache_->last_update_render_pass_key(),
+                                           pipeline, pipeline_layout_provider, &pipeline_handle,
+-                                          &pipeline_pending)) {
++                                          &pipeline_pending, memexport_writes_possible)) {
+     if (pipeline_pending) {
+       frame_used_pending_pipeline_ = true;
+       return true;
+diff -ruN '--exclude=out' '--exclude=build' a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
+--- a/src/graphics/vulkan/pipeline_cache.cpp	2026-12-07 08:59:34.757048511 -0700
++++ b/src/graphics/vulkan/pipeline_cache.cpp	2026-12-07 11:33:22.708800496 -0700
+@@ -48,6 +48,7 @@
+ #include <rex/graphics/vulkan/command_processor.h>
+ #include <rex/core/performance_baseline.h>
+ #include <rex/graphics/vulkan/pipeline_cache.h>
++#include <rex/graphics/vulkan/pipeline_skip_policy.h>
+ #include <rex/graphics/vulkan/shader.h>
+ #include <rex/graphics/xenos.h>
+ #include <rex/hash.h>
+@@ -97,6 +98,14 @@
+                     "until worker-created pipelines are published")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+ 
++REXCVAR_DEFINE_BOOL(vulkan_async_never_skip_persistent_draws, true, "GPU/Vulkan",
++                    "Async pipeline misses must not drop persistent-risk draws (memexport "
++                    "writes, 2D/UI/font-atlas passes with no depth attachment or with depth "
++                    "test/write disabled): compile or drain synchronously instead of skipping, "
++                    "so one cold-cache miss cannot leave "
++                    "permanently blank glyphs/UI. Set false for legacy skip behaviour.")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
+ REXCVAR_DEFINE_BOOL(vulkan_pipeline_admission_bounded, false, "GPU/Vulkan",
+                      "Use bounded demanded-first pipeline admission without processor-thread drains")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+@@ -1263,8 +1272,10 @@
+ void VulkanPipelineCache::EndSubmission() {
+   if (never_blocks_admission_) {
+     PublishCompletedPipelines();
+-    LogNeverBlocksCounters();
+   }
++  // Self-gating: logs in never-blocks mode, or whenever a Swap held an
++  // incomplete frame (placeholder mode), so `held` is observable in both.
++  LogNeverBlocksCounters();
+   if (shader_storage_file_flush_needed_ || pipeline_storage_file_flush_needed_) {
+     {
+       std::lock_guard<std::mutex> lock(storage_write_request_lock_);
+@@ -1613,7 +1624,8 @@
+ 
+ bool VulkanPipelineCache::EnsureShadersTranslated(VulkanShader::VulkanTranslation* vertex_shader,
+                                                   VulkanShader::VulkanTranslation* pixel_shader,
+-                                                  bool* translation_pending_out) {
++                                                  bool* translation_pending_out,
++                                                  bool force_synchronous) {
+   if (translation_pending_out) {
+     *translation_pending_out = false;
+   }
+@@ -1623,7 +1635,7 @@
+               register_file_.Get<reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
+                   xenos::VertexShaderExportMode::kPosition2VectorsEdgeKill);
+   assert_false(register_file_.Get<reg::SQ_PROGRAM_CNTL>().gen_index_vtx);
+-  if (async_shader_translation_) {
++  if (async_shader_translation_ && !force_synchronous) {
+     std::lock_guard<std::mutex> translation_lock(shader_translation_mutex_);
+     for (VulkanShader::VulkanTranslation* translation : {vertex_shader, pixel_shader}) {
+       if (!translation || translation->is_translated()) {
+@@ -1653,6 +1665,23 @@
+       return false;
+     }
+   }
++  if (force_synchronous) {
++    // Persistent-risk draw (pipeline_skip_policy.h): this draw must not
++    // be dropped. A translation a worker already started cannot be
++    // taken over (TryBeginBackendTranslation is single-owner), so wait
++    // for it to publish; not-started translations fall through to the
++    // synchronous translate below. On deadline expiry keep the legacy
++    // pending/skip behaviour rather than hang the command thread.
++    const bool ready = WaitForShaderTranslation(vertex_shader) &&
++                       WaitForShaderTranslation(pixel_shader);
++    if (!ready) {
++      if (translation_pending_out) {
++        *translation_pending_out = true;
++      }
++      never_blocks_skipped_.fetch_add(1, std::memory_order_relaxed);
++      return false;
++    }
++  }
+   if (!vertex_shader->is_translated() && vertex_shader->is_pending()) {
+     if (translation_pending_out) {
+       *translation_pending_out = true;
+@@ -1702,17 +1731,38 @@
+     reg::RB_DEPTHCONTROL normalized_depth_control, uint32_t normalized_color_mask,
+     VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
+     const PipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out,
+-    bool* pending_out) {
++    bool* pending_out, bool memexport_writes_possible) {
+   if (pending_out) {
+     *pending_out = false;
+   }
++  // Persistent-risk draws (memexport writes, or color-only 2D/UI
++  // passes that may be resolved into a cached guest texture such as a
++  // font glyph atlas) must never be dropped on an async miss: skipping
++  // one permanently corrupts guest-visible cached state, which holding
++  // the Swap cannot undo (pipeline_skip_policy.h). Attachment presence
++  // alone is not transient: Scaleform/UE3 glyph draws keep a D24S8
++  // attachment bound while z_enable/z_write_enable are both 0, so
++  // depth test/write (from the RB_DEPTHCONTROL already passed in as
++  // normalized_depth_control) are fed to the policy separately.
++  const bool has_depth_attachment = (render_pass_key.depth_and_color_used & 1u) != 0;
++  const bool depth_test_enabled = normalized_depth_control.z_enable != 0;
++  const bool depth_write_enabled = normalized_depth_control.z_write_enable != 0;
++  const PipelineSkipPolicyInput skip_policy_input{
++      REXCVAR_GET(vulkan_async_never_skip_persistent_draws),
++      REXCVAR_GET(async_shader_compilation), never_blocks_admission_,
++      memexport_writes_possible, has_depth_attachment, depth_test_enabled,
++      depth_write_enabled};
++  const bool force_synchronous_pipeline =
++      DecidePipelineMissingAction(skip_policy_input) ==
++      PipelineMissingAction::kCompileSynchronously;
+ #if XE_GPU_FINE_GRAINED_DRAW_SCOPES
+   SCOPE_profile_cpu_f("gpu");
+ #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
+ 
+   // Ensure shaders are translated - needed now for GetCurrentStateDescription.
+   bool shader_translation_pending = false;
+-  if (!EnsureShadersTranslated(vertex_shader, pixel_shader, &shader_translation_pending)) {
++  if (!EnsureShadersTranslated(vertex_shader, pixel_shader, &shader_translation_pending,
++                               force_synchronous_pipeline)) {
+     if (shader_translation_pending && pending_out) {
+       *pending_out = true;
+     }
+@@ -1788,6 +1838,16 @@
+ 
+   auto it = pipelines_.find(description);
+   if (it != pipelines_.end()) {
++    if (force_synchronous_pipeline &&
++        (it->second.is_pending.load(std::memory_order_acquire) ||
++         it->second.is_placeholder.load(std::memory_order_acquire))) {
++      // An earlier transient draw queued this pipeline async. This
++      // persistent-risk draw cannot be dropped, so drain the demanded
++      // pipeline instead of creating a duplicate that would race the
++      // worker's publication. On timeout the legacy pending/skip path
++      // below still applies.
++      (void)WaitForPipelineReady(it->second);
++    }
+     VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
+     if (found_pipeline == VK_NULL_HANDLE) {
+       PipelineCreationArguments creation_arguments;
+@@ -1879,7 +1939,7 @@
+   }
+ 
+   bool queued_async_creation = false;
+-  if (never_blocks_admission_) {
++  if (never_blocks_admission_ && !force_synchronous_pipeline) {
+     creation_arguments_real.priority = async_priority;
+     PipelineAdmissionResult result;
+     {
+@@ -1909,7 +1969,11 @@
+     }
+     never_blocks_skipped_.fetch_add(1, std::memory_order_relaxed);
+   }
+-  if (!never_blocks_admission_ && use_async) {
++  // force_synchronous_pipeline (persistent-risk draw): no placeholder
++  // pipeline either - placeholder draws are not issued at all
++  // (command_processor.cpp), so they corrupt persistent targets the
++  // same way a skipped draw does. Compile the real pipeline below.
++  if (!never_blocks_admission_ && use_async && !force_synchronous_pipeline) {
+     creation_arguments_real.priority = async_priority;
+     PipelineCreationArguments creation_arguments_placeholder;
+     if (TryGetPipelineCreationArgumentsForDescription(description, &pipeline,
+@@ -1953,6 +2017,9 @@
+   }
+ 
+   if (!queued_async_creation) {
++    if (force_synchronous_pipeline && never_blocks_admission_) {
++      never_blocks_synchronous_.fetch_add(1, std::memory_order_relaxed);
++    }
+     rex::core::GetPerformanceBaseline().Add(
+         rex::core::PerformanceMetric::kPipelineCreatesSync);
+     if (!EnsurePipelineCreated(creation_arguments_real)) {
+@@ -1995,14 +2062,19 @@
+ }
+ 
+ void VulkanPipelineCache::NoteHeldFrame() {
+-  if (never_blocks_admission_) {
+-    never_blocks_held_.fetch_add(1, std::memory_order_relaxed);
+-  }
++  // Count in placeholder mode too: gating this on never_blocks made
++  // `held` read 0 whenever only async_shader_compilation +
++  // vulkan_async_skip_incomplete_frames held frames, even though the
++  // Swap hold itself had fired.
++  never_blocks_held_.fetch_add(1, std::memory_order_relaxed);
+ }
+ 
+ void VulkanPipelineCache::LogNeverBlocksCounters() {
+   static std::atomic<uint32_t> logged{0};
+-  if (!never_blocks_admission_ || logged.load(std::memory_order_relaxed) >= 16) {
++  if (!never_blocks_admission_ && never_blocks_held_.load(std::memory_order_relaxed) == 0) {
++    return;
++  }
++  if (logged.load(std::memory_order_relaxed) >= 16) {
+     return;
+   }
+   const uint32_t log_index = logged.fetch_add(1, std::memory_order_relaxed);
+@@ -2018,7 +2090,78 @@
+       never_blocks_synchronous_.exchange(0, std::memory_order_relaxed),
+       never_blocks_translated_.exchange(0, std::memory_order_relaxed),
+       never_blocks_skipped_.exchange(0, std::memory_order_relaxed),
+-      never_blocks_held_.exchange(0, std::memory_order_relaxed));
++      // `held` is cumulative, not exchanged: this log also runs at
++      // non-swap submission ends (primary-buffer-end submits), which
++      // precede the Swap that increments `held`. Exchanging here reset
++      // it to 0 before any held Swap was accounted, which is why cold
++      // cache logs read skipped=281 held=0.
++      never_blocks_held_.load(std::memory_order_relaxed));
++}
++
++bool VulkanPipelineCache::WaitForShaderTranslation(
++    VulkanShader::VulkanTranslation* translation) {
++  if (!translation || translation->is_translated() || !translation->is_pending()) {
++    return true;
++  }
++  if (creation_threads_.empty()) {
++    // Nobody can publish it; do not burn the full timeout.
++    return false;
++  }
++  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
++  while (translation->is_pending()) {
++    if (std::chrono::steady_clock::now() >= deadline) {
++      static std::atomic<uint32_t> logged{0};
++      if (logged.fetch_add(1, std::memory_order_relaxed) < 8) {
++        REXGPU_WARN(
++            "[pipeline-never-blocks] persistent draw timed out waiting for shader "
++            "translation {:016X}; falling back to skip",
++            translation->shader().ucode_data_hash());
++      }
++      return false;
++    }
++    std::this_thread::sleep_for(std::chrono::milliseconds(1));
++  }
++  return true;
++}
++
++bool VulkanPipelineCache::WaitForPipelineReady(Pipeline& pipeline) {
++  auto is_ready = [&pipeline] {
++    return !pipeline.is_pending.load(std::memory_order_acquire) &&
++           !pipeline.is_placeholder.load(std::memory_order_acquire) &&
++           pipeline.pipeline.load(std::memory_order_acquire) != VK_NULL_HANDLE;
++  };
++  auto is_settled = [&pipeline] {
++    return !pipeline.is_pending.load(std::memory_order_acquire) &&
++           !pipeline.is_placeholder.load(std::memory_order_acquire);
++  };
++  if (is_settled()) {
++    return is_ready();
++  }
++  // Wake idle creation workers in case a notify was missed, then poll.
++  // PublishCompletedPipelines is required here: in never-blocks mode
++  // workers only stage the created pipeline and publication (clearing
++  // is_pending) happens on this thread at EndSubmission.
++  creation_request_cond_.notify_all();
++  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
++  while (!is_settled()) {
++    if (never_blocks_admission_) {
++      PublishCompletedPipelines();
++      if (is_settled()) {
++        break;
++      }
++    }
++    if (std::chrono::steady_clock::now() >= deadline) {
++      static std::atomic<uint32_t> logged{0};
++      if (logged.fetch_add(1, std::memory_order_relaxed) < 8) {
++        REXGPU_WARN(
++            "[pipeline-never-blocks] persistent draw timed out waiting for pipeline; "
++            "falling back to skip");
++      }
++      return false;
++    }
++    std::this_thread::sleep_for(std::chrono::milliseconds(1));
++  }
++  return is_ready();
+ }
+ 
+ bool VulkanPipelineCache::IsCreatingPipelines() const {
