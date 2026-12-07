@@ -547,6 +547,21 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   combat frames, −65%), lifting combat to `15.4–22.3 FPS` (`p50 = 44.1–63.6 ms`,
   `0` `FATAL`/`DEVICE_LOST`). Default remains `false` pending ABBA confirmation.
 
+## 54 Combat descriptor-memo capacity and constant-upload ring (Phase 8.2)
+
+- `54-vulkan-combat-descriptor-and-upload-opt.patch` — implements Phase 8.2
+  (`vulkan_descriptor_memo_capacity=0` legacy 512 / `512..8192` expanded,
+  `vulkan_constant_dedup_cache=false` 16-slot per-frame System+Fetch upload
+  ring, both hot-reload) via rex-free `descriptor_upload_cache.h`. Offline
+  tests in `tests/tier_a_tests.cpp`: `6361 passed, 0 failed`. Verified on Odin3
+  (`3961e6e`, `borderlands_122.log`, `capacity=4096`, `dedup_cache=true`,
+  `gpu_atalho_rgba16f=true`): cut combat descriptor writes by ~45% (`9,949/f →
+  4,425–5,625/f`) and constant uploads by ~30% (`45.5 → 28.2–31.8 MB/s`),
+  lifting combat to `19.1–20.4 FPS` (`p50 = 48.4–57.1 ms`, `1% low =
+  11.2–15.0 FPS`). `gpu_cronometro` split: `28.4–42.2 ms` GPU (`desenho`
+  `14.4–25.1 ms`, `transferencias` `7.0–8.4 ms`, `atalho` `4.5–5.0 ms`,
+  `dump+copia+cargas` `2.5–3.7 ms`). Defaults preserve legacy behavior.
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the

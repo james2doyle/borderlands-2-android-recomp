@@ -43,6 +43,7 @@
 #include "rex/graphics/vulkan/atalho_direct_eligibility.h"
 #include "rex/graphics/vulkan/atalho_fixed16_eligibility.h"
 #include "rex/graphics/vulkan/cache_recovery.h"
+#include "rex/graphics/vulkan/descriptor_upload_cache.h"
 #include "rex/graphics/vulkan/pipeline_skip_policy.h"
 #include "rex/graphics/vulkan/rt_extent_align.h"
 #include "rex/graphics/vulkan/stencil_pass_epoch.h"
@@ -2308,6 +2309,149 @@ void TestStencilPassEpoch() {
 }
 
 // ---------------------------------------------------------------------------
+// Combat descriptor-memo sizing + constant-upload ring cache
+// (descriptor_upload_cache.h, vulkan_descriptor_memo_capacity /
+// vulkan_constant_dedup_cache, Phase 8.2)
+// ---------------------------------------------------------------------------
+
+void TestDescriptorUploadCache() {
+  using namespace rex::graphics::vulkan;
+
+  // --- Memo capacity resolution: <= 0 is exactly the legacy config. ---
+  const TextureDescriptorMemoConfig legacy = ResolveTextureDescriptorMemoConfig(0);
+  CHECK_EQ(legacy.capacity, kLegacyTextureDescriptorMemoCapacity);
+  CHECK_EQ(legacy.buckets, kLegacyTextureDescriptorMemoBuckets);
+  CHECK_EQ(legacy.expanded, false);
+  CHECK(ResolveTextureDescriptorMemoConfig(-1) == legacy);
+  CHECK(ResolveTextureDescriptorMemoConfig(-100000) == legacy);
+
+  // Expanded sizes clamp to [legacy, max] and scale buckets at >= 2x entries
+  // (next power of two), preserving the legacy open-addressing load factor.
+  const TextureDescriptorMemoConfig expanded = ResolveTextureDescriptorMemoConfig(4096);
+  CHECK_EQ(expanded.capacity, 4096u);
+  CHECK_EQ(expanded.buckets, 8192u);
+  CHECK_EQ(expanded.expanded, true);
+  CHECK_EQ(ResolveTextureDescriptorMemoConfig(512).capacity, 512u);
+  CHECK_EQ(ResolveTextureDescriptorMemoConfig(512).buckets, 1024u);
+  CHECK_EQ(ResolveTextureDescriptorMemoConfig(513).buckets, 2048u);
+  CHECK_EQ(ResolveTextureDescriptorMemoConfig(1000).capacity, 1000u);
+  CHECK_EQ(ResolveTextureDescriptorMemoConfig(1000).buckets, 2048u);
+  CHECK_EQ(ResolveTextureDescriptorMemoConfig(8192).capacity, 8192u);
+  CHECK_EQ(ResolveTextureDescriptorMemoConfig(8192).buckets, 16384u);
+  CHECK_EQ(ResolveTextureDescriptorMemoConfig(100000).capacity,
+           kMaxTextureDescriptorMemoCapacity);
+  CHECK_EQ(ResolveTextureDescriptorMemoConfig(100000).buckets, 16384u);
+  // A positive request below the legacy floor still resolves to the floor.
+  CHECK_EQ(ResolveTextureDescriptorMemoConfig(1).capacity,
+           kLegacyTextureDescriptorMemoCapacity);
+  CHECK_EQ(TextureDescriptorMemoBucketsForCapacity(512), 1024u);
+  CHECK_EQ(TextureDescriptorMemoBucketsForCapacity(1025), 4096u);
+
+  // Bucket tables are only usable at non-zero power-of-two sizes.
+  CHECK_EQ(TextureDescriptorMemoBucketsValid(0), false);
+  CHECK_EQ(TextureDescriptorMemoBucketsValid(3), false);
+  CHECK_EQ(TextureDescriptorMemoBucketsValid(1000), false);
+  CHECK_EQ(TextureDescriptorMemoBucketsValid(1024), true);
+  CHECK_EQ(TextureDescriptorMemoBucketsValid(16384), true);
+
+  // Reset is needed on frame/config change, not on identical sizing.
+  CHECK_EQ(TextureDescriptorMemoNeedsReset(legacy, 1024, legacy), false);
+  CHECK_EQ(TextureDescriptorMemoNeedsReset(legacy, 1024, expanded), true);
+  CHECK_EQ(TextureDescriptorMemoNeedsReset(expanded, 8192, expanded), false);
+  // Empty (never-sized) bucket table counts as needing a reset even at the
+  // legacy capacity, matching the first-frame memo build.
+  CHECK_EQ(TextureDescriptorMemoNeedsReset(legacy, 0, legacy), true);
+
+  // --- Constant-upload ring cache (production instantiation shape). ---
+  struct FakeInfo {
+    uint64_t buffer = 0;
+    uint64_t offset = 0;
+    uint64_t range = 0;
+    bool operator==(const FakeInfo&) const = default;
+  };
+  // 3 slots so round-robin eviction is observable; production uses
+  // kConstantUploadRingCacheSlots (16) at 768-byte Fetch / System sizes.
+  using Ring = ConstantUploadRingCache<FakeInfo, 3, 16>;
+  auto contents = [](uint8_t seed) {
+    std::array<uint8_t, 16> bytes;
+    bytes.fill(seed);
+    return bytes;
+  };
+  const auto a = contents(0xA0);
+  const auto b = contents(0xB0);
+  const auto c = contents(0xC0);
+  const auto d = contents(0xD0);
+  const FakeInfo info_a{0x1100, 0, 768};
+  const FakeInfo info_b{0x1100, 768, 768};
+  const FakeInfo info_c{0x2200, 0, 768};
+  const FakeInfo info_d{0x2200, 768, 768};
+
+  Ring ring;
+  CHECK_EQ(ring.Find(a.data()), -1);
+  CHECK_EQ(ring.Store(a.data(), info_a), 0u);
+  CHECK_EQ(ring.Find(a.data()), 0);
+  CHECK(ring.slot(0).valid);
+  CHECK(ring.slot(0).info == info_a);
+
+  // The combat pattern the single-entry dedup misses: A uploads, B uploads,
+  // then A again - the ring still holds A (with its original allocation).
+  CHECK_EQ(ring.Store(b.data(), info_b), 1u);
+  CHECK_EQ(ring.Find(a.data()), 0);
+  CHECK_EQ(ring.Find(b.data()), 1);
+  CHECK(ring.slot(ring.Find(a.data())).info == info_a);
+  CHECK(ring.slot(ring.Find(b.data())).info == info_b);
+
+  // Byte-exact keys: a one-byte difference in any field is a miss (the
+  // production contents change with even one fetch slot or one System
+  // field), so a hit can never serve stale constants.
+  auto a_last_byte_differs = a;
+  a_last_byte_differs.back() ^= 0x01;
+  CHECK_EQ(ring.Find(a_last_byte_differs.data()), -1);
+  auto a_first_byte_differs = a;
+  a_first_byte_differs.front() ^= 0x80;
+  CHECK_EQ(ring.Find(a_first_byte_differs.data()), -1);
+
+  // Round-robin replacement evicts the oldest entry once full.
+  CHECK_EQ(ring.Store(c.data(), info_c), 2u);
+  CHECK_EQ(ring.Find(a.data()), 0);
+  CHECK_EQ(ring.Store(d.data(), info_d), 0u);
+  CHECK_EQ(ring.Find(a.data()), -1);
+  CHECK_EQ(ring.Find(b.data()), 1);
+  CHECK_EQ(ring.Find(c.data()), 2);
+  CHECK_EQ(ring.Find(d.data()), 0);
+  CHECK(ring.slot(0).info == info_d);
+
+  // Stored contents are copies: mutating the caller's buffer afterwards
+  // does not corrupt the slot (production passes register-file memory).
+  auto mutable_b = b;
+  CHECK_EQ(ring.Find(mutable_b.data()), 1);
+  mutable_b.fill(0xFF);
+  CHECK_EQ(ring.Find(b.data()), 1);
+  CHECK_EQ(ring.Find(mutable_b.data()), -1);
+
+  // Frame reset (production: frame_current_ change / dedup off / pool
+  // clear) invalidates every slot and restarts replacement at slot 0, so
+  // no allocation handle can be served in a later frame.
+  ring.Reset();
+  CHECK_EQ(ring.Find(b.data()), -1);
+  CHECK_EQ(ring.slot(1).valid, false);
+  CHECK_EQ(ring.Store(b.data(), info_b), 0u);
+  CHECK_EQ(ring.Find(b.data()), 0);
+
+  // Production slot counts/sizes stay sane.
+  CHECK_EQ(kConstantUploadRingCacheSlots, 16u);
+  using ProductionFetchRing = ConstantUploadRingCache<FakeInfo, kConstantUploadRingCacheSlots,
+                                                      sizeof(uint32_t) * 6 * 32>;
+  ProductionFetchRing fetch_ring;
+  std::array<uint8_t, sizeof(uint32_t) * 6 * 32> fetch{};
+  fetch.fill(0x5A);
+  fetch_ring.Store(fetch.data(), info_a);
+  CHECK_EQ(fetch_ring.Find(fetch.data()), 0);
+  fetch[0] ^= 0x01;
+  CHECK_EQ(fetch_ring.Find(fetch.data()), -1);
+}
+
+// ---------------------------------------------------------------------------
 // Atalho direct-to-texture imageStore (atalho_direct_eligibility.h,
 // gpu_atalho_direct_texture)
 // ---------------------------------------------------------------------------
@@ -3351,6 +3495,7 @@ int main() {
   TestTransferRenderAreaAndTightCoverage();
   TestTransferGuestPassEligibility();
   TestStencilPassEpoch();
+  TestDescriptorUploadCache();
   TestAtalhoDirectEligibility();
   TestAtalhoFixed16Eligibility();
   TestRenderTargetExtentAlign16();

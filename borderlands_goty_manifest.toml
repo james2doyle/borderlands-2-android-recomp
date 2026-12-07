@@ -3022,6 +3022,23 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# Combat MISSING_FUNC 0x823C1918: 582x in borderlands_121.log on Odin3 3961e6e, lr=0x82A57DB8. Closure via register_closure.py (vtable slots in 0x820DB450..0x820DCAA0, 0 tail targets).
+[entrypoint.functions.0x82364788]
+name = "sub_82364788"
+
+[entrypoint.functions.0x823C1918]
+name = "sub_823C1918"
+
+[entrypoint.functions.0x823C3F58]
+name = "sub_823C3F58"
+
+[entrypoint.functions.0x823C7318]
+name = "sub_823C7318"
+
+[entrypoint.functions.0x823CC6E0]
+name = "sub_823CC6E0"
+
+
 # 2026-12-06 device MISSING_FUNC closure (vtable 0x8218C560 slots 77/84, 4 unregistered slots)
 [entrypoint.functions.0x827C4C78]
 name = "sub_827C4C78"

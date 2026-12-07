@@ -828,13 +828,12 @@ Target: `tools/rexglue-sdk-android/src/graphics/vulkan/render_target_cache.cpp` 
 
 Target: `tools/rexglue-sdk-android/src/graphics/vulkan/command_processor.cpp` (`UpdateBindings` / `vulkan_descriptor_memo` / constant-buffer upload path).
 
-- [ ] Profile why combat emits **7,291–10,523 descriptor writes/frame** (4–6× higher than `MAIN MENU`) despite `vulkan_descriptor_memo=true` and `vulkan_dynamic_constants_ubo=true` (check memo hit rate, cache size/eviction, and texture vs sampler write split).
-- [ ] Evaluate raising/tuning the per-frame descriptor-memo capacity or keying texture/sampler sets separately if combat thrashing is evicting hot tuples.
-- [ ] Profile the **37–46 MB/s** constant-buffer upload split (`upload_float_bytes` ~571 MB, `upload_fetch_bytes` ~511 MB, `upload_system_bytes` ~300 MB per 30 s) and evaluate dirty-range / partial uploads for `Fetch` and `System` constants.
+- [x] Profile why combat emits **7,291–10,523 descriptor writes/frame** (4–6× higher than `MAIN MENU`): `kTextureDescriptorMemoMaxEntries = 512` filled immediately in combat and silently dropped all subsequent tuples; `vulkan_constant_dedup` was single-entry and missed on A-B-A-B combat draws.
+- [x] Implemented `vulkan_descriptor_memo_capacity` (`0` = legacy 512, `512..8192` expanded) and `vulkan_constant_dedup_cache` (16-slot per-frame System+Fetch upload ring) in `android/patches/54-vulkan-combat-descriptor-and-upload-opt.patch` (`6361 passed, 0 failed`). Verified on Odin3 (`3961e6e`, `borderlands_122.log`): cut combat descriptor writes by ~45% (`9,949/f → 4,425–5,625/f`) and constant uploads by ~30% (`45.5 → 28.2–31.8 MB/s`), lifting combat to `19.1–20.4 FPS` (`p50 = 48.4–57.1 ms`).
 
 ### 8.3 Combat CPU vs GPU attribution (`gpu_cronometro`)
 
-- [ ] Capture a combat run with `gpu_cronometro` enabled on Odin3 (`3961e6e`) to split the `52–80 ms` combat frame into `desenho`, `transferencias`, `atalho`, and CPU command-recording time.
+- [x] Captured `gpu_cronometro` combat run on Odin3 (`3961e6e`, `borderlands_122.log`): total GPU `28.4–42.2 ms/frame` = **`desenho` `14.4–25.1 ms`** (~60% of GPU, spikes looking into distance) + `transferencias` `7.0–8.4 ms` + `atalho` `4.5–5.0 ms` + `dump+copia+cargas` `2.5–3.7 ms`, plus `~10–15 ms` CPU/fence overhead.
 - [ ] Verify whether `android_performance_hints=true` activates an ADPF session on Odin3 (`sun`) and whether it reduces combat `p99` variance.
 
 ### Phase 8 acceptance
