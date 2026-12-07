@@ -36,6 +36,7 @@
 #include "ring_progress_wait_linux.h"
 #endif
 #include "rex/graphics/pipeline/shader/published_value.h"
+#include "rex/graphics/vulkan/transfer_guest_pass.h"
 #include "rex/graphics/vulkan/transfer_load_coverage.h"
 #include "rex/ui/vulkan/pipeline_cache_storage.h"
 #include "spirv_cache_format.h"
@@ -1640,6 +1641,216 @@ void TestTransferRenderAreaAndTightCoverage() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Merging native-format transfers into the upcoming guest render pass
+// (transfer_guest_pass.h, gpu_transfer_merge_guest_pass)
+// ---------------------------------------------------------------------------
+
+void TestTransferGuestPassEligibility() {
+  using rex::graphics::vulkan::CanMergeTransferIntoGuestPass;
+  using rex::graphics::vulkan::TransferGuestPassEligibilityInput;
+
+  // Opaque render-target identities. Guest slots: [depth, color0..color3].
+  constexpr uint64_t kDepthRt = 100;
+  constexpr uint64_t kColor0Rt = 101;
+  constexpr uint64_t kColor1Rt = 102;
+  constexpr uint64_t kExternalRt = 900;
+
+  const std::array<uint64_t, 5> kGuestDepthAndColor0 = {kDepthRt, kColor0Rt, 0, 0, 0};
+  const std::array<uint64_t, 5> kGuestColorOnly = {0, kColor0Rt, kColor1Rt, 0, 0};
+  const std::array<uint64_t, 1> kExternalSource = {kExternalRt};
+  const std::array<uint64_t, 1> kEmpty = {0};
+  const std::array<uint64_t, 1> kColor0Source = {kColor0Rt};
+  const std::array<uint64_t, 1> kDepthHostSource = {kDepthRt};
+
+  auto BaseInput = [] {
+    TransferGuestPassEligibilityInput input;
+    input.merge_enabled = true;
+    input.use_dynamic_rendering = true;
+    input.guest_pass_available = true;
+    input.native_transfer_format = true;
+    input.dest_pitch_tiles_at_32bpp = 16;
+    input.guest_pitch_tiles_at_32bpp = 16;
+    return input;
+  };
+
+  // Matching color attachment: color0 dest is a guest attachment, native
+  // format, same MSAA/pitch, external source -> merge.
+  {
+    auto input = BaseInput();
+    input.dest_id = kColor0Rt;
+    input.guest_attachment_ids = kGuestDepthAndColor0;
+    input.sampled_source_ids = kExternalSource;
+    CHECK(CanMergeTransferIntoGuestPass(input));
+  }
+
+  // Matching depth attachment: depth dest (native by definition),
+  // external source -> merge.
+  {
+    auto input = BaseInput();
+    input.dest_id = kDepthRt;
+    input.guest_attachment_ids = kGuestDepthAndColor0;
+    input.sampled_source_ids = kExternalSource;
+    CHECK(CanMergeTransferIntoGuestPass(input));
+  }
+
+  // Color1 dest in a two-color guest pass -> merge; the sampled source
+  // being the *other* external RT is fine.
+  {
+    auto input = BaseInput();
+    input.dest_id = kColor1Rt;
+    input.guest_attachment_ids = kGuestColorOnly;
+    input.sampled_source_ids = kExternalSource;
+    input.sampled_host_depth_source_ids = kExternalSource;
+    CHECK(CanMergeTransferIntoGuestPass(input));
+  }
+
+  // Feature off -> never merge.
+  {
+    auto input = BaseInput();
+    input.merge_enabled = false;
+    input.dest_id = kColor0Rt;
+    input.guest_attachment_ids = kGuestDepthAndColor0;
+    input.sampled_source_ids = kExternalSource;
+    CHECK_EQ(CanMergeTransferIntoGuestPass(input), false);
+  }
+
+  // Dynamic rendering off -> never merge (classic pass path).
+  {
+    auto input = BaseInput();
+    input.use_dynamic_rendering = false;
+    input.dest_id = kColor0Rt;
+    input.guest_attachment_ids = kGuestDepthAndColor0;
+    input.sampled_source_ids = kExternalSource;
+    CHECK_EQ(CanMergeTransferIntoGuestPass(input), false);
+  }
+
+  // No upcoming guest framebuffer -> never merge.
+  {
+    auto input = BaseInput();
+    input.guest_pass_available = false;
+    input.dest_id = kColor0Rt;
+    input.guest_attachment_ids = kGuestDepthAndColor0;
+    input.sampled_source_ids = kExternalSource;
+    CHECK_EQ(CanMergeTransferIntoGuestPass(input), false);
+  }
+
+  // Non-native transfer format (e.g. R16G16B16A16_FLOAT drawn but
+  // R16G16B16A16_UINT transferred) -> rejected: the guest attachment
+  // view cannot be used for the transfer.
+  {
+    auto input = BaseInput();
+    input.native_transfer_format = false;
+    input.dest_id = kColor0Rt;
+    input.guest_attachment_ids = kGuestDepthAndColor0;
+    input.sampled_source_ids = kExternalSource;
+    CHECK_EQ(CanMergeTransferIntoGuestPass(input), false);
+  }
+
+  // Destination is not an upcoming guest attachment -> rejected.
+  {
+    auto input = BaseInput();
+    input.dest_id = kExternalRt;
+    input.guest_attachment_ids = kGuestDepthAndColor0;
+    input.sampled_source_ids = kExternalSource;
+    CHECK_EQ(CanMergeTransferIntoGuestPass(input), false);
+  }
+  {
+    auto input = BaseInput();
+    input.dest_id = 0;  // no destination identity at all
+    input.guest_attachment_ids = kGuestDepthAndColor0;
+    input.sampled_source_ids = kExternalSource;
+    CHECK_EQ(CanMergeTransferIntoGuestPass(input), false);
+  }
+
+  // MSAA / pitch mismatch with the upcoming guest framebuffer -> rejected.
+  {
+    auto input = BaseInput();
+    input.dest_id = kColor0Rt;
+    input.dest_msaa_samples = 2;  // guest is 1x (0)
+    input.guest_attachment_ids = kGuestDepthAndColor0;
+    input.sampled_source_ids = kExternalSource;
+    CHECK_EQ(CanMergeTransferIntoGuestPass(input), false);
+  }
+  {
+    auto input = BaseInput();
+    input.dest_id = kColor0Rt;
+    input.guest_pitch_tiles_at_32bpp = 32;  // dest pitch is 16
+    input.guest_attachment_ids = kGuestDepthAndColor0;
+    input.sampled_source_ids = kExternalSource;
+    CHECK_EQ(CanMergeTransferIntoGuestPass(input), false);
+  }
+
+  // Hazard guard: a transfer source that is also a guest attachment
+  // (the color0 dest itself, or any other guest slot) -> rejected.
+  // Sampling it SHADER_READ_ONLY while bound as an attachment in the
+  // same pass would be a feedback loop.
+  {
+    auto input = BaseInput();
+    input.dest_id = kColor0Rt;
+    input.guest_attachment_ids = kGuestDepthAndColor0;
+    input.sampled_source_ids = kColor0Source;  // source == destination
+    CHECK_EQ(CanMergeTransferIntoGuestPass(input), false);
+  }
+  {
+    auto input = BaseInput();
+    input.dest_id = kColor1Rt;
+    input.guest_attachment_ids = kGuestColorOnly;
+    input.sampled_source_ids = kColor0Source;  // other guest attachment
+    CHECK_EQ(CanMergeTransferIntoGuestPass(input), false);
+  }
+
+  // Hazard guard: a sampled host_depth_source that is a guest
+  // attachment -> rejected (texture mode; the copy mode below is the
+  // only exemption, and callers exclude it from this span).
+  {
+    auto input = BaseInput();
+    input.dest_id = kDepthRt;
+    input.guest_attachment_ids = kGuestDepthAndColor0;
+    input.sampled_source_ids = kExternalSource;
+    input.sampled_host_depth_source_ids = kDepthHostSource;
+    CHECK_EQ(CanMergeTransferIntoGuestPass(input), false);
+  }
+
+  // Host-depth-store needed but not yet dispatched -> rejected; once
+  // the pre-pass compute has run (PerformTransfersAndResolveClears
+  // dispatches it before any transfer pass) -> merge. In copy mode
+  // (host_depth_source == dest) the sampled-host-depth span stays
+  // empty because the shader reads the EDRAM buffer copy, so aliasing
+  // the destination there is not a feedback hazard.
+  {
+    auto input = BaseInput();
+    input.dest_id = kDepthRt;
+    input.guest_attachment_ids = kGuestDepthAndColor0;
+    input.sampled_source_ids = kExternalSource;
+    input.host_depth_store_needed = true;
+    input.host_depth_store_already_dispatched = false;
+    CHECK_EQ(CanMergeTransferIntoGuestPass(input), false);
+
+    input.host_depth_store_already_dispatched = true;
+    CHECK(CanMergeTransferIntoGuestPass(input));
+  }
+
+  // No sources at all (and zero ids, which the caller never adds for a
+  // null host_depth_source) -> nothing can alias the guest pass.
+  {
+    auto input = BaseInput();
+    input.dest_id = kColor0Rt;
+    input.guest_attachment_ids = kGuestDepthAndColor0;
+    input.sampled_source_ids = kEmpty;
+    input.sampled_host_depth_source_ids = kEmpty;
+    CHECK(CanMergeTransferIntoGuestPass(input));
+  }
+  {
+    const std::array<uint64_t, 2> zero_and_external = {0, kExternalRt};
+    auto input = BaseInput();
+    input.dest_id = kColor0Rt;
+    input.guest_attachment_ids = kGuestDepthAndColor0;
+    input.sampled_source_ids = zero_and_external;
+    CHECK(CanMergeTransferIntoGuestPass(input));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1668,6 +1879,7 @@ int main() {
   TestSpirvCacheHeaderGates();
   TestTransferLoadDontCareCoverage();
   TestTransferRenderAreaAndTightCoverage();
+  TestTransferGuestPassEligibility();
 
   std::printf("%d passed, %d failed\n", g_passed, g_failed);
   return g_failed == 0 ? 0 : 1;
