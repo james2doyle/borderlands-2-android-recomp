@@ -95,6 +95,12 @@ public final class ConfigOverlayDialog {
         Switch swIntro = makeSwitch(themed, "Skip startup intro movies", store.introSkip);
         Switch swNewGameIntro = makeSwitch(themed, "Skip New Game intro movie", store.newGameIntroSkip);
         Switch swPerf = makeSwitch(themed, "Performance baseline logging", store.perfBaseline);
+        Switch swAtalhoResolve = makeSwitch(themed,
+                "Direct GPU resolve shortcut (faster)", store.atalhoResolve);
+        Switch swPerformanceHints = makeSwitch(themed,
+                "Android performance hints (ADPF)", store.performanceHints);
+        Switch swRtAlign16 = makeSwitch(themed,
+                "16-px render target alignment (experimental)", store.rtAlign16);
 
         Spinner spReadback = makeSpinner(themed, READBACK_OPTIONS,
                 indexOf(READBACK_OPTIONS, store.readbackResolve));
@@ -109,6 +115,9 @@ public final class ConfigOverlayDialog {
             swIntro.setChecked(store.introSkip);
             swNewGameIntro.setChecked(store.newGameIntroSkip);
             swPerf.setChecked(store.perfBaseline);
+            swAtalhoResolve.setChecked(store.atalhoResolve);
+            swPerformanceHints.setChecked(store.performanceHints);
+            swRtAlign16.setChecked(store.rtAlign16);
             spReadback.setSelection(indexOf(READBACK_OPTIONS, store.readbackResolve));
             spPipeThreads.setSelection(indexOfInt(THREAD_VALUES, store.pipelineThreads));
         };
@@ -135,6 +144,9 @@ public final class ConfigOverlayDialog {
         swIntro.setOnCheckedChangeListener((b, on) -> store.introSkip = on);
         swNewGameIntro.setOnCheckedChangeListener((b, on) -> store.newGameIntroSkip = on);
         swPerf.setOnCheckedChangeListener((b, on) -> store.perfBaseline = on);
+        swAtalhoResolve.setOnCheckedChangeListener((b, on) -> store.atalhoResolve = on);
+        swPerformanceHints.setOnCheckedChangeListener((b, on) -> store.performanceHints = on);
+        swRtAlign16.setOnCheckedChangeListener((b, on) -> store.rtAlign16 = on);
 
         spReadback.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
@@ -178,6 +190,15 @@ public final class ConfigOverlayDialog {
         panel.addView(settingRow(activity, "Performance baseline logging",
                 "Writes periodic performance metrics to the runtime log for profiling; "
                         + "leave it off during normal play.", swPerf));
+        panel.addView(settingRow(activity, "Direct GPU resolve shortcut (faster)",
+                "Uses a direct GPU resolve shortcut instead of the readback path; "
+                        + "can reduce presentation stalls.", swAtalhoResolve));
+        panel.addView(settingRow(activity, "Android performance hints (ADPF)",
+                "Reports Android performance hints (ADPF) to help the system "
+                        + "schedule CPU/GPU resources during gameplay.", swPerformanceHints));
+        panel.addView(settingRow(activity, "16-px render target alignment (experimental)",
+                "Aligns render targets to 16 pixels; experimental, leave it off "
+                        + "if you see artifacts.", swRtAlign16));
 
         AlertDialog.Builder builder = new AlertDialog.Builder(
                 activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)

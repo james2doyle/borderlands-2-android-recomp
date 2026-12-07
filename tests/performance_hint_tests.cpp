@@ -627,6 +627,120 @@ void SetThreadsFailureRecreates() {
   helper.join();
 }
 
+void FrameWorkAndTargetHelpers() {
+  // Pure helpers used by the Vulkan command processor bracket, on every
+  // platform.  No API/session state is involved.
+  CHECK_EQ(rex::platform::kPerformanceHintDefaultFrameBudgetNs,
+           static_cast<int64_t>(33'333'333));
+  CHECK_EQ(rex::platform::PerformanceHintTargetWorkNs(33'333'333),
+           static_cast<int64_t>(28'333'333)); // 85% of the 30 FPS budget
+  CHECK_EQ(rex::platform::PerformanceHintTargetWorkNs(16'666'667),
+           static_cast<int64_t>(14'166'666)); // 85% of a 60 Hz budget
+  CHECK_EQ(rex::platform::PerformanceHintTargetWorkNs(16'000'000),
+           static_cast<int64_t>(13'600'000));
+  CHECK_EQ(rex::platform::PerformanceHintTargetWorkNs(0), static_cast<int64_t>(0));
+  CHECK_EQ(rex::platform::PerformanceHintTargetWorkNs(-1), static_cast<int64_t>(0));
+
+  CHECK_EQ(rex::platform::PerformanceHintFrameWorkNs(100, 250),
+           static_cast<int64_t>(150));
+  CHECK_EQ(rex::platform::PerformanceHintFrameWorkNs(0, 250), static_cast<int64_t>(0));
+  CHECK_EQ(rex::platform::PerformanceHintFrameWorkNs(250, 250), static_cast<int64_t>(0));
+  CHECK_EQ(rex::platform::PerformanceHintFrameWorkNs(250, 100), static_cast<int64_t>(0));
+  CHECK_EQ(rex::platform::PerformanceHintFrameWorkNs(-5, 100), static_cast<int64_t>(0));
+
+  // The enabled query follows the same override as ReportFrameWork, and the
+  // compiled-in default stays off.
+  rex::platform::testing::Reset();
+  CHECK(!rex::platform::PerformanceHintEnabled());
+  rex::platform::testing::SetEnabled(true);
+  CHECK(rex::platform::PerformanceHintEnabled());
+  rex::platform::testing::SetEnabled(false);
+  CHECK(!rex::platform::PerformanceHintEnabled());
+}
+
+void MeasuredFrameWorkReportsAgainstBudget() {
+  Begin(/*has_set_threads=*/true);
+  rex::platform::testing::SetEnabled(true);
+  CHECK(rex::platform::PerformanceHintEnabled());
+
+  // Simulate the command-processor bracket: frame-open timestamp, then the
+  // swap-close timestamp after real work.  The sample is the difference,
+  // never the idle interval before frame open.
+  const int64_t frame_start = g_now_ns;
+  g_now_ns += 12'000'000;
+  const int64_t work_ns = rex::platform::PerformanceHintFrameWorkNs(frame_start, g_now_ns);
+  const int64_t target_ns = rex::platform::PerformanceHintTargetWorkNs(
+      rex::platform::kPerformanceHintDefaultFrameBudgetNs);
+  rex::platform::ReportFrameWork(work_ns, target_ns);
+  CHECK_EQ(g_log->create_calls, 1);
+  CHECK_EQ(CreatedTarget(0), static_cast<int64_t>(28'333'333));
+  CHECK_EQ(g_log->report_successes, 1);
+  CHECK_EQ(ReportedWork(0), static_cast<int64_t>(12'000'000));
+
+  // A second measured frame at the same budget reuses the session; an empty
+  // measured interval (work == 0) reports nothing.
+  const int64_t frame2_start = g_now_ns;
+  g_now_ns += 20'000'000;
+  rex::platform::ReportFrameWork(
+      rex::platform::PerformanceHintFrameWorkNs(frame2_start, g_now_ns), target_ns);
+  CHECK_EQ(g_log->create_calls, 1);
+  CHECK_EQ(ReportedWork(1), static_cast<int64_t>(20'000'000));
+  rex::platform::ReportFrameWork(
+      rex::platform::PerformanceHintFrameWorkNs(g_now_ns, g_now_ns), target_ns);
+  CHECK_EQ(g_log->report_calls, 2);
+
+  // Disabled: the caller-side gate sees it, and a direct report is a no-op,
+  // so the disabled path reads no clock and creates no session work.
+  rex::platform::testing::SetEnabled(false);
+  CHECK(!rex::platform::PerformanceHintEnabled());
+  rex::platform::ReportFrameWork(work_ns, target_ns);
+  CHECK_EQ(g_log->create_calls, 1);
+  CHECK_EQ(g_log->report_calls, 2);
+  CHECK_EQ(g_log->use_after_close, 0);
+}
+
+void InitialActiveAndDuplicateLifecycleCallsAreIdempotent() {
+  Begin(/*has_set_threads=*/true);
+  rex::platform::testing::SetEnabled(true);
+
+  // Cold start is foregrounded/active: the first sample is reported, not
+  // discarded as a post-transition sample.
+  rex::platform::ReportFrameWork(1'000'000, 16'000'000);
+  CHECK_EQ(g_log->create_calls, 1);
+  CHECK_EQ(g_log->report_calls, 1);
+
+  // SDL WILL/DID pairs and repeated Activity callbacks must not bump the
+  // generation again: a duplicate Set(true) discards nothing.
+  rex::platform::SetPerformanceHintActive(true);
+  rex::platform::ReportFrameWork(2'000'000, 16'000'000);
+  CHECK_EQ(g_log->report_calls, 2);
+  CHECK_EQ(g_log->create_calls, 1);
+  CHECK_EQ(g_log->close_calls, 0);
+
+  // Pause (twice): the transition sample closes the session and is dropped;
+  // further paused samples stay dropped without re-closing.
+  rex::platform::SetPerformanceHintActive(false);
+  rex::platform::SetPerformanceHintActive(false);
+  rex::platform::ReportFrameWork(3'000'000, 16'000'000);
+  CHECK_EQ(g_log->report_calls, 2);
+  CHECK_EQ(g_log->close_calls, 1);
+  rex::platform::ReportFrameWork(3'500'000, 16'000'000);
+  CHECK_EQ(g_log->report_calls, 2);
+  CHECK_EQ(g_log->close_calls, 1);
+
+  // Resume (twice): only the first post-resume sample is discarded, then a
+  // fresh session is created for the next measured frame.
+  rex::platform::SetPerformanceHintActive(true);
+  rex::platform::SetPerformanceHintActive(true);
+  rex::platform::ReportFrameWork(4'000'000, 16'000'000);
+  CHECK_EQ(g_log->report_calls, 2);
+  rex::platform::ReportFrameWork(5'000'000, 16'000'000);
+  CHECK_EQ(g_log->report_calls, 3);
+  CHECK_EQ(g_log->create_calls, 2);
+  CHECK_EQ(g_log->close_calls, 1);
+  CHECK_EQ(g_log->use_after_close, 0);
+}
+
 // ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
@@ -651,6 +765,10 @@ constexpr TestCase kTests[] = {
      TargetUpdateFailureResetsWithoutFalseSuccess},
     {"report_failure_resets_and_recreates", ReportFailureResetsAndRecreates},
     {"set_threads_failure_recreates", SetThreadsFailureRecreates},
+    {"frame_work_and_target_helpers", FrameWorkAndTargetHelpers},
+    {"measured_frame_work_reports_against_budget", MeasuredFrameWorkReportsAgainstBudget},
+    {"initial_active_and_duplicate_lifecycle_calls_are_idempotent",
+     InitialActiveAndDuplicateLifecycleCallsAreIdempotent},
 };
 
 }  // namespace

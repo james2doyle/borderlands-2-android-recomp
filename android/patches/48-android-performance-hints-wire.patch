@@ -1,0 +1,240 @@
+--- a/include/rex/platform/performance_hint.h
++++ b/include/rex/platform/performance_hint.h
+@@ -9,18 +9,22 @@
+  * with dlopen/dlsym so older Android releases (which lack
+  * APerformanceHint_setThreads, added in API 34) remain supported.
+  *
+- * Activity pause/resume is integrated by the application through
+- * SetPerformanceHintActive().  A report that arrives immediately after a
+- * transition is discarded because it may cover background time rather than
+- * frame work.  No Android Activity/lifecycle hook is installed by the SDK.
++ * Activity pause/resume is wired through SetPerformanceHintActive(): the
++ * SDL lifecycle handling in ui/windowed_app_context_sdl.cpp maps the Android
++ * background/foreground events onto it (the process also starts out active,
++ * matching a foregrounded cold start).  A report that arrives immediately
++ * after a transition is discarded because it may cover background time
++ * rather than frame work.
+  *
+- * The SDK deliberately does not call ReportFrameWork() itself.  There is no
+- * single call site that brackets measured frame work with a valid target:
+- * vblank/present intervals are not a frame-work measurement, and deriving a
+- * target from them would produce misleading samples.  Wire this in only after
+- * measuring real frame work and obtaining the display deadline from the
+- * presenter/choreographer, and keep the CVAR off until device profiling
+- * justifies it.  See docs/ANDROID_PERFORMANCE_PLAN.md section 6.5.
++ * Frame work is measured by the Vulkan command processor, not derived from
++ * vblank/present intervals: the timestamp is taken when BeginSubmission
++ * opens a guest frame and the sample is reported when EndSubmission closes
++ * that frame at swap, so idle time waiting for the guest (or for vblank)
++ * between frames is never reported as work.  The target is a fixed
++ * fraction of the 33.33 ms guest frame budget (see
++ * PerformanceHintTargetWorkNs).  Everything stays behind the default-off
++ * CVAR: with android_performance_hints=false no clock is read and no
++ * session is created.  See docs/ANDROID_PERFORMANCE_PLAN.md section 6.5.
+  *
+  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+  *              All rights reserved.
+@@ -77,6 +81,37 @@
+ // Android 13+ API.
+ void ReportFrameWork(int64_t work_ns, int64_t target_ns);
+ 
++// Whether android_performance_hints is currently enabled.  Callers on the
++// frame path check this once per frame so the disabled path reads no clock
++// and reports nothing.
++bool PerformanceHintEnabled();
++
++// Guest frame budget the ADPF target is derived from: 33.33 ms, the 30 FPS
++// cadence at which this title presents guest frames (the host display may
++// refresh faster, but a guest frame is only produced every other vsync).
++inline constexpr int64_t kPerformanceHintDefaultFrameBudgetNs = 33'333'333;
++
++// ADPF target work duration for a frame budget: 85% of the budget, leaving
++// headroom for the presenter/compositor between the last command-processor
++// work and the display deadline.  Returns 0 for a non-positive budget.
++inline int64_t PerformanceHintTargetWorkNs(int64_t frame_budget_ns) {
++  if (frame_budget_ns <= 0) {
++    return 0;
++  }
++  return frame_budget_ns * 85 / 100;
++}
++
++// Measured frame-work duration between two monotonic timestamps (frame open
++// to swap close).  Returns 0 when the interval is empty or invalid (never
++// started, or the clock went backwards), so such frames report nothing
++// instead of fabricating a sample.
++inline int64_t PerformanceHintFrameWorkNs(int64_t start_ns, int64_t end_ns) {
++  if (start_ns <= 0 || end_ns <= start_ns) {
++    return 0;
++  }
++  return end_ns - start_ns;
++}
++
+ #if REX_PLATFORM_ANDROID || defined(REX_PERFORMANCE_HINT_TESTS) || \
+     defined(REX_PERFORMANCE_HINT_IMPLEMENTATION)
+ #if defined(REX_PERFORMANCE_HINT_TESTS)
+@@ -107,6 +142,7 @@
+ inline void AddPerformanceHintThread() {}
+ inline void SetPerformanceHintActive(bool) {}
+ inline void ReportFrameWork(int64_t, int64_t) {}
++inline bool PerformanceHintEnabled() { return false; }
+ 
+ #endif
+ 
+--- a/src/core/performance_hint_android.cpp
++++ b/src/core/performance_hint_android.cpp
+@@ -364,6 +364,8 @@
+   ReportFrameWorkImpl(work_ns, target_ns);
+ }
+ 
++bool PerformanceHintEnabled() { return Enabled(); }
++
+ #if defined(REX_PERFORMANCE_HINT_TESTS)
+ namespace testing {
+ 
+--- a/src/ui/windowed_app_context_sdl.cpp
++++ b/src/ui/windowed_app_context_sdl.cpp
+@@ -20,6 +20,7 @@
+ #include <rex/cvar.h>
+ #include <rex/logging.h>
+ #include <rex/platform.h>
++#include <rex/platform/performance_hint.h>
+ #include <rex/ui/flags.h>
+ #include <rex/ui/window_sdl.h>
+ 
+@@ -74,6 +75,14 @@
+     return false;
+   }
+   event_watch_registered_ = true;
++#if REX_PLATFORM_ANDROID
++  // This UI thread is on the present path, so register it for ADPF, and
++  // start out active: Initialize runs on the foregrounded cold-start path
++  // (the generation counter also starts active, making this idempotent).
++  // Reports stay off until android_performance_hints is enabled.
++  rex::platform::AddPerformanceHintThread();
++  rex::platform::SetPerformanceHintActive(true);
++#endif
+   return true;
+ }
+ 
+@@ -183,6 +192,11 @@
+     case SDL_EVENT_DID_ENTER_FOREGROUND: {
+       const bool primer_plano =
+           event.type == SDL_EVENT_WILL_ENTER_FOREGROUND || event.type == SDL_EVENT_DID_ENTER_FOREGROUND;
++      // ADPF lifecycle (Phase 6.5): background discards the spanning sample
++      // and closes the session; foreground re-activates and likewise drops
++      // the first post-resume sample.  Idempotent per state, so the
++      // WILL/DID pair only bumps the generation once.
++      rex::platform::SetPerformanceHintActive(primer_plano);
+       for (const auto& [id, window] : windows_) {
+         (void)window;
+         if (WindowSDL* w = GetWindow(id)) {
+@@ -204,6 +218,17 @@
+ }
+ 
+ bool SDLCALL SDLWindowedAppContext::WatchEvent(void* userdata, SDL_Event* event) {
++#if REX_PLATFORM_ANDROID
++  // SDL requires WILL_ENTER_BACKGROUND handling in an event watch, not the
++  // main loop; SetPerformanceHintActive is idempotent, so ProcessEvent
++  // re-asserting the same state afterwards is a no-op.
++  if (event->type == SDL_EVENT_WILL_ENTER_BACKGROUND ||
++      event->type == SDL_EVENT_DID_ENTER_BACKGROUND) {
++    rex::platform::SetPerformanceHintActive(false);
++  } else if (event->type == SDL_EVENT_DID_ENTER_FOREGROUND) {
++    rex::platform::SetPerformanceHintActive(true);
++  }
++#endif
+   auto* context = static_cast<SDLWindowedAppContext*>(userdata);
+   if (event->type == SDL_EVENT_QUIT && SDL_IsMainThread() && context->IsInUIThread()) {
+     // Cocoa stops making Metal drawables available as part of its termination
+--- a/src/graphics/command_processor.cpp
++++ b/src/graphics/command_processor.cpp
+@@ -317,9 +317,10 @@
+ }
+ 
+ void CommandProcessor::WorkerThreadMain() {
+-  // Register this critical-path worker for a future measured ADPF session.
+-  // Reporting stays unintegrated until real frame work and a display deadline
+-  // are available; see performance_hint.h. No session is created here.
++  // Register this critical-path worker for a measured ADPF session.  The
++  // Vulkan command processor reports each guest frame's measured work (frame
++  // open in BeginSubmission to swap close in EndSubmission) once
++  // android_performance_hints is enabled; no session is created here.
+   rex::platform::AddPerformanceHintThread();
+ 
+   if (!SetupContext()) {
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -45,6 +45,7 @@
+ #include <rex/graphics/registers.h>
+ #include <rex/graphics/cp_times.h>
+ #include <rex/core/performance_baseline.h>
++#include <rex/platform/performance_hint.h>
+ #include <rex/graphics/vulkan/command_processor.h>
+ #include <rex/graphics/vulkan/pipeline_cache.h>
+ #include <rex/graphics/vulkan/render_target_cache.h>
+@@ -210,6 +211,14 @@
+ };
+ FrameTrace g_frame_trace;
+ 
++// ADPF (Phase 6.5): monotonic ns for the guest-frame work bracket.  Only
++// called once per frame and only when android_performance_hints is enabled.
++int64_t AdpfNowNs() {
++  return std::chrono::duration_cast<std::chrono::nanoseconds>(
++             std::chrono::steady_clock::now().time_since_epoch())
++      .count();
++}
++
+ // Owned by the Vulkan command processor thread; startup draws use no budget.
+ struct M38Capture {
+   static constexpr uint64_t kPixelShader = UINT64_C(0x34F94EBD99EB04A1);
+@@ -6747,6 +6756,12 @@
+   }
+ 
+   bool is_opening_frame = is_guest_command && !frame_open_;
++  if (is_opening_frame && rex::platform::PerformanceHintEnabled()) {
++    // ADPF frame-work bracket, start: first guest command of a new frame.
++    // Idle/vblank waiting before this point (in WorkerThreadMain or guest
++    // command submission) is not frame work and stays outside the sample.
++    adpf_frame_start_ns_ = AdpfNowNs();
++  }
+   if (submission_open_ && !is_opening_frame) {
+     return true;
+   }
+@@ -7126,6 +7141,24 @@
+   }
+ 
+   if (is_closing_frame) {
++    if (adpf_frame_start_ns_ != 0) {
++      // ADPF frame-work bracket, end: swap close after the submission above
++      // was queued, so the sample covers draws/copies/submit for this guest
++      // frame only.  The second EndSubmission(true) at the end of IssueSwap
++      // finds frame_open_ already false and reports nothing.  A frame whose
++      // submission failed never reaches here and keeps its start timestamp
++      // for the retry that closes it.
++      const int64_t start_ns = std::exchange(adpf_frame_start_ns_, 0);
++      if (rex::platform::PerformanceHintEnabled()) {
++        const int64_t work_ns =
++            rex::platform::PerformanceHintFrameWorkNs(start_ns, AdpfNowNs());
++        if (work_ns > 0) {
++          rex::platform::ReportFrameWork(
++              work_ns, rex::platform::PerformanceHintTargetWorkNs(
++                           rex::platform::kPerformanceHintDefaultFrameBudgetNs));
++        }
++      }
++    }
+     if (REXCVAR_GET(clear_memory_page_state) && shared_memory_) {
+       shared_memory_->SetSystemPageBlocksValidWithGpuDataWritten();
+     }
+--- a/include/rex/graphics/vulkan/command_processor.h
++++ b/include/rex/graphics/vulkan/command_processor.h
+@@ -595,6 +595,10 @@
+ 
+   static constexpr uint32_t kMaxFramesInFlight = 3;
+   bool frame_open_ = false;
++  // ADPF (Phase 6.5): steady-clock ns when BeginSubmission opened the current
++  // guest frame, or 0 when not measuring (hints disabled at frame open).
++  // Reported by EndSubmission when the frame closes at swap, then cleared.
++  int64_t adpf_frame_start_ns_ = 0;
+   // Tracks whether any draw in the current frame used an async placeholder
+   // graphics pipeline and may have produced incomplete output.
+   bool frame_used_async_placeholder_pipeline_ = false;

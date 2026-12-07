@@ -35,6 +35,7 @@
 #if defined(__linux__)
 #include "ring_progress_wait_linux.h"
 #endif
+#include "rex/platform/performance_hint.h"
 #include "rex/graphics/pipeline/shader/published_value.h"
 #include "rex/graphics/pipeline/shader/spirv_translation_snapshot.h"
 #include "rex/graphics/vulkan/atalho_direct_eligibility.h"
@@ -2356,6 +2357,32 @@ void TestRenderTargetExtentAlign16() {
   Expect(AlignRenderTargetExtent16(0, 17, kMax, kMax, true), 0, 17);
 }
 
+// ADPF frame-work helpers (Phase 6.5): the pure budget/work arithmetic the
+// Vulkan command processor brackets a guest frame with.  Session/lifecycle
+// behavior lives in tests/performance_hint_tests.cpp.
+void TestPerformanceHintFrameWorkHelpers() {
+  // 85% of the default 33.33 ms (30 FPS) budget leaves presenter headroom.
+  CHECK_EQ(rex::platform::kPerformanceHintDefaultFrameBudgetNs,
+           static_cast<int64_t>(33'333'333));
+  CHECK_EQ(rex::platform::PerformanceHintTargetWorkNs(33'333'333),
+           static_cast<int64_t>(28'333'333));
+  CHECK_EQ(rex::platform::PerformanceHintTargetWorkNs(16'666'667),
+           static_cast<int64_t>(14'166'666));
+  CHECK_EQ(rex::platform::PerformanceHintTargetWorkNs(0), static_cast<int64_t>(0));
+  CHECK_EQ(rex::platform::PerformanceHintTargetWorkNs(-1), static_cast<int64_t>(0));
+
+  // Only a strictly increasing, started bracket yields a sample.
+  CHECK_EQ(rex::platform::PerformanceHintFrameWorkNs(100, 250),
+           static_cast<int64_t>(150));
+  CHECK_EQ(rex::platform::PerformanceHintFrameWorkNs(0, 250), static_cast<int64_t>(0));
+  CHECK_EQ(rex::platform::PerformanceHintFrameWorkNs(250, 250), static_cast<int64_t>(0));
+  CHECK_EQ(rex::platform::PerformanceHintFrameWorkNs(250, 100), static_cast<int64_t>(0));
+
+  // Host (non-Android) build: the stub never enables hints; the Android
+  // build returns the default-off CVAR here.
+  CHECK(!rex::platform::PerformanceHintEnabled());
+}
+
 }  // namespace
 
 int main() {
@@ -2388,6 +2415,7 @@ int main() {
   TestTransferGuestPassEligibility();
   TestAtalhoDirectEligibility();
   TestRenderTargetExtentAlign16();
+  TestPerformanceHintFrameWorkHelpers();
 
   std::printf("%d passed, %d failed\n", g_passed, g_failed);
   return g_failed == 0 ? 0 : 1;

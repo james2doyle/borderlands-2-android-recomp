@@ -28,6 +28,9 @@ public final class ConfigStore {
     public static final String KEY_INTRO_SKIP = "bl_intro_skip";
     public static final String KEY_NEW_GAME_INTRO_SKIP = "bl_intro_frameskip";
     public static final String KEY_PERF_BASELINE = "perf_baseline";
+    public static final String KEY_ATALHO_RESOLVE = "gpu_atalho_resolve";
+    public static final String KEY_PERFORMANCE_HINTS = "android_performance_hints";
+    public static final String KEY_RT_ALIGN_16 = "gpu_rt_align_16";
 
     public boolean rbSwap = true;
     public boolean noMsaa = true;
@@ -38,6 +41,9 @@ public final class ConfigStore {
     public boolean introSkip = false;
     public boolean newGameIntroSkip = false;
     public boolean perfBaseline = false;
+    public boolean atalhoResolve = false;
+    public boolean performanceHints = false;
+    public boolean rtAlign16 = false;
 
     private final List<String> originalLines = new ArrayList<>();
 
@@ -73,10 +79,13 @@ public final class ConfigStore {
         if ("performance".equals(preset)) {
             rbSwap = true;
             noMsaa = true;
-            readbackResolve = "none";
-            asyncShaders = true;
-            pipelineThreads = 2;
-            threadPlacement = true;
+            readbackResolve = "fast";
+            asyncShaders = false;
+            pipelineThreads = -1;
+            threadPlacement = false;
+            atalhoResolve = true;
+            performanceHints = true;
+            rtAlign16 = false;
         } else if ("compatibility".equals(preset)) {
             rbSwap = true;
             noMsaa = false;
@@ -84,6 +93,9 @@ public final class ConfigStore {
             asyncShaders = false;
             pipelineThreads = 0;
             threadPlacement = false;
+            atalhoResolve = false;
+            performanceHints = false;
+            rtAlign16 = false;
         } else {
             // balanced (matches m11_presenta_rb.toml baseline)
             rbSwap = true;
@@ -92,6 +104,9 @@ public final class ConfigStore {
             asyncShaders = false;
             pipelineThreads = -1;
             threadPlacement = false;
+            atalhoResolve = false;
+            performanceHints = false;
+            rtAlign16 = false;
         }
     }
 
@@ -109,6 +124,9 @@ public final class ConfigStore {
         desired.put(KEY_INTRO_SKIP, Boolean.toString(introSkip));
         desired.put(KEY_NEW_GAME_INTRO_SKIP, Boolean.toString(newGameIntroSkip));
         desired.put(KEY_PERF_BASELINE, Boolean.toString(perfBaseline));
+        desired.put(KEY_ATALHO_RESOLVE, Boolean.toString(atalhoResolve));
+        desired.put(KEY_PERFORMANCE_HINTS, Boolean.toString(performanceHints));
+        desired.put(KEY_RT_ALIGN_16, Boolean.toString(rtAlign16));
 
         List<String> outLines = new ArrayList<>();
         Map<String, Boolean> written = new LinkedHashMap<>();
@@ -217,6 +235,15 @@ public final class ConfigStore {
                 break;
             case KEY_PERF_BASELINE:
                 perfBaseline = Boolean.parseBoolean(val);
+                break;
+            case KEY_ATALHO_RESOLVE:
+                atalhoResolve = Boolean.parseBoolean(val);
+                break;
+            case KEY_PERFORMANCE_HINTS:
+                performanceHints = Boolean.parseBoolean(val);
+                break;
+            case KEY_RT_ALIGN_16:
+                rtAlign16 = Boolean.parseBoolean(val);
                 break;
             default:
                 break;
