@@ -461,6 +461,39 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   Turnip UBWC and regressed `desenho` by +5.3 ms/frame. See
   `docs/VALIDATION.md`.
 
+## 47 Adreno 16-pixel render-target alignment
+
+- `47-vulkan-rt-align-16.patch` — adds `gpu_rt_align_16` (default `false`,
+  init-only, Phase 12.1) to pad non-16-aligned `VkImage` and `VkFramebuffer`
+  extents up to 16-pixel multiples at the Vulkan layer only via
+  `rt_extent_align.h` (offline tests in `tests/tier_a_tests.cpp`:
+  `5872 passed, 0 failed`). Screened on `30c1f958` `MAIN MENU` (2026-12-07):
+  all 4 non-16-aligned 4× MSAA targets padded cleanly (`360×1824→368×1824`,
+  `680×968→688×976`, `440×1496→448×1504`, `200×3280→208×3280`), ~1 ms
+  favorable steady-state GPU time, clean `MAIN MENU`; default remains `false`.
+
+## 48 ADPF performance hints wiring
+
+- `48-android-performance-hints-wire.patch` — wires `SetPerformanceHintActive`
+  to SDL Android foreground/background lifecycle events, registers the SDL UI
+  thread alongside the GPU command processor worker, and reports measured
+  guest-frame work duration against an 85% 30-FPS target budget (`28.33 ms`)
+  via `ReportFrameWork()` (offline tests: `run_performance_hint_tests.sh`
+  `179 checks, 0 failures`; `tier_a_tests.cpp` `5882 passed, 0 failed`).
+  Verified on `30c1f958` (2026-12-07): ADPF session created for 2 threads,
+  clean `MAIN MENU`; `android_performance_hints` remains default `false`.
+
+## 49 Stencil DONT_CARE on non-stencil pass epochs
+
+- `49-vulkan-stencil-dont-care.patch` — adds `gpu_stencil_dont_care`
+  (default `false`, hot-reload, Candidate 4) to enter dynamic-rendering guest
+  passes with stencil `LOAD_OP_DONT_CARE` + `STORE_OP_NONE` and re-enter with
+  `LOAD` + `STORE` only when a draw enables `stencilTestEnable` (offline tests
+  in `tests/tier_a_tests.cpp`: `6089 passed, 0 failed`). Screened neutral on
+  `30c1f958` `MAIN MENU` (2026-12-07): `57.3–63.1` passes/frame used
+  `DONT_CARE`/`NONE` with `0.0` re-entries and clean `MAIN MENU`, but packed
+  `D24S8` still transfers the 32-bit plane for depth; default remains `false`.
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the

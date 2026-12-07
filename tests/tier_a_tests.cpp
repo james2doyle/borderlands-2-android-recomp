@@ -40,6 +40,7 @@
 #include "rex/graphics/pipeline/shader/spirv_translation_snapshot.h"
 #include "rex/graphics/vulkan/atalho_direct_eligibility.h"
 #include "rex/graphics/vulkan/rt_extent_align.h"
+#include "rex/graphics/vulkan/stencil_pass_epoch.h"
 #include "rex/graphics/vulkan/transfer_guest_pass.h"
 #include "rex/graphics/vulkan/transfer_load_coverage.h"
 #include "rex/ui/vulkan/pipeline_cache_storage.h"
@@ -67,6 +68,32 @@ std::string ShowVal(borderlands::D3D9PollAction action) {
     case borderlands::D3D9PollAction::kSleep: return "sleep";
   }
   return "<unknown>";
+}
+
+std::string ShowVal(rex::graphics::vulkan::StencilLoadOp op) {
+  switch (op) {
+    case rex::graphics::vulkan::StencilLoadOp::kLoad: return "load";
+    case rex::graphics::vulkan::StencilLoadOp::kDontCare: return "dont_care";
+  }
+  return "<unknown load op>";
+}
+
+std::string ShowVal(rex::graphics::vulkan::StencilStoreOp op) {
+  switch (op) {
+    case rex::graphics::vulkan::StencilStoreOp::kStore: return "store";
+    case rex::graphics::vulkan::StencilStoreOp::kNone: return "none";
+    case rex::graphics::vulkan::StencilStoreOp::kDontCare: return "dont_care";
+  }
+  return "<unknown store op>";
+}
+
+std::string ShowVal(rex::graphics::vulkan::StencilPassState state) {
+  switch (state) {
+    case rex::graphics::vulkan::StencilPassState::kClosed: return "closed";
+    case rex::graphics::vulkan::StencilPassState::kStencilInactive: return "inactive";
+    case rex::graphics::vulkan::StencilPassState::kStencilActive: return "active";
+  }
+  return "<unknown stencil state>";
 }
 
 std::string ShowVal(rex::ui::vulkan::PipelineCacheFile::Status status) {
@@ -2030,6 +2057,243 @@ void TestTransferGuestPassEligibility() {
 }
 
 // ---------------------------------------------------------------------------
+// Stencil DONT_CARE guest-pass epochs (stencil_pass_epoch.h,
+// gpu_stencil_dont_care, Candidate 4)
+// ---------------------------------------------------------------------------
+
+void TestStencilPassEpoch() {
+  using rex::graphics::vulkan::DecideInitialStencilPassOps;
+  using rex::graphics::vulkan::StencilLoadOp;
+  using rex::graphics::vulkan::StencilPassEpoch;
+  using rex::graphics::vulkan::StencilPassInitialInput;
+  using rex::graphics::vulkan::StencilPassState;
+  using rex::graphics::vulkan::StencilPassNeedsReenter;
+  using rex::graphics::vulkan::StencilStoreOp;
+  using rex::graphics::vulkan::StoreOpNoneSupported;
+
+  // VK_ATTACHMENT_STORE_OP_NONE is core with dynamic rendering (Vulkan
+  // 1.3) and exposed by VK_KHR_dynamic_rendering below 1.3; either fact
+  // alone makes it usable (the caller still gates on dynamic rendering
+  // being active for the pass).
+  CHECK_EQ(StoreOpNoneSupported(true, true), true);
+  CHECK_EQ(StoreOpNoneSupported(true, false), true);
+  CHECK_EQ(StoreOpNoneSupported(false, true), true);
+  CHECK_EQ(StoreOpNoneSupported(false, false), false);
+
+  auto AllGatesInput = [] {
+    StencilPassInitialInput input;
+    input.gpu_stencil_dont_care = true;
+    input.use_dynamic_rendering = true;
+    input.store_op_none_supported = true;
+    input.has_stencil_attachment = true;
+    input.force_stencil_load_store = false;
+    return input;
+  };
+
+  // Every gate passes: inactive epoch, DONT_CARE load + NONE store (never
+  // DONT_CARE store, which could clobber sysmem stencil on tile GPUs).
+  {
+    const auto decision = DecideInitialStencilPassOps(AllGatesInput());
+    CHECK_EQ(decision.load_op, StencilLoadOp::kDontCare);
+    CHECK_EQ(decision.store_op, StencilStoreOp::kNone);
+    CHECK_EQ(decision.state, StencilPassState::kStencilInactive);
+    CHECK(decision.stencil_inactive());
+  }
+
+  // Default (everything off) and each single gate failing independently:
+  // legacy LOAD + STORE in the active epoch.
+  {
+    const auto decision = DecideInitialStencilPassOps(StencilPassInitialInput{});
+    CHECK_EQ(decision.load_op, StencilLoadOp::kLoad);
+    CHECK_EQ(decision.store_op, StencilStoreOp::kStore);
+    CHECK_EQ(decision.state, StencilPassState::kStencilActive);
+    CHECK(!decision.stencil_inactive());
+  }
+  {
+    auto input = AllGatesInput();
+    input.gpu_stencil_dont_care = false;  // CVAR off (the default)
+    const auto decision = DecideInitialStencilPassOps(input);
+    CHECK_EQ(decision.load_op, StencilLoadOp::kLoad);
+    CHECK_EQ(decision.store_op, StencilStoreOp::kStore);
+    CHECK_EQ(decision.state, StencilPassState::kStencilActive);
+  }
+  {
+    auto input = AllGatesInput();
+    input.use_dynamic_rendering = false;  // classic render-pass path
+    CHECK_EQ(DecideInitialStencilPassOps(input).state, StencilPassState::kStencilActive);
+    CHECK_EQ(DecideInitialStencilPassOps(input).store_op, StencilStoreOp::kStore);
+  }
+  {
+    auto input = AllGatesInput();
+    input.store_op_none_supported = false;  // no STORE_OP_NONE: never risk sysmem stencil
+    CHECK_EQ(DecideInitialStencilPassOps(input).load_op, StencilLoadOp::kLoad);
+    CHECK_EQ(DecideInitialStencilPassOps(input).store_op, StencilStoreOp::kStore);
+    CHECK_EQ(DecideInitialStencilPassOps(input).state, StencilPassState::kStencilActive);
+  }
+  {
+    auto input = AllGatesInput();
+    input.has_stencil_attachment = false;  // color-only pass: ops are moot, epoch is active
+    CHECK_EQ(DecideInitialStencilPassOps(input).state, StencilPassState::kStencilActive);
+  }
+  {
+    auto input = AllGatesInput();
+    input.force_stencil_load_store = true;  // re-entry / known stencil touch
+    CHECK_EQ(DecideInitialStencilPassOps(input).load_op, StencilLoadOp::kLoad);
+    CHECK_EQ(DecideInitialStencilPassOps(input).store_op, StencilStoreOp::kStore);
+    CHECK_EQ(DecideInitialStencilPassOps(input).state, StencilPassState::kStencilActive);
+  }
+
+  // Exhaustive gate combinations: inactive iff cvar && dynamic &&
+  // store_op_none && has_stencil && !force, and the store op is never
+  // DONT_CARE under any combination.
+  for (uint32_t mask = 0; mask < 32; ++mask) {
+    StencilPassInitialInput input;
+    input.gpu_stencil_dont_care = (mask & 1u) != 0;
+    input.use_dynamic_rendering = (mask & 2u) != 0;
+    input.store_op_none_supported = (mask & 4u) != 0;
+    input.has_stencil_attachment = (mask & 8u) != 0;
+    input.force_stencil_load_store = (mask & 16u) != 0;
+    const bool expect_inactive = input.gpu_stencil_dont_care && input.use_dynamic_rendering &&
+                                 input.store_op_none_supported &&
+                                 input.has_stencil_attachment &&
+                                 !input.force_stencil_load_store;
+    const auto decision = DecideInitialStencilPassOps(input);
+    CHECK_EQ(decision.stencil_inactive(), expect_inactive);
+    CHECK_EQ(decision.load_op,
+             expect_inactive ? StencilLoadOp::kDontCare : StencilLoadOp::kLoad);
+    CHECK_EQ(decision.store_op,
+             expect_inactive ? StencilStoreOp::kNone : StencilStoreOp::kStore);
+    CHECK(decision.store_op != StencilStoreOp::kDontCare);
+  }
+
+  // Re-entry predicate truth table: re-enter iff open && inactive &&
+  // the upcoming work touches stencil. Nothing else re-enters.
+  for (bool open : {false, true}) {
+    for (StencilPassState state :
+         {StencilPassState::kClosed, StencilPassState::kStencilInactive,
+          StencilPassState::kStencilActive}) {
+      for (bool touches : {false, true}) {
+        CHECK_EQ(StencilPassNeedsReenter(open, state, touches),
+                 open && state == StencilPassState::kStencilInactive && touches);
+      }
+    }
+  }
+
+  // Fresh epoch: closed, never needs re-entry even for a stencil draw
+  // (a fresh entry decides its epoch directly from the draw instead).
+  {
+    StencilPassEpoch epoch;
+    CHECK_EQ(epoch.state(), StencilPassState::kClosed);
+    CHECK_EQ(epoch.open(), false);
+    CHECK_EQ(epoch.stencil_inactive(), false);
+    CHECK_EQ(epoch.stencil_active(), false);
+    CHECK_EQ(epoch.NeedsReenterForDraw(true), false);
+    CHECK_EQ(epoch.NeedsReenterForDraw(false), false);
+    CHECK_EQ(epoch.NeedsReenterForStencilTouch(true), false);
+    // Marking a closed pass "re-entered" must not count as a re-entry or
+    // phantom-open it.
+    CHECK_EQ(epoch.MarkReenteredStencilActive(), false);
+    CHECK_EQ(epoch.state(), StencilPassState::kClosed);
+  }
+
+  // Inactive epoch lifecycle: non-stencil draws stay in the pass, the
+  // first stencil draw (or stencil clear/touch) requires re-entry, and
+  // after re-entry the pass is active for the rest of its life.
+  {
+    StencilPassEpoch epoch;
+    const auto decision = epoch.DecideAndEnter(AllGatesInput());
+    CHECK_EQ(decision.state, StencilPassState::kStencilInactive);
+    CHECK_EQ(epoch.state(), StencilPassState::kStencilInactive);
+    CHECK(epoch.open());
+    CHECK(epoch.stencil_inactive());
+
+    CHECK_EQ(epoch.NeedsReenterForDraw(false), false);
+    CHECK_EQ(epoch.NeedsReenterForDraw(false), false);
+    CHECK_EQ(epoch.NeedsReenterForDraw(true), true);
+    CHECK_EQ(epoch.NeedsReenterForStencilTouch(true), true);
+    CHECK_EQ(epoch.NeedsReenterForStencilTouch(false), false);
+
+    CHECK_EQ(epoch.MarkReenteredStencilActive(), true);
+    CHECK_EQ(epoch.state(), StencilPassState::kStencilActive);
+    CHECK(epoch.stencil_active());
+    CHECK_EQ(epoch.NeedsReenterForDraw(true), false);
+    CHECK_EQ(epoch.NeedsReenterForStencilTouch(true), false);
+    // A second mark is not another re-entry.
+    CHECK_EQ(epoch.MarkReenteredStencilActive(), false);
+
+    epoch.OnPassEnded();
+    CHECK_EQ(epoch.state(), StencilPassState::kClosed);
+    CHECK_EQ(epoch.NeedsReenterForDraw(true), false);
+  }
+
+  // A pass entered active (CVAR off, forced, or classic path) never
+  // needs re-entry, and ending it returns to closed.
+  {
+    StencilPassEpoch epoch;
+    auto input = AllGatesInput();
+    input.force_stencil_load_store = true;
+    epoch.DecideAndEnter(input);
+    CHECK_EQ(epoch.state(), StencilPassState::kStencilActive);
+    CHECK_EQ(epoch.NeedsReenterForDraw(true), false);
+    CHECK_EQ(epoch.MarkReenteredStencilActive(), false);
+    epoch.OnPassEnded();
+    CHECK_EQ(epoch.open(), false);
+
+    epoch.OnPassEntered(StencilPassState::kStencilActive);  // classic render pass
+    CHECK(epoch.open());
+    CHECK(epoch.stencil_active());
+    CHECK_EQ(epoch.NeedsReenterForDraw(true), false);
+    epoch.OnPassEntered(StencilPassState::kClosed);  // transfer/swap pass took over
+    CHECK_EQ(epoch.state(), StencilPassState::kClosed);
+  }
+
+  // Shadow-pass shape: a whole pass of non-stencil draws stays inactive
+  // until it ends; the next pass's first draw uses stencil, so it enters
+  // active directly (force) with no re-entry counted.
+  {
+    StencilPassEpoch epoch;
+    uint32_t reentries = 0;
+    epoch.DecideAndEnter(AllGatesInput());
+    for (int i = 0; i < 8; ++i) {
+      if (epoch.NeedsReenterForDraw(false)) {
+        ++reentries;
+        CHECK(epoch.MarkReenteredStencilActive());
+      }
+    }
+    CHECK_EQ(reentries, 0u);
+    CHECK(epoch.stencil_inactive());
+    epoch.OnPassEnded();
+
+    auto input = AllGatesInput();
+    input.force_stencil_load_store = true;  // first draw of the new pass uses stencil
+    epoch.DecideAndEnter(input);
+    CHECK(epoch.stencil_active());
+    CHECK_EQ(epoch.NeedsReenterForDraw(true), false);
+    CHECK_EQ(reentries, 0u);
+  }
+
+  // Mixed-pass shape: inactive entry, a run of non-stencil draws, then
+  // exactly one re-entry at the first stencil draw; later stencil draws
+  // stay in the now-active pass.
+  {
+    StencilPassEpoch epoch;
+    uint32_t reentries = 0;
+    epoch.DecideAndEnter(AllGatesInput());
+    const bool draws_use_stencil[] = {false, false, true, true, false, true};
+    for (bool use_stencil : draws_use_stencil) {
+      if (epoch.NeedsReenterForDraw(use_stencil)) {
+        ++reentries;
+        CHECK(epoch.MarkReenteredStencilActive());
+      }
+    }
+    CHECK_EQ(reentries, 1u);
+    CHECK(epoch.stencil_active());
+    epoch.OnPassEnded();
+    CHECK_EQ(epoch.state(), StencilPassState::kClosed);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Atalho direct-to-texture imageStore (atalho_direct_eligibility.h,
 // gpu_atalho_direct_texture)
 // ---------------------------------------------------------------------------
@@ -2413,6 +2677,7 @@ int main() {
   TestTransferLoadDontCareCoverage();
   TestTransferRenderAreaAndTightCoverage();
   TestTransferGuestPassEligibility();
+  TestStencilPassEpoch();
   TestAtalhoDirectEligibility();
   TestRenderTargetExtentAlign16();
   TestPerformanceHintFrameWorkHelpers();

@@ -1,0 +1,465 @@
+diff -ruN '--exclude=out' '--exclude=build' a/include/rex/graphics/cp_times.h b/include/rex/graphics/cp_times.h
+--- a/include/rex/graphics/cp_times.h	2026-12-07 09:14:26.460917147 -0700
++++ b/include/rex/graphics/cp_times.h	2026-12-07 11:13:56.015267897 -0700
+@@ -66,6 +66,12 @@
+   // draws ran inside the upcoming guest render pass instead of a separate
+   // single-attachment transfer pass.
+   std::atomic<uint32_t> transfer_merged_guest_passes{0};
++  // gpu_stencil_dont_care (Candidate 4): guest dynamic-rendering passes
++  // entered in the inactive stencil epoch (LOAD_OP_DONT_CARE +
++  // STORE_OP_NONE), and open inactive passes that had to be ended and
++  // re-entered with LOAD + STORE when a stencil draw arrived.
++  std::atomic<uint32_t> stencil_dont_care_passes{0};
++  std::atomic<uint32_t> stencil_reenter_passes{0};
+ };
+ 
+ extern CpTimes g_cp_times;
+diff -ruN '--exclude=out' '--exclude=build' a/include/rex/graphics/vulkan/command_processor.h b/include/rex/graphics/vulkan/command_processor.h
+--- a/include/rex/graphics/vulkan/command_processor.h	2026-12-07 10:13:00.454195680 -0700
++++ b/include/rex/graphics/vulkan/command_processor.h	2026-12-07 11:14:44.254413918 -0700
+@@ -35,6 +35,7 @@
+ #include <rex/graphics/vulkan/render_target_cache.h>
+ #include <rex/graphics/vulkan/shader.h>
+ #include <rex/graphics/vulkan/shared_memory.h>
++#include <rex/graphics/vulkan/stencil_pass_epoch.h>
+ #include <rex/graphics/vulkan/texture_cache.h>
+ #include <rex/graphics/xenos.h>
+ #include <rex/hash.h>
+@@ -221,8 +222,16 @@
+ 
+   // If not started yet, begins a render pass from the render target cache.
+   // Submission must be open.
++  // force_stencil_load_store (gpu_stencil_dont_care, dynamic rendering
++  // only): enter with stencil LOAD + STORE (kStencilActive) instead of
++  // the inactive DONT_CARE + STORE_OP_NONE epoch. If the same framebuffer
++  // pass is already open inactive and the caller will touch stencil, the
++  // open pass is ended and re-entered active (counted in
++  // stencil_reenter_passes); callers must pass true before recording any
++  // stencil draw/clear/export in the pass, never after.
+   void SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+-      VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer);
++      VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer,
++      bool force_stencil_load_store = false);
+   // Overload for transfer operations with dynamic rendering.
+   // load_dont_care / stencil_load_dont_care use
+   // VK_ATTACHMENT_LOAD_OP_DONT_CARE in the dynamic-rendering path only (the
+@@ -932,6 +941,12 @@
+   VkRenderPass current_render_pass_;
+   const VulkanRenderTargetCache::Framebuffer* current_framebuffer_;
+   bool in_render_pass_ = false;
++  // Epoch of the currently open guest pass (gpu_stencil_dont_care):
++  // kClosed whenever no guest pass is open (transfer/swap passes and
++  // pass ends by any path keep it closed), kStencilInactive for a guest
++  // pass entered with stencil DONT_CARE + STORE_OP_NONE, otherwise
++  // kStencilActive. See stencil_pass_epoch.h for the safety invariant.
++  StencilPassEpoch stencil_pass_epoch_;
+ 
+   // Currently bound graphics pipeline, either from the pipeline cache (with
+   // potentially deferred creation - current_external_graphics_pipeline_ is
+diff -ruN '--exclude=out' '--exclude=build' a/include/rex/graphics/vulkan/stencil_pass_epoch.h b/include/rex/graphics/vulkan/stencil_pass_epoch.h
+--- a/include/rex/graphics/vulkan/stencil_pass_epoch.h	1969-12-31 16:00:00.000000000 -0800
++++ b/include/rex/graphics/vulkan/stencil_pass_epoch.h	2026-12-07 11:13:22.280165785 -0700
+@@ -0,0 +1,197 @@
++#pragma once
++// rex-free stencil load/store epoch decision for guest dynamic-rendering
++// passes (gpu_stencil_dont_care, Candidate 4).
++//
++// Normally the guest overload of
++// VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass
++// binds the stencil attachment (when present) with LOAD + STORE, even for
++// shadow/depth/post passes in which no draw enables stencilTestEnable. On
++// tile-based GPUs that pays a full GMEM load and store round-trip of the
++// stencil plane for passes that never touch it.
++//
++// When gpu_stencil_dont_care is on (dynamic rendering only), this helper
++// instead enters the guest pass in the kStencilInactive epoch:
++//   stencil loadOp  = VK_ATTACHMENT_LOAD_OP_DONT_CARE
++//   stencil storeOp = VK_ATTACHMENT_STORE_OP_NONE
++// Depth keeps LOAD + STORE in both epochs; only stencil changes.
++//
++// Why STORE_OP_NONE and not STORE_OP_DONT_CARE: STORE_OP_NONE ("the
++// attachment is not stored at the end of the render pass", introduced with
++// VK_KHR_dynamic_rendering and promoted to core in Vulkan 1.3 - the enum is
++// part of the dynamic-rendering feature) guarantees the driver performs no
++// store of this attachment, so it cannot clobber the sysmem stencil plane
++// by writing back GMEM tile data. STORE_OP_DONT_CARE makes no such
++// guarantee. (VK_ATTACHMENT_LOAD_OP_NONE is a different, later thing -
++// VK_KHR_load_store_op_none promoted to Vulkan 1.4 - and is NOT used here;
++// LOAD_OP_DONT_CARE is core.) If STORE_OP_NONE is unavailable the caller
++// must fall back to LOAD + STORE, i.e. the kStencilActive epoch.
++//
++// Safety invariant of the inactive epoch: while a pass is inactive, no
++// draw, clear or stencil export in that pass has read or written stencil,
++// so the sysmem stencil plane is completely untouched and intact. The
++// moment something needs stencil (a guest draw with RB_DEPTHCONTROL
++// stencil_enable, a vkCmdClearAttachments on the stencil aspect, stencil
++// bit-draws / stencil export in a merged transfer), the pass must be ended
++// (STORE_OP_NONE discards nothing that was ever written to stencil) and
++// re-entered in the kStencilActive epoch with LOAD + STORE *before* that
++// work is recorded. Re-entering with LOAD is only correct before any
++// stencil touch in the pass: a stencil clear recorded inside an inactive
++// pass lives only in GMEM, so re-entering after it would reload the
++// pre-clear sysmem stencil and lose the clear. Stencil clears therefore
++// force the active epoch at pass entry / before the clear, never by
++// re-entering afterwards.
++//
++// This header deliberately has no Vulkan/ReXGlue types so the exact
++// decision can be unit-tested offline (tests/tier_a_tests.cpp). The
++// VulkanCommandProcessor maps StencilLoadOp/StencilStoreOp onto the Vk
++// enums (directly, or the historical DONT_CARE store enum if a future
++// caller ever selects it - the decision below never does).
++
++#include <cstdint>
++
++namespace rex::graphics::vulkan {
++
++enum class StencilLoadOp : uint8_t {
++  kLoad,
++  kDontCare,
++};
++
++enum class StencilStoreOp : uint8_t {
++  kStore,
++  kNone,
++  // Never selected by DecideInitialStencilPassOps: DONT_CARE store may
++  // still write GMEM back on tile-based drivers and clobber sysmem
++  // stencil. Kept in the enum so tests can assert it is never chosen.
++  kDontCare,
++};
++
++enum class StencilPassState : uint8_t {
++  kClosed,
++  // Open guest pass entered with DONT_CARE load + NONE store; stencil
++  // untouched so far in this pass.
++  kStencilInactive,
++  // Open guest pass entered with LOAD + STORE (or a classic render pass,
++  // where this optimisation does not apply).
++  kStencilActive,
++};
++
++struct StencilPassInitialInput {
++  // gpu_stencil_dont_care CVAR.
++  bool gpu_stencil_dont_care = false;
++  // vulkan_dynamic_rendering && device dynamicRendering.
++  bool use_dynamic_rendering = false;
++  // VK_ATTACHMENT_STORE_OP_NONE usable: API >= 1.3, or dynamic rendering
++  // via VK_KHR_dynamic_rendering (see StoreOpNoneSupported).
++  bool store_op_none_supported = false;
++  // The guest framebuffer/attachments carry a stencil attachment.
++  bool has_stencil_attachment = false;
++  // Caller already knows this pass will touch stencil (a stencil draw is
++  // about to be recorded, or a merged transfer will clear / write stencil
++  // bits / export stencil), so enter active directly instead of entering
++  // inactive and immediately re-entering.
++  bool force_stencil_load_store = false;
++};
++
++struct StencilPassInitialDecision {
++  StencilLoadOp load_op = StencilLoadOp::kLoad;
++  StencilStoreOp store_op = StencilStoreOp::kStore;
++  StencilPassState state = StencilPassState::kStencilActive;
++
++  bool stencil_inactive() const { return state == StencilPassState::kStencilInactive; }
++};
++
++// The one and only initial-epoch decision: inactive (DONT_CARE + NONE)
++// iff every gate passes, otherwise the legacy LOAD + STORE. In
++// particular STORE_OP_DONT_CARE is never produced.
++inline StencilPassInitialDecision DecideInitialStencilPassOps(
++    const StencilPassInitialInput& input) {
++  StencilPassInitialDecision decision;
++  if (input.gpu_stencil_dont_care && input.use_dynamic_rendering &&
++      input.store_op_none_supported && input.has_stencil_attachment &&
++      !input.force_stencil_load_store) {
++    decision.load_op = StencilLoadOp::kDontCare;
++    decision.store_op = StencilStoreOp::kNone;
++    decision.state = StencilPassState::kStencilInactive;
++  }
++  return decision;
++}
++
++// VK_ATTACHMENT_STORE_OP_NONE availability. The enum was introduced by
++// VK_KHR_dynamic_rendering (VK_ATTACHMENT_STORE_OP_NONE_KHR, alias) and is
++// core wherever dynamic rendering is core (Vulkan 1.3+, see
++// VulkanDevice::kHighestUsedApiMinorVersion) or the KHR extension is
++// enabled. Either fact alone is sufficient; neither is sufficient without
++// the other being able to be false, hence the OR. Callers gate on
++// use_dynamic_rendering separately, so a 1.3 device without dynamic
++// rendering enabled still stays on LOAD + STORE.
++inline bool StoreOpNoneSupported(bool api_at_least_1_3, bool dynamic_rendering_usable) {
++  return api_at_least_1_3 || dynamic_rendering_usable;
++}
++
++// True iff an already-open pass must be ended and re-entered in the
++// kStencilActive epoch before work that touches stencil is recorded:
++// the pass is open, it is in the inactive epoch, and the upcoming work
++// uses stencil. A closed pass (fresh entry decides the epoch directly)
++// or an already-active pass never needs re-entry.
++inline bool StencilPassNeedsReenter(bool open, StencilPassState state, bool touches_stencil) {
++  return open && state == StencilPassState::kStencilInactive && touches_stencil;
++}
++
++// Tracks the epoch of the currently open guest render pass in the
++// VulkanCommandProcessor (one per processor, reset whenever the pass
++// ends by any path - EndRenderPass, a barrier submission, a transfer
++// pass, or a new submission).
++class StencilPassEpoch {
++ public:
++  StencilPassState state() const { return state_; }
++  bool open() const { return state_ != StencilPassState::kClosed; }
++  bool stencil_inactive() const { return state_ == StencilPassState::kStencilInactive; }
++  bool stencil_active() const { return state_ == StencilPassState::kStencilActive; }
++
++  // Decide the epoch for a guest pass about to be entered and record it
++  // as the open state. Returns the decision so the caller can program
++  // the attachment load/store ops from exactly the same values.
++  StencilPassInitialDecision DecideAndEnter(const StencilPassInitialInput& input) {
++    const StencilPassInitialDecision decision = DecideInitialStencilPassOps(input);
++    state_ = decision.state;
++    return decision;
++  }
++
++  // Record an epoch entered by a path that does not use the decision
++  // helper (classic render passes enter kStencilActive; ending a guest
++  // pass to run a transfer/swap pass enters kClosed via OnPassEnded).
++  void OnPassEntered(StencilPassState entered_state) { state_ = entered_state; }
++
++  void OnPassEnded() { state_ = StencilPassState::kClosed; }
++
++  // See StencilPassNeedsReenter. draw_uses_stencil is the guest draw's
++  // normalized RB_DEPTHCONTROL stencil_enable.
++  bool NeedsReenterForDraw(bool draw_uses_stencil) const {
++    return StencilPassNeedsReenter(open(), state_, draw_uses_stencil);
++  }
++
++  // Same predicate for non-draw stencil touches recorded inside a guest
++  // pass (vkCmdClearAttachments on the stencil aspect, merged-transfer
++  // stencil-bit draws/export). It must be consulted BEFORE the touch is
++  // recorded: re-entering after a clear would lose it (see header).
++  bool NeedsReenterForStencilTouch(bool touches_stencil) const {
++    return StencilPassNeedsReenter(open(), state_, touches_stencil);
++  }
++
++  // Record that the open pass was ended and re-entered with LOAD +
++  // STORE. Returns true iff it had been inactive (i.e. a re-entry of
++  // the kind stencil_reenter_passes counts); a closed or already-active
++  // pass is left active/closed respectively and reports false.
++  bool MarkReenteredStencilActive() {
++    const bool was_inactive = stencil_inactive();
++    if (open()) {
++      state_ = StencilPassState::kStencilActive;
++    }
++    return was_inactive;
++  }
++
++ private:
++  StencilPassState state_ = StencilPassState::kClosed;
++};
++
++}  // namespace rex::graphics::vulkan
+diff -ruN '--exclude=out' '--exclude=build' a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+--- a/src/graphics/vulkan/command_processor.cpp	2026-12-07 10:13:09.891205991 -0700
++++ b/src/graphics/vulkan/command_processor.cpp	2026-12-07 11:15:08.937488636 -0700
+@@ -106,6 +106,13 @@
+                     "device (falls back to render passes otherwise)")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ 
++REXCVAR_DEFINE_BOOL(gpu_stencil_dont_care, false, "GPU/Vulkan",
++                    "Candidate 4: in dynamic rendering, enter guest render passes with stencil "
++                    "LOAD_OP_DONT_CARE + STORE_OP_NONE (depth stays LOAD+STORE) and re-enter with "
++                    "LOAD+STORE only if a draw in the pass enables stencil; falls back to "
++                    "LOAD+STORE where STORE_OP_NONE is unavailable")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
+ REXCVAR_DEFINE_BOOL(vulkan_fence_poll, true, "GPU/Vulkan",
+                     "Use zero-timeout fence polling; set false to block on the first unavailable "
+                     "fence instead of spinning")
+@@ -3014,6 +3021,10 @@
+                     count(g_cp_times.transfer_full_coverage_passes),
+                     count(g_cp_times.transfer_dont_care_passes),
+                     count(g_cp_times.transfer_merged_guest_passes));
++        REXGPU_INFO("stencil dontcare por quadro: stencil_dont_care_passes {:.1f}, "
++                    "stencil_reenter_passes {:.1f}",
++                    count(g_cp_times.stencil_dont_care_passes),
++                    count(g_cp_times.stencil_reenter_passes));
+         REXGPU_INFO("atalho de resolve por quadro: {:.1f} resolves, {:.1f} texturas preenchidas, {:.2f} perdidos",
+                     count(g_cp_times.atalho_resolves), count(g_cp_times.atalho_hits),
+                     count(g_cp_times.atalho_misses));
+@@ -3976,16 +3987,28 @@
+ }
+ 
+ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+-    VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer) {
++    VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer,
++    bool force_stencil_load_store) {
+   SubmitBarriers(false);
+   const ui::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
+   bool use_dynamic_rendering =
+       REXCVAR_GET(vulkan_dynamic_rendering) && vulkan_device->properties().dynamicRendering;
+ 
++  // gpu_stencil_dont_care re-entry: the same framebuffer's pass is
++  // already open in the inactive epoch (stencil DONT_CARE + NONE, so no
++  // draw/clear/export in it has touched stencil and sysmem stencil is
++  // intact) and the caller is about to touch stencil. Fall through to
++  // end it with STORE_OP_NONE and re-enter with LOAD + STORE below
++  // instead of reusing the open pass.
++  bool stencil_reenter = false;
+   if (use_dynamic_rendering) {
+     if (in_render_pass_ && current_framebuffer_ == framebuffer &&
+         current_render_pass_ == VK_NULL_HANDLE) {
+-      return;
++      if (!force_stencil_load_store ||
++          !stencil_pass_epoch_.NeedsReenterForDraw(force_stencil_load_store)) {
++        return;
++      }
++      stencil_reenter = true;
+     }
+   } else {
+     if (current_render_pass_ == render_pass && current_framebuffer_ == framebuffer) {
+@@ -4000,6 +4023,7 @@
+       deferred_command_buffer_.CmdVkEndRenderPass();
+     }
+     in_render_pass_ = false;
++    stencil_pass_epoch_.OnPassEnded();
+   }
+ 
+   current_render_pass_ = use_dynamic_rendering ? VK_NULL_HANDLE : render_pass;
+@@ -4015,6 +4039,37 @@
+     bool has_depth = depth_attachment.sType == VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+     bool has_stencil = stencil_attachment.sType == VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+ 
++    // Candidate 4 epoch decision. VK_ATTACHMENT_STORE_OP_NONE is core
++    // with dynamic rendering in Vulkan 1.3 (introduced by
++    // VK_KHR_dynamic_rendering, whose alias has the same value below
++    // 1.3); StoreOpNoneSupported keeps the fallback to LOAD + STORE
++    // explicit if neither holds. Depth attachment ops are deliberately
++    // untouched (LOAD + STORE from GetLastUpdateRenderingAttachments).
++    const StencilPassInitialDecision stencil_decision = stencil_pass_epoch_.DecideAndEnter(
++        {REXCVAR_GET(gpu_stencil_dont_care), use_dynamic_rendering,
++         StoreOpNoneSupported(
++             vulkan_device->properties().apiVersion >=
++                 ui::vulkan::VulkanDevice::kHighestUsedApiMinorVersion,
++             vulkan_device->properties().dynamicRendering),
++         has_stencil, force_stencil_load_store || stencil_reenter});
++    if (has_stencil) {
++      stencil_attachment.loadOp = stencil_decision.load_op == StencilLoadOp::kDontCare
++                                      ? VK_ATTACHMENT_LOAD_OP_DONT_CARE
++                                      : VK_ATTACHMENT_LOAD_OP_LOAD;
++      stencil_attachment.storeOp =
++          stencil_decision.store_op == StencilStoreOp::kNone
++              ? VK_ATTACHMENT_STORE_OP_NONE
++              : stencil_decision.store_op == StencilStoreOp::kDontCare
++                    ? VK_ATTACHMENT_STORE_OP_DONT_CARE
++                    : VK_ATTACHMENT_STORE_OP_STORE;
++    }
++    if (stencil_decision.stencil_inactive()) {
++      g_cp_times.stencil_dont_care_passes.fetch_add(1, std::memory_order_relaxed);
++    }
++    if (stencil_reenter) {
++      g_cp_times.stencil_reenter_passes.fetch_add(1, std::memory_order_relaxed);
++    }
++
+     VkRenderingInfo rendering_info = {};
+     rendering_info.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+     rendering_info.pNext = nullptr;
+@@ -4030,6 +4085,8 @@
+     rendering_info.pStencilAttachment = has_stencil ? &stencil_attachment : nullptr;
+     deferred_command_buffer_.CmdVkBeginRendering(&rendering_info);
+   } else {
++    // Classic render passes keep their baked-in LOAD + STORE stencil ops.
++    stencil_pass_epoch_.OnPassEntered(StencilPassState::kStencilActive);
+     VkRenderPassBeginInfo render_pass_begin_info;
+     render_pass_begin_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+     render_pass_begin_info.pNext = nullptr;
+@@ -4062,9 +4119,18 @@
+     // open pass: that pass carries its own renderArea, which may differ
+     // from the override, so fall through and end / re-begin it below
+     // (the in_render_pass_ handling further down closes the old pass).
++    // gpu_stencil_dont_care: a depth transfer must never reuse an open
++    // inactive guest pass - its draws/clears may write or clear stencil
++    // (stencil-bit draws, stencil export, resolve clears), which a
++    // STORE_OP_NONE epoch would silently lose. Falling through ends the
++    // inactive pass with STORE_OP_NONE (safe: nothing in it has touched
++    // stencil yet) and runs the transfer in its own STORE pass below.
++    // Color transfers and reuse of an already-open transfer pass
++    // (epoch closed) are unaffected.
+     if (render_area_override == nullptr && in_render_pass_ &&
+         current_framebuffer_ == framebuffer &&
+-        current_render_pass_ == VK_NULL_HANDLE) {
++        current_render_pass_ == VK_NULL_HANDLE &&
++        !stencil_pass_epoch_.NeedsReenterForStencilTouch(transfer_dest_is_depth)) {
+       return;
+     }
+   } else {
+@@ -4153,6 +4219,11 @@
+     deferred_command_buffer_.CmdVkBeginRenderPass(&render_pass_begin_info,
+                                                   VK_SUBPASS_CONTENTS_INLINE);
+   }
++  // Transfer passes are not guest epochs (their stencil ops are decided
++  // by the transfer-load-dont-care logic above, STORE always), so the
++  // guest stencil epoch stays closed while one is open; entering the
++  // guest pass afterwards decides a fresh epoch.
++  stencil_pass_epoch_.OnPassEnded();
+   in_render_pass_ = true;
+ }
+ 
+@@ -4169,6 +4240,7 @@
+   current_render_pass_ = VK_NULL_HANDLE;
+   current_framebuffer_ = nullptr;
+   in_render_pass_ = false;
++  stencil_pass_epoch_.OnPassEnded();
+ }
+ 
+ VkDescriptorSet VulkanCommandProcessor::AllocateSingleTransientDescriptor(
+@@ -5476,9 +5548,21 @@
+   // After all commands that may dispatch, copy or insert barriers, submit
+   // the barriers (may end the render pass), and (re)enter the render pass
+   // before drawing.
++  // Candidate 4 (gpu_stencil_dont_care): this is after
++  // render_target_cache_->Update() and the last entry before the draw is
++  // recorded. Passing this draw's RB_DEPTHCONTROL stencil_enable as
++  // force_stencil_load_store makes the guest overload end an open
++  // kStencilInactive pass and re-enter it with stencil LOAD + STORE
++  // (stencil_reenter_passes) when this draw enables stencil, or enter
++  // active directly when no pass is open yet; non-stencil draws keep an
++  // inactive pass in DONT_CARE + STORE_OP_NONE. Stencil clears inside
++  // merged transfers already forced the active epoch at their entry
++  // (render_target_cache.cpp), so no stencil touch recorded inside an
++  // inactive pass can be lost by this re-entry.
++  const bool draw_uses_stencil = normalized_depth_control.stencil_enable;
+   SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+       render_target_cache_->last_update_render_pass(),
+-      render_target_cache_->last_update_framebuffer());
++      render_target_cache_->last_update_framebuffer(), draw_uses_stencil);
+ 
+   // Draw.
+ #if REX_PLATFORM_SWITCH
+@@ -6819,6 +6903,7 @@
+     current_render_pass_ = VK_NULL_HANDLE;
+     current_framebuffer_ = nullptr;
+     in_render_pass_ = false;
++    stencil_pass_epoch_.OnPassEnded();
+     current_guest_graphics_pipeline_ = VK_NULL_HANDLE;
+     current_external_graphics_pipeline_ = VK_NULL_HANDLE;
+     current_external_compute_pipeline_ = VK_NULL_HANDLE;
+diff -ruN '--exclude=out' '--exclude=build' a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
+--- a/src/graphics/vulkan/render_target_cache.cpp	2026-12-07 09:53:05.526012910 -0700
++++ b/src/graphics/vulkan/render_target_cache.cpp	2026-12-07 11:14:24.824355102 -0700
+@@ -8585,8 +8585,16 @@
+         // Guest overload: builds the attachments from the
+         // last_update_* configuration Update published before this
+         // call, and early-returns when already in this pass.
++        // gpu_stencil_dont_care: a merged DEPTH destination touches
++        // stencil inside this guest pass (the stencil clears below,
++        // stencil-bit draws, or stencil export), so force the active
++        // LOAD + STORE epoch at entry - before any clear is recorded.
++        // Re-entering afterwards would reload sysmem stencil and lose
++        // the clear. Merged color destinations may still enter inactive;
++        // the guest draw that first enables stencil re-enters active in
++        // IssueDraw, before any stencil touch of its own.
+         command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+-            transfer_render_pass, transfer_framebuffer);
++            transfer_render_pass, transfer_framebuffer, dest_rt_key.is_depth);
+         g_cp_times.transfer_merged_guest_passes.fetch_add(1, std::memory_order_relaxed);
+       } else {
+         command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
