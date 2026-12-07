@@ -4,6 +4,21 @@ Dated run log for Borderlands 2 (ReXGlue). Every entry follows
 Evidence → Change → Checks → Not checked. Process mined from
 FulGerNet/rePOP (`VALIDATION.md`); see "Mined backlog" below.
 
+## 2026-12-06: four-pair CONTINUE ring-futex confirmation — neutral, default remains off
+
+- **Evidence:** `/tmp/opencode/ring-futex-continue-abba4-20261206/` contains the completed four-pair ABBA campaign (8 runs: 4 control, 4 treatment) on Odin3 `3961e6e`, APK `9e3914fd…`, using the same recorded CONTINUE timeline and post-HUD observation policy for every run. All 8/8 harnesses and verifier passes succeeded with `engine_hud_ready=true`, `infrastructure_ok=true`, and six post-warmup FPS windows per run. Every HUD screenshot was visually checked and shows first-person gameplay with health/shield, ammo, level, minimap, and quest tracker. Control and treatment effective configs differ only in `bl_d3d9_ring_poll_yield=true`; every run restored the original config, and the final device TOML SHA-256 is `e1c6a2ba…` with the app stopped.
+- **Correctness/image:** correctness and required title-card image gates pass in all four pairs. Title-card MAE is 0.1378/0.2374/0.5774/0.4847, RMSE 0.5593/0.7575/1.7815/1.4738, and dHash 0/0/1/1. Gameplay HUD frames remain diagnostic-only because pose and NPC timing differ between runs.
+- **Performance:** the campaign verdict is `no_regression`, and the screen is `pass (keep_default_off)`.
+
+  | Metric | Pair deltas (control → treatment) | Paired median | Guardrail |
+  |---|---|---|---|
+  | Mean frame time | +14.21%, +2.00%, −9.70%, −1.78% | **+0.11%** | 5% |
+  | Mean command CPU | −3.46%, +4.71%, −2.29%, −2.20% | **−2.25%** | 5% |
+  | Worst FPS window | +30.43%, −0.17%, −15.46%, +0.99% | **+0.41%** | 10% |
+
+  This four-pair campaign supersedes the earlier two-pair inconclusive screen for this load-save scenario. The primary mean-frame median is effectively neutral, command CPU is inside the 5% improvement noise band, and the worst-window median is below its guardrail. Substantial pair-to-pair variation remains, especially pairs 1 and 3, so the neutral median is not evidence of an FPS win or grounds for promotion. Keep `bl_d3d9_ring_poll_yield` default-off.
+- **Not checked:** this is still a short, mostly idle post-load scenario, not combat. A separate firing-at-scenery diagnostic was excluded from the campaign and is not combat evidence. No combat, thermal, second-save, or second-device claim is made.
+
 ## 2026-12-06: `continue-hud` ring-futex ABBA — valid runs, performance inconclusive
 
 - **Evidence/change:** `tools/ab_test.py` deleted `REQUIRED_MILESTONES`, `REQUIRED_SCREENSHOTS`, and `REQUIRED_GP_TIMES` before its second verifier pass, so a valid CONTINUE run was checked against impossible NEW GAME milestones/screenshots and classified `infrastructure_error`. The verifier environment now explicitly uses `gameplay_hud`, `title_card.png gameplay_hud.png`, and no timed-GP requirement for `--target continue-hud`; `post-confirm` and `gameplay-hud` behavior is unchanged, with self-tests for both paths. The existing four runs in `/tmp/opencode/ring-futex-continue-abba-20261206/` were recovered offline rather than replayed: original result metadata is preserved in `/tmp/opencode/ring-futex-continue-abba-20261206-pre-recovery/`, and before/after SHA-256 checks prove the run logs, source screenshots, replay results, and configs were unchanged. `recovery_assessment.json` records the recovery and interpretation.

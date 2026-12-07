@@ -153,20 +153,17 @@ inconclusive only because of that false negative. Performance is inconclusive be
 post-confirm target does not reach a gameplay HUD; no Bink CPU/FPS delta is claimed. The Bink gate is
 closed; the no-kick default is now false (promoted 2026-11-27).
 
-**Futex CONTINUE recheck (2026-12-06, inconclusive).** The first load-save ABBA for the new
-ring-progress futex variant used `--target continue-hud` on Odin3 `3961e6e`, APK `9e3914fd…`.
-After correcting `ab_test.py` so its own verifier pass uses the CONTINUE harness's requirements,
-all four recovered runs pass correctness, image, config, and infrastructure gates. The mechanical
-medians are mean frame +7.22% (5% guardrail), command CPU +6.64% (5%), and worst window +8.63%
-(10%), which makes the unmodified tool print performance `regressed` / screen `reject`. The two
-pairs are not consistent enough to support that as a stable CVAR conclusion: mean-frame deltas are
-+13.72% and +0.72%, command-CPU deltas +11.68% and +1.61%, and worst-window deltas +23.44% and
-−6.19%. Treat the performance result as **inconclusive**, keep `bl_d3d9_ring_poll_yield`
-default-off, and use at least four pairs for the next campaign rather than promoting or rejecting
-on these medians. This is roughly 40 seconds of mostly idle post-load gameplay, not combat; neither
-this result nor a neutral screen is an FPS improvement. Original metadata, unchanged-source hash
-checks, the recovered summary, and the statistical caveat are under
-`/tmp/opencode/ring-futex-continue-abba-20261206*/`; see [VALIDATION.md](VALIDATION.md).
+**Futex CONTINUE confirmation (2026-12-06, neutral).** After the two-pair screen was
+classified inconclusive and `ab_test.py` was corrected to use CONTINUE verifier requirements,
+the four-pair campaign in `/tmp/opencode/ring-futex-continue-abba4-20261206/` completed 8/8 runs
+on Odin3 `3961e6e`, APK `9e3914fd…`. Correctness, required title-card images, configs, and
+infrastructure all pass. Performance is `no_regression`: paired medians are mean frame **+0.11%**
+(5% guardrail), command CPU **−2.25%** (5% improvement noise band), and worst window **+0.41%**
+(10% guardrail). Mean-frame pair deltas remain dispersed (+14.21%, +2.00%, −9.70%, −1.78%), so the
+neutral median is not an FPS improvement or a promotion signal. The screen verdict is
+`pass (keep_default_off)`; `bl_d3d9_ring_poll_yield` remains default-off. This covers the short,
+mostly idle load-save scenario, not combat. See [VALIDATION.md](VALIDATION.md) for the full gate
+and per-pair evidence.
 
 ### Measured-profile acceptance
 
@@ -877,7 +874,7 @@ Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T
 - [x] Ring-gate candidate: menu CPU/cadence gates pass; gameplay-HUD correctness/no-regression validation complete (2/2 pairs, mean frame no regression, command CPU −7.54%, worst frame −7.99%); not an FPS improvement.
 - [x] Ring-gate Bink validation closed 2026-11-27: 4/4 `post_confirm` passes and vision-checked movie frames.
 - [x] Ring-futex CONTINUE screen and `continue-hud` verifier recovery completed 2026-12-06: 4/4 valid runs, config/image/correctness/infrastructure pass, unchanged original-evidence hashes.
-- [ ] Ring-futex load-save confirmation: the two-pair mechanical medians are +7.22% mean frame / +6.64% command CPU / +8.63% worst window, but pair deltas are too dispersed for a stable verdict. Result is inconclusive, default remains off; run at least four pairs in mostly idle and combat scenarios before promotion or rejection.
+- [x] Ring-futex load-save confirmation completed 2026-12-06: four-pair ABBA, 8/8 valid runs, mean frame +0.11% / command CPU −2.25% / worst window +0.41% paired medians; correctness, image, config, and infrastructure pass. Performance is neutral, not an FPS improvement; default remains off. This covers mostly idle post-load gameplay, not combat.
 - [x] Save/load gate closed 2026-11-26: the load reaches the Claptrap's Place gameplay HUD
       (vision-verified `+90`, `LV 01`, `7/37`, minimap, objective). The earlier D3D9
       query-completion "hang" and unlocated spin function were a screen-classifier false positive;
