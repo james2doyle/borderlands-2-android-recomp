@@ -14,6 +14,7 @@
 #include <rex/graphics/pipeline/shader/published_value.h>
 #include <rex/graphics/vulkan/cache_file.h>
 #include <rex/graphics/vulkan/pipeline_admission.h>
+#include <rex/graphics/vulkan/transfer_render_pass.h>
 
 namespace {
 
@@ -375,6 +376,15 @@ void TestCommandProcessorWorkPredicate() {
   CHECK(!HasCommandProcessorWork(true, false, kCommandProcessorInvalidWriteIndex, 7));
 }
 
+void TestTransferRenderPassReusePredicate() {
+  using rex::graphics::vulkan::CanReuseTransferRenderPass;
+  CHECK(CanReuseTransferRenderPass(true, true, true, true));
+  CHECK(!CanReuseTransferRenderPass(false, true, true, true));
+  CHECK(!CanReuseTransferRenderPass(true, false, true, true));
+  CHECK(!CanReuseTransferRenderPass(true, true, false, true));
+  CHECK(!CanReuseTransferRenderPass(true, true, true, false));
+}
+
 void BenchmarkCacheRecords() {
   constexpr size_t kRecordCount = 200000;
   std::vector<TestRecord> records;
@@ -510,6 +520,7 @@ int main(int argc, char** argv) {
   TestConcurrentCommandProcessorCallbacks();
   TestCommandProcessorWaitPolicy();
   TestCommandProcessorWorkPredicate();
+  TestTransferRenderPassReusePredicate();
 
   std::filesystem::remove_all(directory, ec);
   std::printf("%d passed, %d failed\n", g_passed, g_failed);

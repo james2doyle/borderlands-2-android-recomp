@@ -1,0 +1,84 @@
+--- a/include/rex/graphics/vulkan/transfer_render_pass.h
++++ b/include/rex/graphics/vulkan/transfer_render_pass.h
+@@ -0,0 +1,14 @@
++#pragma once
++
++namespace rex::graphics::vulkan {
++
++// Reusing an existing pass is valid only for the same framebuffer and a view
++// that is natively usable by the transfer pipeline. Other formats or configs
++// must retain the dedicated transfer pass and its tile load/store behavior.
++inline bool CanReuseTransferRenderPass(bool enabled, bool has_current_pass,
++                                       bool render_pass_key_matches,
++                                       bool native_format_compatible) {
++  return enabled && has_current_pass && render_pass_key_matches && native_format_compatible;
++}
++
++}  // namespace rex::graphics::vulkan
+--- a/src/graphics/vulkan/render_target_cache.cpp
++++ b/src/graphics/vulkan/render_target_cache.cpp
+@@ -40,0 +41 @@
++#include <rex/graphics/vulkan/transfer_render_pass.h>
+@@ -107,0 +109,3 @@
++REXCVAR_DEFINE_BOOL(gpu_transfer_reuse_render_pass, false, "GPU/Vulkan",
++                    "Reuse the exact current render pass for natively compatible ownership transfers")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+@@ -7917,0 +7922,4 @@
++    const bool native_transfer_format =
++        dest_rt_key.is_depth || GetColorOwnershipTransferVulkanFormat(
++                                    dest_rt_key.GetColorFormat(), dest_rt_key.msaa_samples) ==
++                                    GetColorVulkanFormat(dest_rt_key.GetColorFormat());
+@@ -7924,5 +7932 @@
+-      transfer_render_pass_key.color_rts_use_transfer_formats = 1;
+-    }
+-    VkRenderPass transfer_render_pass = GetHostRenderTargetsRenderPass(transfer_render_pass_key);
+-    if (transfer_render_pass == VK_NULL_HANDLE) {
+-      continue;
++      transfer_render_pass_key.color_rts_use_transfer_formats = native_transfer_format ? 0 : 1;
+@@ -7930,7 +7934,34 @@
+-    const RenderTarget* transfer_framebuffer_render_targets[1 + xenos::kMaxColorRenderTargets] = {};
+-    transfer_framebuffer_render_targets[dest_rt_key.is_depth ? 0 : 1] = dest_rt;
+-    const Framebuffer* transfer_framebuffer =
+-        GetHostRenderTargetsFramebuffer(transfer_render_pass_key, dest_rt_key.pitch_tiles_at_32bpp,
+-                                        transfer_framebuffer_render_targets);
+-    if (!transfer_framebuffer) {
+-      continue;
++    const bool reuse_render_pass = rex::graphics::vulkan::CanReuseTransferRenderPass(
++        REXCVAR_GET(gpu_transfer_reuse_render_pass),
++        last_update_render_pass_ != VK_NULL_HANDLE && last_update_framebuffer_ != nullptr,
++        last_update_render_pass_key_ == transfer_render_pass_key, native_transfer_format);
++    VkRenderPass transfer_render_pass;
++    const Framebuffer* transfer_framebuffer;
++    VkImageView transfer_dest_view;
++    if (reuse_render_pass) {
++      transfer_render_pass = last_update_render_pass_;
++      transfer_framebuffer = last_update_framebuffer_;
++      transfer_dest_view = dest_rt_key.is_depth ? dest_vulkan_rt.view_depth_stencil()
++                                                : dest_vulkan_rt.view_depth_color();
++      static std::atomic<uint32_t> reuse_count{0};
++      const uint32_t n = reuse_count.fetch_add(1, std::memory_order_relaxed) + 1;
++      if (n <= 8) {
++        REXGPU_INFO("[transfer-reuse] n={} dest={:08X} key={:08X}", n,
++                    uint32_t(dest_rt_key.base_tiles), transfer_render_pass_key.key);
++      }
++    } else {
++      transfer_render_pass = GetHostRenderTargetsRenderPass(transfer_render_pass_key);
++      if (transfer_render_pass == VK_NULL_HANDLE) {
++        continue;
++      }
++      const RenderTarget* transfer_framebuffer_render_targets[1 + xenos::kMaxColorRenderTargets] =
++          {};
++      transfer_framebuffer_render_targets[dest_rt_key.is_depth ? 0 : 1] = dest_rt;
++      transfer_framebuffer =
++          GetHostRenderTargetsFramebuffer(transfer_render_pass_key, dest_rt_key.pitch_tiles_at_32bpp,
++                                          transfer_framebuffer_render_targets);
++      if (!transfer_framebuffer) {
++        continue;
++      }
++      transfer_dest_view = dest_rt_key.is_depth ? dest_vulkan_rt.view_depth_stencil()
++                                                : dest_vulkan_rt.view_color_transfer();
+@@ -7938,4 +7968,0 @@
+-    // Don't enter the render pass immediately - may still insert source
+-    // barriers later.
+-    VkImageView transfer_dest_view = dest_rt_key.is_depth ? dest_vulkan_rt.view_depth_stencil()
+-                                                          : dest_vulkan_rt.view_color_transfer();
