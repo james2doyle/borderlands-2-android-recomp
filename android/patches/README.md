@@ -562,6 +562,24 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   `14.4–25.1 ms`, `transferencias` `7.0–8.4 ms`, `atalho` `4.5–5.0 ms`,
   `dump+copia+cargas` `2.5–3.7 ms`). Defaults preserve legacy behavior.
 
+## 55 Opt-in FP16 fragment ALU (`spirv_relaxed_precision_ps`, Phase 12.2)
+
+- `55-spirv-relaxed-precision-ps.patch` — adds init-only
+  `spirv_relaxed_precision_ps=false` (keyed in `.vkspv` cache fingerprint) via
+  `relaxed_precision_policy.h` (`6455 passed, 0 failed` in
+  `tests/tier_a_tests.cpp`). Screened on Odin3 (`3961e6e`, `borderlands_123.log`)
+  and **rejected**: caused jiggling meshes, low-quality ground textures, and
+  black background textures (FP16 UV/coordinate quantization) with neutral
+  `desenho` (`14.5–20.8 ms`, `20.2 FPS`). Keep default `false`.
+
+## 56 Android startup shader-compilation Toast
+
+- `56-vulkan-shader-translation-toast.patch` — calls weak symbol
+  `borderlands_android_show_toast` (implemented in
+  `android/app/src/main/cpp/shader_toast_jni.cpp` →
+  `BorderlandsActivity.showShaderToast`) to display `"Compiling shaders…"`
+  during startup translation/preload and `"Shaders ready"` if it took > 1.5 s.
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the

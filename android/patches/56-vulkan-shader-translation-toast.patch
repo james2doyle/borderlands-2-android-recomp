@@ -1,0 +1,79 @@
+diff -ruN a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
+--- a/src/graphics/vulkan/pipeline_cache.cpp	2026-12-07 13:38:09.707802353 -0700
++++ b/src/graphics/vulkan/pipeline_cache.cpp	2026-12-07 13:38:09.708700367 -0700
+@@ -166,6 +166,15 @@
+ extern "C" void RexSwitchPerfAdd(unsigned id, uint64_t value);
+ #endif
+ 
++#ifdef __ANDROID__
++// Startup shader-progress toast bridge, implemented by the Android app
++// (libmain.so, android/app/src/main/cpp/shader_toast_jni.cpp) when present.
++// Weak so this library still loads and runs unchanged on non-Android
++// builds and in harnesses without the app: an unresolved weak symbol
++// compares equal to nullptr and every call site checks for it first.
++extern "C" __attribute__((weak)) void borderlands_android_show_toast(const char* message);
++#endif
++
+ namespace rex::graphics::vulkan {
+ 
+ namespace {
+@@ -384,6 +393,24 @@
+   return source;
+ }
+ 
++// Android-only startup feedback: one "Compiling shaders..." toast when
++// stored-shader translation / pipeline preload begins, and a "Shaders
++// ready" toast (in InitializeShaderStorage) only when that work took long
++// enough to matter, so warm-cache boots stay quiet. The app-side bridge
++// posts to the UI thread; without it (non-Android, no app) this is a no-op
++// and must never affect startup.
++constexpr double kShaderToastReadyThresholdMs = 1500.0;
++
++#ifdef __ANDROID__
++void ShowAndroidShaderToast(const char* message) {
++  if (message != nullptr && &borderlands_android_show_toast != nullptr) {
++    borderlands_android_show_toast(message);
++  }
++}
++#else
++void ShowAndroidShaderToast(const char*) {}
++#endif
++
+ }  // namespace
+ 
+ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_processor,
+@@ -1187,6 +1214,17 @@
+     shader_translation_work[work_it->second].modifications.push_back(modification);
+   }
+ 
++  // Android feedback: only when there is stored work to translate or
++  // preload - a zero-cache boot has neither and stays silent. The matching
++  // "Shaders ready" toast near the end of this function is gated on the
++  // translation+preload duration so warm boots are not noisy either.
++  const bool shader_toast_active = !shader_translation_work.empty() ||
++                                   !pipeline_stored_descriptions.empty();
++  const auto shader_toast_start = std::chrono::steady_clock::now();
++  if (shader_toast_active) {
++    ShowAndroidShaderToast("Compiling shaders…");
++  }
++
+   const auto stored_translation_start = std::chrono::steady_clock::now();
+   std::atomic<size_t> next_shader_work{0};
+   std::atomic<uint64_t> shader_module_time_ns{0};
+@@ -1436,6 +1474,16 @@
+   shader_storage_cache_root_ = cache_root;
+   shader_storage_title_id_ = title_id;
+ 
++  // Translation and stored-pipeline preload are done (no early return
++  // between the toast above and here). Only announce completion when the
++  // work was actually noticeable; a sub-second warm boot stays silent.
++  if (shader_toast_active &&
++      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
++                                                shader_toast_start)
++              .count() > kShaderToastReadyThresholdMs) {
++    ShowAndroidShaderToast("Shaders ready");
++  }
++
+   // Start the storage writing thread.
+   storage_write_flush_shaders_ = false;
+   storage_write_flush_pipelines_ = false;

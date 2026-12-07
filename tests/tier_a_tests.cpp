@@ -38,6 +38,7 @@
 #endif
 #include "rex/platform/performance_hint.h"
 #include "rex/graphics/pipeline/shader/published_value.h"
+#include "rex/graphics/pipeline/shader/relaxed_precision_policy.h"
 #include "rex/graphics/pipeline/shader/spirv_translation_snapshot.h"
 #include "rex/graphics/pipeline/texture/eviction_budget.h"
 #include "rex/graphics/vulkan/atalho_direct_eligibility.h"
@@ -1004,6 +1005,104 @@ void TestSyncSkipFrameTarget() {
   // write. Both values are rejected by the unreadable-sentinel/EOS checks.
   CHECK_EQ(SyncSkipFrameTarget(kMarker, 9480u, 0xFFFFFFFFu), std::optional<uint32_t>{});
   CHECK_EQ(SyncSkipFrameTarget(kMarker, 9480u, 0xFFFFFFFEu), std::optional<uint32_t>{});
+}
+
+// ---------------------------------------------------------------------------
+// Opt-in FP16 fragment ALU policy (Phase 12.2, spirv_relaxed_precision_ps)
+// ---------------------------------------------------------------------------
+
+void TestRelaxedPrecisionPolicy() {
+  using namespace rex::graphics::relaxed_precision;
+
+  // Default-off: baseline behaviour is preserved exactly.
+  CHECK_EQ(kDefaultEnabled, false);
+
+  // Pixel-only gate: CVAR on + pixel shader (+ whitelisted kind) decorates;
+  // CVAR off, vertex shaders and the depth-only fragment shader never do.
+  CHECK(ShouldDecorateRelaxedPrecision(true, true, false, OpKind::kFAdd));
+  CHECK_EQ(ShouldDecorateRelaxedPrecision(false, true, false, OpKind::kFAdd), false);
+  CHECK_EQ(ShouldDecorateRelaxedPrecision(true, false, false, OpKind::kFAdd), false);   // vertex
+  CHECK_EQ(ShouldDecorateRelaxedPrecision(true, true, true, OpKind::kFAdd), false);     // depth-only
+  CHECK_EQ(ShouldDecorateRelaxedPrecision(false, false, true, OpKind::kFMul), false);
+
+  // Op-kind safety filter: float arithmetic + clamp/min/max/mix/fma
+  // extended instructions are eligible; everything else is not.
+  for (OpKind kind : {OpKind::kFAdd, OpKind::kFSub, OpKind::kFMul, OpKind::kFNegate, OpKind::kDot,
+                      OpKind::kExtInstFma, OpKind::kExtInstFClamp, OpKind::kExtInstFMin,
+                      OpKind::kExtInstFMax, OpKind::kExtInstFMix, OpKind::kExtInstNClamp,
+                      OpKind::kExtInstNMin, OpKind::kExtInstNMax}) {
+    CHECK(IsSafeRelaxedPrecisionOpKind(kind));
+    CHECK(ShouldDecorateRelaxedPrecision(true, true, false, kind));
+    CHECK_EQ(ShouldDecorateRelaxedPrecision(true, false, false, kind), false);  // still pixel-only
+  }
+  CHECK_EQ(IsSafeRelaxedPrecisionOpKind(OpKind::kOther), false);
+  CHECK_EQ(ShouldDecorateRelaxedPrecision(true, true, false, OpKind::kOther), false);
+
+  // SPIR-V opcode numbers are pinned to the spec values the translator's
+  // static_asserts check against its spv::Op enum.
+  CHECK_EQ(kOpFAdd, 129u);
+  CHECK_EQ(kOpFSub, 131u);
+  CHECK_EQ(kOpFMul, 133u);
+  CHECK_EQ(kOpFNegate, 127u);
+  CHECK_EQ(kOpDot, 148u);
+  CHECK_EQ(kOpFDiv, 136u);
+  CHECK(KindForSpirvOpcode(kOpFAdd) == OpKind::kFAdd);
+  CHECK(KindForSpirvOpcode(kOpFSub) == OpKind::kFSub);
+  CHECK(KindForSpirvOpcode(kOpFMul) == OpKind::kFMul);
+  CHECK(KindForSpirvOpcode(kOpFNegate) == OpKind::kFNegate);
+  CHECK(KindForSpirvOpcode(kOpDot) == OpKind::kDot);
+
+  // Unsafe opcodes stay FP32: division, loads/stores (register file,
+  // oDepth, memexport), selects (min/max, predicate state), conversions
+  // and bitcasts (address/packing), integer ops and image fetches
+  // (texture coordinates/LODs).
+  CHECK(KindForSpirvOpcode(kOpFDiv) == OpKind::kOther);
+  for (uint32_t opcode : {61u,   // OpLoad
+                          62u,   // OpStore
+                          169u,  // OpSelect
+                          110u,  // OpConvertFToS
+                          124u,  // OpBitcast
+                          128u,  // OpIAdd
+                          87u,   // OpImageSampleImplicitLod
+                          79u,   // OpVectorShuffle
+                          81u,   // OpCompositeExtract
+                          0u}) {
+    CHECK(KindForSpirvOpcode(opcode) == OpKind::kOther);
+  }
+
+  // GLSL.std.450 entry points: Fma + float clamp/min/max/mix family only.
+  CHECK_EQ(kExtInstFma, 50u);
+  CHECK_EQ(kExtInstFClamp, 43u);
+  CHECK_EQ(kExtInstFMin, 37u);
+  CHECK_EQ(kExtInstFMax, 40u);
+  CHECK_EQ(kExtInstFMix, 46u);
+  CHECK_EQ(kExtInstNClamp, 81u);
+  CHECK_EQ(kExtInstNMin, 79u);
+  CHECK_EQ(kExtInstNMax, 80u);
+  CHECK(KindForGlslExtInstEntry(kExtInstFma) == OpKind::kExtInstFma);
+  CHECK(KindForGlslExtInstEntry(kExtInstFClamp) == OpKind::kExtInstFClamp);
+  CHECK(KindForGlslExtInstEntry(kExtInstFMin) == OpKind::kExtInstFMin);
+  CHECK(KindForGlslExtInstEntry(kExtInstFMax) == OpKind::kExtInstFMax);
+  CHECK(KindForGlslExtInstEntry(kExtInstFMix) == OpKind::kExtInstFMix);
+  CHECK(KindForGlslExtInstEntry(kExtInstNClamp) == OpKind::kExtInstNClamp);
+  CHECK(KindForGlslExtInstEntry(kExtInstNMin) == OpKind::kExtInstNMin);
+  CHECK(KindForGlslExtInstEntry(kExtInstNMax) == OpKind::kExtInstNMax);
+  // Transcendentals and helpers (FAbs=4, Sin=13, Exp2=29, Log2=30,
+  // Sqrt=31) are never safe, nor are unknown entry points.
+  for (uint32_t entry : {4u, 13u, 29u, 30u, 31u, 9999u}) {
+    CHECK(KindForGlslExtInstEntry(entry) == OpKind::kOther);
+  }
+
+  // Fingerprint inclusion: toggling the CVAR changes the component, so
+  // the hashed .vkspv fingerprint invalidates and FP32/FP16 cached
+  // shaders never mix.
+  std::string fingerprint_off = "vkspv:v1;mod=13";
+  AppendRelaxedPrecisionFingerprintComponent(fingerprint_off, false);
+  CHECK_EQ(fingerprint_off, "vkspv:v1;mod=13;relaxed_precision_ps=0");
+  std::string fingerprint_on = "vkspv:v1;mod=13";
+  AppendRelaxedPrecisionFingerprintComponent(fingerprint_on, true);
+  CHECK_EQ(fingerprint_on, "vkspv:v1;mod=13;relaxed_precision_ps=1");
+  CHECK(fingerprint_off != fingerprint_on);
 }
 
 // ---------------------------------------------------------------------------
@@ -3484,6 +3583,7 @@ int main() {
   TestRingProgressWait();
   TestShouldClearMovieActive();
   TestSyncSkipFrameTarget();
+  TestRelaxedPrecisionPolicy();
   TestSpirvCacheFormat();
   TestPipelineCacheStorage();
   TestGuestStringEdgeCases();

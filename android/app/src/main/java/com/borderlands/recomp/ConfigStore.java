@@ -31,6 +31,9 @@ public final class ConfigStore {
     public static final String KEY_ATALHO_RESOLVE = "gpu_atalho_resolve";
     public static final String KEY_PERFORMANCE_HINTS = "android_performance_hints";
     public static final String KEY_RT_ALIGN_16 = "gpu_rt_align_16";
+    public static final String KEY_ATALHO_RGBA16F = "gpu_atalho_rgba16f";
+    public static final String KEY_DESCRIPTOR_MEMO_CAPACITY = "vulkan_descriptor_memo_capacity";
+    public static final String KEY_CONSTANT_DEDUP_CACHE = "vulkan_constant_dedup_cache";
 
     public boolean rbSwap = true;
     public boolean noMsaa = true;
@@ -44,6 +47,9 @@ public final class ConfigStore {
     public boolean atalhoResolve = false;
     public boolean performanceHints = false;
     public boolean rtAlign16 = false;
+    public boolean atalhoRgba16f = false;
+    public int descriptorMemoCapacity = 0;
+    public boolean constantDedupCache = false;
 
     private final List<String> originalLines = new ArrayList<>();
 
@@ -86,6 +92,9 @@ public final class ConfigStore {
             atalhoResolve = true;
             performanceHints = true;
             rtAlign16 = false;
+            atalhoRgba16f = true;
+            descriptorMemoCapacity = 4096;
+            constantDedupCache = true;
         } else if ("compatibility".equals(preset)) {
             rbSwap = true;
             noMsaa = false;
@@ -96,6 +105,9 @@ public final class ConfigStore {
             atalhoResolve = false;
             performanceHints = false;
             rtAlign16 = false;
+            atalhoRgba16f = false;
+            descriptorMemoCapacity = 0;
+            constantDedupCache = false;
         } else {
             // balanced (matches m11_presenta_rb.toml baseline)
             rbSwap = true;
@@ -107,6 +119,9 @@ public final class ConfigStore {
             atalhoResolve = false;
             performanceHints = false;
             rtAlign16 = false;
+            atalhoRgba16f = false;
+            descriptorMemoCapacity = 0;
+            constantDedupCache = false;
         }
     }
 
@@ -127,6 +142,9 @@ public final class ConfigStore {
         desired.put(KEY_ATALHO_RESOLVE, Boolean.toString(atalhoResolve));
         desired.put(KEY_PERFORMANCE_HINTS, Boolean.toString(performanceHints));
         desired.put(KEY_RT_ALIGN_16, Boolean.toString(rtAlign16));
+        desired.put(KEY_ATALHO_RGBA16F, Boolean.toString(atalhoRgba16f));
+        desired.put(KEY_DESCRIPTOR_MEMO_CAPACITY, Integer.toString(descriptorMemoCapacity));
+        desired.put(KEY_CONSTANT_DEDUP_CACHE, Boolean.toString(constantDedupCache));
 
         List<String> outLines = new ArrayList<>();
         Map<String, Boolean> written = new LinkedHashMap<>();
@@ -244,6 +262,18 @@ public final class ConfigStore {
                 break;
             case KEY_RT_ALIGN_16:
                 rtAlign16 = Boolean.parseBoolean(val);
+                break;
+            case KEY_ATALHO_RGBA16F:
+                atalhoRgba16f = Boolean.parseBoolean(val);
+                break;
+            case KEY_DESCRIPTOR_MEMO_CAPACITY:
+                try {
+                    descriptorMemoCapacity = Integer.parseInt(val);
+                } catch (NumberFormatException ignored) {
+                }
+                break;
+            case KEY_CONSTANT_DEDUP_CACHE:
+                constantDedupCache = Boolean.parseBoolean(val);
                 break;
             default:
                 break;

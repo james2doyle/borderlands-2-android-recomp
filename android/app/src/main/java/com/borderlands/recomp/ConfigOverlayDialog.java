@@ -101,6 +101,12 @@ public final class ConfigOverlayDialog {
                 "Android performance hints (ADPF)", store.performanceHints);
         Switch swRtAlign16 = makeSwitch(themed,
                 "16-px render target alignment (experimental)", store.rtAlign16);
+        Switch swAtalhoRgba16f = makeSwitch(themed,
+                "RGBA16F fixed-point GPU resolve (faster)", store.atalhoRgba16f);
+        Switch swDescriptorMemo = makeSwitch(themed,
+                "Expanded Descriptor Memo (4096)", store.descriptorMemoCapacity != 0);
+        Switch swConstantDedupCache = makeSwitch(themed,
+                "Constant upload dedup cache (faster)", store.constantDedupCache);
 
         Spinner spReadback = makeSpinner(themed, READBACK_OPTIONS,
                 indexOf(READBACK_OPTIONS, store.readbackResolve));
@@ -118,6 +124,9 @@ public final class ConfigOverlayDialog {
             swAtalhoResolve.setChecked(store.atalhoResolve);
             swPerformanceHints.setChecked(store.performanceHints);
             swRtAlign16.setChecked(store.rtAlign16);
+            swAtalhoRgba16f.setChecked(store.atalhoRgba16f);
+            swDescriptorMemo.setChecked(store.descriptorMemoCapacity != 0);
+            swConstantDedupCache.setChecked(store.constantDedupCache);
             spReadback.setSelection(indexOf(READBACK_OPTIONS, store.readbackResolve));
             spPipeThreads.setSelection(indexOfInt(THREAD_VALUES, store.pipelineThreads));
         };
@@ -147,6 +156,11 @@ public final class ConfigOverlayDialog {
         swAtalhoResolve.setOnCheckedChangeListener((b, on) -> store.atalhoResolve = on);
         swPerformanceHints.setOnCheckedChangeListener((b, on) -> store.performanceHints = on);
         swRtAlign16.setOnCheckedChangeListener((b, on) -> store.rtAlign16 = on);
+        swAtalhoRgba16f.setOnCheckedChangeListener((b, on) -> store.atalhoRgba16f = on);
+        swDescriptorMemo.setOnCheckedChangeListener(
+                (b, on) -> store.descriptorMemoCapacity = on ? 4096 : 0);
+        swConstantDedupCache.setOnCheckedChangeListener(
+                (b, on) -> store.constantDedupCache = on);
 
         spReadback.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
@@ -199,6 +213,15 @@ public final class ConfigOverlayDialog {
         panel.addView(settingRow(activity, "16-px render target alignment (experimental)",
                 "Aligns render targets to 16 pixels; experimental, leave it off "
                         + "if you see artifacts.", swRtAlign16));
+        panel.addView(settingRow(activity, "RGBA16F fixed-point GPU resolve (faster)",
+                "Uses the fixed-point RGBA16F resolve path for bloom/downscale "
+                        + "effects; can reduce presentation stalls in combat.", swAtalhoRgba16f));
+        panel.addView(settingRow(activity, "Expanded Descriptor Memo (4096)",
+                "Expands the texture descriptor memo from the legacy 512 entries "
+                        + "to 4096 entries; can reduce descriptor writes in combat.", swDescriptorMemo));
+        panel.addView(settingRow(activity, "Constant upload dedup cache (faster)",
+                "Caches repeated System+Fetch constant uploads within a frame "
+                        + "to reduce upload work.", swConstantDedupCache));
 
         AlertDialog.Builder builder = new AlertDialog.Builder(
                 activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)

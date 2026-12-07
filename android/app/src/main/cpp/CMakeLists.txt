@@ -166,6 +166,7 @@ add_library(main SHARED
     "${BL_ROOT}/src/crash_dump.cpp"
     "${BL_ROOT}/src/thread_affinity.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/touch_gamepad_jni.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/shader_toast_jni.cpp"
     "${BL_ROOT}/src/pgo_profile.cpp")
 target_include_directories(main PRIVATE
     "${BL_ROOT}"

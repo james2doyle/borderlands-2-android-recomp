@@ -804,8 +804,7 @@ BioShock measured 22 → 46 FPS after aligning a 540p Adreno 710 target, but tha
 
 ### 12.2 FP16 and VRS research only
 
-- [ ] Do not implement in the first performance pass.
-- [ ] Revisit only if Phase 4 leaves the port GPU-bound and profiling identifies fragment ALU as the limiter.
+- [x] Screened opt-in `spirv_relaxed_precision_ps=true` (`android/patches/55-spirv-relaxed-precision-ps.patch`, `6455 passed, 0 failed`) on Odin3 (`3961e6e`, `borderlands_123.log`, 2026-12-07): **rejected** — caused jiggling meshes, low-quality ground textures, and black background textures (FP16 UV/coordinate quantization) with neutral `desenho` (`14.5–20.8 ms`, `20.2 FPS`). Keep default `false`.
 - [ ] Treat BioShock's custom GLSL FP16/VRS work as a design reference, not portable code.
 
 ## 12b. Phase 8 — Combat EDRAM resolve & descriptor throughput

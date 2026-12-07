@@ -1,0 +1,575 @@
+diff -ruN a/include/rex/graphics/pipeline/shader/relaxed_precision_policy.h b/include/rex/graphics/pipeline/shader/relaxed_precision_policy.h
+--- a/include/rex/graphics/pipeline/shader/relaxed_precision_policy.h	1969-12-31 16:00:00.000000000 -0800
++++ b/include/rex/graphics/pipeline/shader/relaxed_precision_policy.h	2026-12-07 13:15:24.303809906 -0700
+@@ -0,0 +1,186 @@
++#pragma once
++// rex-free policy for opt-in FP16 fragment ALU (Phase 12.2,
++// spirv_relaxed_precision_ps).
++//
++// On Odin3 (Adreno 830 / Turnip) the `desenho` (draw) pass is 14.4-25.1
++// ms/frame - roughly 60% of GPU time in combat. Adreno executes fragment
++// ALU decorated with SPIR-V RelaxedPrecision (GLSL mediump) at FP16
++// throughput (2x) and half the register pressure of FP32, so letting the
++// driver relax *pixel-shader guest ALU* arithmetic can cut desenho time.
++// This is a quality/performance tradeoff the guest did not ask for, so it
++// is opt-in (default false, init-only) and every other behaviour - vertex
++// shaders, depth output, texture coordinates/fetch offsets, integer and
++// bitcast operations, memexport stores - stays FP32 exactly as before.
++//
++// Safety shape, enforced here so it can be unit-tested offline
++// (tests/tier_a_tests.cpp) without a Vulkan/SPIR-V build:
++//
++// - Pixel/fragment shaders only. Vertex, tessellation-eval and compute
++//   (memexport fallback) shaders are never decorated, so vertex positions,
++//   interpolator setup and guest-memory exports keep full FP32.
++// - The synthetic depth-only fragment shader is never decorated (it has no
++//   ALU, but the guard keeps that invariant explicit).
++// - Only a whitelist of float arithmetic op kinds is eligible:
++//   OpFAdd / OpFSub / OpFMul / OpFNegate / OpDot and the GLSL.std.450
++//   OpExtInst entry points Fma, FClamp/FMin/FMax/FMix and
++//   NClamp/NMin/NMax. OpFDiv is deliberately excluded (reciprocal used for
++//   coordinates/normalisation; FP16 range/precision is a poor fit), as are
++//   OpLoad/OpStore (register-file and output stores, including oDepth and
++//   memexport), OpSelect (min/max and conditional-move results, predicate
++//   state), conversions and bitcasts (address/index/packing semantics),
++//   integer ops, image fetch/sample ops (texture coordinates and LODs)
++//   and all transcendental OpExtInst entry points (Exp/Log/Sin/Cos/Sqrt/
++//   InverseSqrt - argument-range sensitive in FP16).
++// - The CVAR is part of the .vkspv fingerprint (see
++//   AppendRelaxedPrecisionFingerprintComponent and
++//   SpirvShaderTranslator::GetCacheFingerprintString), so toggling it
++//   invalidates cached FP32 shaders instead of mixing precisions.
++//
++// The translator maps its spv::Op / GLSLstd450 entry points onto
++// RelaxedPrecisionOpKind via KindForSpirvOpcode /
++// KindForGlslExtInstEntry below (numeric SPIR-V opcodes/entry points, so
++// this header needs no SPIR-V headers and stays rex-free). Decorating the
++// whitelisted kinds with DecorationRelaxedPrecision was verified valid
++// under `spirv-val --target-env vulkan1.1` for OpFAdd/OpFMul/OpFSub/
++// OpFNegate/OpDot and OpExtInst Fma/NMax.
++
++#include <cstdint>
++#include <string>
++
++namespace rex::graphics::relaxed_precision {
++
++// Opt-in switch default: off, so baseline behaviour is preserved exactly
++// and a fresh-cache A/B against the default is clean.
++inline constexpr bool kDefaultEnabled = false;
++
++// SPIR-V opcode numbers (SPIR-V spec, unified grammar) for the op kinds
++// the translator can emit. Kept numeric so this header is rex-free; the
++// translator static_asserts these against its spv::Op enum values.
++inline constexpr uint32_t kOpFNegate = 127;
++inline constexpr uint32_t kOpFAdd = 129;
++inline constexpr uint32_t kOpFSub = 131;
++inline constexpr uint32_t kOpFMul = 133;
++inline constexpr uint32_t kOpFDiv = 136;
++inline constexpr uint32_t kOpDot = 148;
++
++// GLSL.std.450 extended-instruction entry-point numbers (GLSL.std.450.h).
++inline constexpr uint32_t kExtInstFMin = 37;
++inline constexpr uint32_t kExtInstFMax = 40;
++inline constexpr uint32_t kExtInstFClamp = 43;
++inline constexpr uint32_t kExtInstFMix = 46;
++inline constexpr uint32_t kExtInstFma = 50;
++inline constexpr uint32_t kExtInstNMin = 79;
++inline constexpr uint32_t kExtInstNMax = 80;
++inline constexpr uint32_t kExtInstNClamp = 81;
++
++enum class OpKind : uint8_t {
++  // Whitelisted float arithmetic (eligible for RelaxedPrecision).
++  kFAdd,
++  kFSub,
++  kFMul,
++  kFNegate,
++  kDot,
++  kExtInstFma,
++  kExtInstFClamp,
++  kExtInstFMin,
++  kExtInstFMax,
++  kExtInstFMix,
++  kExtInstNClamp,
++  kExtInstNMin,
++  kExtInstNMax,
++  // Everything else: never decorated. Includes OpFDiv, loads/stores,
++  // selects, conversions, bitcasts, integer ops, image ops and
++  // transcendental extended instructions.
++  kOther,
++};
++
++// Whether an op kind may carry DecorationRelaxedPrecision at all,
++// independent of shader stage / CVAR state.
++inline constexpr bool IsSafeRelaxedPrecisionOpKind(OpKind kind) {
++  switch (kind) {
++    case OpKind::kFAdd:
++    case OpKind::kFSub:
++    case OpKind::kFMul:
++    case OpKind::kFNegate:
++    case OpKind::kDot:
++    case OpKind::kExtInstFma:
++    case OpKind::kExtInstFClamp:
++    case OpKind::kExtInstFMin:
++    case OpKind::kExtInstFMax:
++    case OpKind::kExtInstFMix:
++    case OpKind::kExtInstNClamp:
++    case OpKind::kExtInstNMin:
++    case OpKind::kExtInstNMax:
++      return true;
++    case OpKind::kOther:
++      return false;
++  }
++  return false;
++}
++
++// Maps a SPIR-V opcode number onto an op kind. Only the whitelisted
++// arithmetic opcodes map to a safe kind; OpFDiv and every other opcode
++// (OpLoad, OpStore, OpSelect, OpConvertFToS, OpBitcast, integer ops,
++// image ops, ...) map to kOther.
++inline constexpr OpKind KindForSpirvOpcode(uint32_t opcode) {
++  switch (opcode) {
++    case kOpFAdd:
++      return OpKind::kFAdd;
++    case kOpFSub:
++      return OpKind::kFSub;
++    case kOpFMul:
++      return OpKind::kFMul;
++    case kOpFNegate:
++      return OpKind::kFNegate;
++    case kOpDot:
++      return OpKind::kDot;
++    default:
++      return OpKind::kOther;
++  }
++}
++
++// Maps a GLSL.std.450 extended-instruction entry point onto an op kind.
++// Only Fma and the float clamp/min/max/mix family are eligible; every
++// other entry point (transcendentals, rounding, packing, ...) is kOther.
++inline constexpr OpKind KindForGlslExtInstEntry(uint32_t entry_point) {
++  switch (entry_point) {
++    case kExtInstFma:
++      return OpKind::kExtInstFma;
++    case kExtInstFClamp:
++      return OpKind::kExtInstFClamp;
++    case kExtInstFMin:
++      return OpKind::kExtInstFMin;
++    case kExtInstFMax:
++      return OpKind::kExtInstFMax;
++    case kExtInstFMix:
++      return OpKind::kExtInstFMix;
++    case kExtInstNClamp:
++      return OpKind::kExtInstNClamp;
++    case kExtInstNMin:
++      return OpKind::kExtInstNMin;
++    case kExtInstNMax:
++      return OpKind::kExtInstNMax;
++    default:
++      return OpKind::kOther;
++  }
++}
++
++// The full decoration predicate: CVAR on, pixel/fragment shader, not the
++// synthetic depth-only fragment shader, and a whitelisted op kind.
++inline constexpr bool ShouldDecorateRelaxedPrecision(bool cvar_enabled, bool is_pixel_shader,
++                                           bool is_depth_only_fragment_shader, OpKind kind) {
++  return cvar_enabled && is_pixel_shader && !is_depth_only_fragment_shader &&
++         IsSafeRelaxedPrecisionOpKind(kind);
++}
++
++// Fingerprint component appended to the .vkspv cache fingerprint so
++// toggling spirv_relaxed_precision_ps invalidates cached shaders and
++// FP32/FP16 translations never mix. Mirrors the other `;name=value`
++// components in SpirvShaderTranslator::GetCacheFingerprintString().
++inline void AppendRelaxedPrecisionFingerprintComponent(std::string& fingerprint,
++                                                       bool cvar_enabled) {
++  fingerprint += ";relaxed_precision_ps=";
++  fingerprint += cvar_enabled ? '1' : '0';
++}
++
++}  // namespace rex::graphics::relaxed_precision
+diff -ruN a/include/rex/graphics/pipeline/shader/spirv_translator.h b/include/rex/graphics/pipeline/shader/spirv_translator.h
+--- a/include/rex/graphics/pipeline/shader/spirv_translator.h	2026-12-05 16:39:07.112506638 -0700
++++ b/include/rex/graphics/pipeline/shader/spirv_translator.h	2026-12-07 13:15:04.048819475 -0700
+@@ -18,6 +18,7 @@
+ #include <vector>
+ 
+ #include <rex/cvar.h>
++#include <rex/graphics/pipeline/shader/relaxed_precision_policy.h>
+ #include <rex/graphics/pipeline/shader/spirv_builder.h>
+ #include <rex/graphics/pipeline/shader/translator.h>
+ #include <rex/graphics/xenos.h>
+@@ -691,6 +692,16 @@
+   // replaces the value with +0 if the minimum of the two operands is 0. This
+   // must be called with absolute values of operands - use GetAbsoluteOperand!
+   spv::Id ZeroIfAnyOperandIsZero(spv::Id value, spv::Id operand_0_abs, spv::Id operand_1_abs);
++  // Phase 12.2 (spirv_relaxed_precision_ps): when the init-only CVAR is on
++  // and this is a pixel shader (never vertex/tess/compute, never the
++  // depth-only fragment shader), decorates a just-created float ALU
++  // result with DecorationRelaxedPrecision if `kind` is whitelisted by
++  // relaxed_precision_policy.h. Returns `result` unchanged either way, so
++  // call sites can wrap create*Op calls directly. Only ever applied to
++  // guest ALU arithmetic results in spirv_translator_alu.cpp - never to
++  // loads/stores (oDepth, memexport), texturefetch addressing, integer/
++  // bitcast ops, or address-register (maxa) computations.
++  spv::Id MaybeDecorateRelaxedPrecision(spv::Id result, relaxed_precision::OpKind kind);
+   // Conditionally discard the current fragment. Changes the build point.
+   void KillPixel(spv::Id condition, uint8_t memexport_eM_potentially_written_before);
+   // Return type is a rex::bit_count(result.GetUsedResultComponents())-component
+diff -ruN a/src/graphics/pipeline/shader/spirv_translator_alu.cpp b/src/graphics/pipeline/shader/spirv_translator_alu.cpp
+--- a/src/graphics/pipeline/shader/spirv_translator_alu.cpp	2026-12-05 16:39:07.032518555 -0700
++++ b/src/graphics/pipeline/shader/spirv_translator_alu.cpp	2026-12-07 13:16:13.462031928 -0700
+@@ -29,8 +29,60 @@
+                     "Enforce Xbox 360 0*inf=0 multiply semantics in vertex shaders")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+ 
++// Defined in spirv_translator.cpp (init-only, default false, Phase 12.2).
++REXCVAR_DECLARE(bool, spirv_relaxed_precision_ps);
++
+ namespace rex::graphics {
+ 
++// The rex-free policy's numeric opcodes/entry points must match the
++// SPIR-V / GLSL.std.450 enums this translator emits.
++static_assert(relaxed_precision::KindForSpirvOpcode(static_cast<uint32_t>(spv::OpFAdd)) ==
++              relaxed_precision::OpKind::kFAdd);
++static_assert(relaxed_precision::KindForSpirvOpcode(static_cast<uint32_t>(spv::OpFSub)) ==
++              relaxed_precision::OpKind::kFSub);
++static_assert(relaxed_precision::KindForSpirvOpcode(static_cast<uint32_t>(spv::OpFMul)) ==
++              relaxed_precision::OpKind::kFMul);
++static_assert(relaxed_precision::KindForSpirvOpcode(static_cast<uint32_t>(spv::OpFNegate)) ==
++              relaxed_precision::OpKind::kFNegate);
++static_assert(relaxed_precision::KindForSpirvOpcode(static_cast<uint32_t>(spv::OpDot)) ==
++              relaxed_precision::OpKind::kDot);
++static_assert(relaxed_precision::KindForSpirvOpcode(static_cast<uint32_t>(spv::OpFDiv)) ==
++              relaxed_precision::OpKind::kOther);
++static_assert(relaxed_precision::KindForGlslExtInstEntry(GLSLstd450Fma) ==
++              relaxed_precision::OpKind::kExtInstFma);
++static_assert(relaxed_precision::KindForGlslExtInstEntry(GLSLstd450FClamp) ==
++              relaxed_precision::OpKind::kExtInstFClamp);
++static_assert(relaxed_precision::KindForGlslExtInstEntry(GLSLstd450FMin) ==
++              relaxed_precision::OpKind::kExtInstFMin);
++static_assert(relaxed_precision::KindForGlslExtInstEntry(GLSLstd450FMax) ==
++              relaxed_precision::OpKind::kExtInstFMax);
++static_assert(relaxed_precision::KindForGlslExtInstEntry(GLSLstd450FMix) ==
++              relaxed_precision::OpKind::kExtInstFMix);
++static_assert(relaxed_precision::KindForGlslExtInstEntry(GLSLstd450NClamp) ==
++              relaxed_precision::OpKind::kExtInstNClamp);
++static_assert(relaxed_precision::KindForGlslExtInstEntry(GLSLstd450NMin) ==
++              relaxed_precision::OpKind::kExtInstNMin);
++static_assert(relaxed_precision::KindForGlslExtInstEntry(GLSLstd450NMax) ==
++              relaxed_precision::OpKind::kExtInstNMax);
++
++// Phase 12.2: only the guest ALU arithmetic creation sites wrapped with
++// this helper are eligible. Deliberately NOT wrapped: maxa/maxas address
++// FAdds (result feeds the integer address register), cube FNegate/FMul
++// (texture face coordinates), FDiv reciprocals, setp-pop/predicate helper
++// FSub/FNegate, and every OpExtInst transcendental - see
++// relaxed_precision_policy.h.
++spv::Id SpirvShaderTranslator::MaybeDecorateRelaxedPrecision(spv::Id result,
++                                                            relaxed_precision::OpKind kind) {
++  if (result == spv::NoResult ||
++      !relaxed_precision::ShouldDecorateRelaxedPrecision(REXCVAR_GET(spirv_relaxed_precision_ps),
++                                                         is_pixel_shader(),
++                                                         is_depth_only_fragment_shader_, kind)) {
++    return result;
++  }
++  builder_->addDecoration(result, spv::DecorationRelaxedPrecision);
++  return result;
++}
++
+ spv::Id SpirvShaderTranslator::ZeroIfAnyOperandIsZero(spv::Id value, spv::Id operand_0_abs,
+                                                       spv::Id operand_1_abs) {
+   const bool xenos_mul = is_vertex_shader() ? REXCVAR_GET(vulkan_shader_xenos_multiply_vertex)
+@@ -187,12 +239,14 @@
+ 
+   switch (instr.vector_opcode) {
+     case ucode::AluVectorOpcode::kAdd: {
+-      return builder_->createNoContractionBinOp(
+-          spv::OpFAdd, result_type,
+-          GetOperandComponents(operand_storage[0], instr.vector_operands[0],
+-                               used_result_components),
+-          GetOperandComponents(operand_storage[1], instr.vector_operands[1],
+-                               used_result_components));
++      return MaybeDecorateRelaxedPrecision(
++          builder_->createNoContractionBinOp(
++              spv::OpFAdd, result_type,
++              GetOperandComponents(operand_storage[0], instr.vector_operands[0],
++                                   used_result_components),
++              GetOperandComponents(operand_storage[1], instr.vector_operands[1],
++                                   used_result_components)),
++          relaxed_precision::OpKind::kFAdd);
+     }
+     case ucode::AluVectorOpcode::kMul:
+     case ucode::AluVectorOpcode::kMad: {
+@@ -201,8 +255,10 @@
+         multiplicands[i] = GetOperandComponents(operand_storage[i], instr.vector_operands[i],
+                                                 used_result_components);
+       }
+-      spv::Id result = builder_->createNoContractionBinOp(spv::OpFMul, result_type,
+-                                                          multiplicands[0], multiplicands[1]);
++      spv::Id result = MaybeDecorateRelaxedPrecision(
++          builder_->createNoContractionBinOp(spv::OpFMul, result_type, multiplicands[0],
++                                             multiplicands[1]),
++          relaxed_precision::OpKind::kFMul);
+       const bool xenos_mul = is_vertex_shader() ? REXCVAR_GET(vulkan_shader_xenos_multiply_vertex)
+                                                 : REXCVAR_GET(vulkan_shader_xenos_multiply);
+       uint32_t multiplicands_different =
+@@ -290,10 +346,12 @@
+       if (instr.vector_opcode == ucode::AluVectorOpcode::kMad) {
+         // Not replacing true `0 + term` with conditional selection of the term
+         // because +0 + -0 should result in +0, not -0.
+-        result = builder_->createNoContractionBinOp(
+-            spv::OpFAdd, result_type, result,
+-            GetOperandComponents(operand_storage[2], instr.vector_operands[2],
+-                                 used_result_components));
++        result = MaybeDecorateRelaxedPrecision(
++            builder_->createNoContractionBinOp(
++                spv::OpFAdd, result_type, result,
++                GetOperandComponents(operand_storage[2], instr.vector_operands[2],
++                                     used_result_components)),
++            relaxed_precision::OpKind::kFAdd);
+       }
+       return result;
+     }
+@@ -480,8 +538,10 @@
+         for (unsigned int j = 0; j < 2; ++j) {
+           operand_components[j] = builder_->createCompositeExtract(operands[j], type_float_, i);
+         }
+-        spv::Id product = builder_->createNoContractionBinOp(
+-            spv::OpFMul, type_float_, operand_components[0], operand_components[1]);
++        spv::Id product = MaybeDecorateRelaxedPrecision(
++            builder_->createNoContractionBinOp(spv::OpFMul, type_float_, operand_components[0],
++                                               operand_components[1]),
++            relaxed_precision::OpKind::kFMul);
+         if (different & (1 << i)) {
+           // Shader Model 3: +0 or denormal * anything = +-0.
+           product = ZeroIfAnyOperandIsZero(
+@@ -492,12 +552,16 @@
+           result = product;
+           continue;
+         }
+-        result = builder_->createNoContractionBinOp(spv::OpFAdd, type_float_, result, product);
++        result = MaybeDecorateRelaxedPrecision(
++            builder_->createNoContractionBinOp(spv::OpFAdd, type_float_, result, product),
++            relaxed_precision::OpKind::kFAdd);
+       }
+       if (instr.vector_opcode == ucode::AluVectorOpcode::kDp2Add) {
+-        result = builder_->createNoContractionBinOp(
+-            spv::OpFAdd, type_float_, result,
+-            GetOperandComponents(operand_storage[2], instr.vector_operands[2], 0b0001));
++        result = MaybeDecorateRelaxedPrecision(
++            builder_->createNoContractionBinOp(
++                spv::OpFAdd, type_float_, result,
++                GetOperandComponents(operand_storage[2], instr.vector_operands[2], 0b0001)),
++            relaxed_precision::OpKind::kFAdd);
+       }
+       return result;
+     }
+@@ -677,10 +741,12 @@
+                                                         static_cast<unsigned int>(component));
+       while (rex::bit_scan_forward(components_remaining, &component)) {
+         components_remaining &= ~(uint32_t(1) << component);
+-        result = builder_->createBinBuiltinCall(
+-            type_float_, ext_inst_glsl_std_450_, GLSLstd450NMax, result,
+-            builder_->createCompositeExtract(operand, type_float_,
+-                                             static_cast<unsigned int>(component)));
++        result = MaybeDecorateRelaxedPrecision(
++            builder_->createBinBuiltinCall(
++                type_float_, ext_inst_glsl_std_450_, GLSLstd450NMax, result,
++                builder_->createCompositeExtract(operand, type_float_,
++                                                 static_cast<unsigned int>(component))),
++            relaxed_precision::OpKind::kExtInstNMax);
+       }
+       return result;
+     }
+@@ -724,11 +790,13 @@
+           spv::OpLogicalAnd, type_bool_,
+           builder_->createBinOp(spv::OpFOrdEqual, type_bool_, operands_x[0], const_float_0_),
+           builder_->createBinOp(op, type_bool_, operands_x[1], const_float_0_));
+-      return builder_->createNoContractionBinOp(
+-          spv::OpFAdd, type_float_,
+-          builder_->createTriOp(spv::OpSelect, type_float_, condition,
+-                                builder_->makeFloatConstant(-1.0f), operands_x[0]),
+-          const_float_1_);
++      return MaybeDecorateRelaxedPrecision(
++          builder_->createNoContractionBinOp(
++              spv::OpFAdd, type_float_,
++              builder_->createTriOp(spv::OpSelect, type_float_, condition,
++                                    builder_->makeFloatConstant(-1.0f), operands_x[0]),
++              const_float_1_),
++          relaxed_precision::OpKind::kFAdd);
+     }
+ 
+     case ucode::AluVectorOpcode::kKillEq:
+@@ -772,8 +840,10 @@
+         operands_y[1] = (used_result_components & 0b1000)
+                             ? builder_->createCompositeExtract(operands[1], type_float_, 0)
+                             : operands[1];
+-        result_y = builder_->createNoContractionBinOp(spv::OpFMul, type_float_, operands_y[0],
+-                                                      operands_y[1]);
++        result_y = MaybeDecorateRelaxedPrecision(
++            builder_->createNoContractionBinOp(spv::OpFMul, type_float_, operands_y[0],
++                                               operands_y[1]),
++            relaxed_precision::OpKind::kFMul);
+         if (!(instr.vector_operands[0].GetIdenticalComponents(instr.vector_operands[1]) & 0b0010)) {
+           // Shader Model 3: +0 or denormal * anything = +-0.
+           result_y = ZeroIfAnyOperandIsZero(
+@@ -893,20 +963,27 @@
+     case ucode::AluScalarOpcode::kSubs: {
+       spv::Id a, b;
+       GetOperandScalarXY(operand_storage[0], instr.scalar_operands[0], a, b);
+-      return builder_->createNoContractionBinOp(spv::Op(kOps[size_t(instr.scalar_opcode)]),
+-                                                type_float_, a, b);
++      spv::Op op = spv::Op(kOps[size_t(instr.scalar_opcode)]);
++      return MaybeDecorateRelaxedPrecision(
++          builder_->createNoContractionBinOp(op, type_float_, a, b),
++          relaxed_precision::KindForSpirvOpcode(static_cast<uint32_t>(op)));
+     }
+     case ucode::AluScalarOpcode::kAddsPrev:
+     case ucode::AluScalarOpcode::kSubsPrev: {
+-      return builder_->createNoContractionBinOp(
+-          spv::Op(kOps[size_t(instr.scalar_opcode)]), type_float_,
+-          GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001),
+-          builder_->createLoad(var_main_previous_scalar_, spv::NoPrecision));
++      spv::Op op = spv::Op(kOps[size_t(instr.scalar_opcode)]);
++      return MaybeDecorateRelaxedPrecision(
++          builder_->createNoContractionBinOp(
++              op, type_float_,
++              GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001),
++              builder_->createLoad(var_main_previous_scalar_, spv::NoPrecision)),
++          relaxed_precision::KindForSpirvOpcode(static_cast<uint32_t>(op)));
+     }
+     case ucode::AluScalarOpcode::kMuls: {
+       spv::Id a, b;
+       GetOperandScalarXY(operand_storage[0], instr.scalar_operands[0], a, b);
+-      spv::Id result = builder_->createNoContractionBinOp(spv::OpFMul, type_float_, a, b);
++      spv::Id result = MaybeDecorateRelaxedPrecision(
++          builder_->createNoContractionBinOp(spv::OpFMul, type_float_, a, b),
++          relaxed_precision::OpKind::kFMul);
+       if (a != b) {
+         // Shader Model 3: +0 or denormal * anything = +-0.
+         result = ZeroIfAnyOperandIsZero(result, GetAbsoluteOperand(a, instr.scalar_operands[0]),
+@@ -917,7 +994,9 @@
+     case ucode::AluScalarOpcode::kMulsPrev: {
+       spv::Id a = GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001);
+       spv::Id ps = builder_->createLoad(var_main_previous_scalar_, spv::NoPrecision);
+-      spv::Id result = builder_->createNoContractionBinOp(spv::OpFMul, type_float_, a, ps);
++      spv::Id result = MaybeDecorateRelaxedPrecision(
++          builder_->createNoContractionBinOp(spv::OpFMul, type_float_, a, ps),
++          relaxed_precision::OpKind::kFMul);
+       // Shader Model 3: +0 or denormal * anything = +-0.
+       return ZeroIfAnyOperandIsZero(result, GetAbsoluteOperand(a, instr.scalar_operands[0]),
+                                     builder_->createUnaryBuiltinCall(
+@@ -969,7 +1048,9 @@
+             instr.scalar_operands[0].GetComponent(0) != instr.scalar_operands[0].GetComponent(1)
+                 ? GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001)
+                 : b;
+-        product = builder_->createNoContractionBinOp(spv::OpFMul, type_float_, a, ps);
++        product = MaybeDecorateRelaxedPrecision(
++            builder_->createNoContractionBinOp(spv::OpFMul, type_float_, a, ps),
++            relaxed_precision::OpKind::kFMul);
+         // Shader Model 3: +0 or denormal * anything = +-0.
+         product = ZeroIfAnyOperandIsZero(product, GetAbsoluteOperand(a, instr.scalar_operands[0]),
+                                          ps_abs);
+@@ -1185,8 +1266,9 @@
+           GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001);
+       spv::Id operand_1 =
+           GetOperandComponents(operand_storage[1], instr.scalar_operands[1], 0b0001);
+-      spv::Id result =
+-          builder_->createNoContractionBinOp(spv::OpFMul, type_float_, operand_0, operand_1);
++      spv::Id result = MaybeDecorateRelaxedPrecision(
++          builder_->createNoContractionBinOp(spv::OpFMul, type_float_, operand_0, operand_1),
++          relaxed_precision::OpKind::kFMul);
+       if (!(instr.scalar_operands[0].GetIdenticalComponents(instr.scalar_operands[1]) & 0b0001)) {
+         // Shader Model 3: +0 or denormal * anything = +-0.
+         result =
+@@ -1199,10 +1281,13 @@
+     case ucode::AluScalarOpcode::kAddsc1:
+     case ucode::AluScalarOpcode::kSubsc0:
+     case ucode::AluScalarOpcode::kSubsc1: {
+-      return builder_->createNoContractionBinOp(
+-          spv::Op(kOps[size_t(instr.scalar_opcode)]), type_float_,
+-          GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001),
+-          GetOperandComponents(operand_storage[1], instr.scalar_operands[1], 0b0001));
++      spv::Op op = spv::Op(kOps[size_t(instr.scalar_opcode)]);
++      return MaybeDecorateRelaxedPrecision(
++          builder_->createNoContractionBinOp(
++              op, type_float_,
++              GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001),
++              GetOperandComponents(operand_storage[1], instr.scalar_operands[1], 0b0001)),
++          relaxed_precision::KindForSpirvOpcode(static_cast<uint32_t>(op)));
+     }
+ 
+     case ucode::AluScalarOpcode::kRetainPrev:
+diff -ruN a/src/graphics/pipeline/shader/spirv_translator.cpp b/src/graphics/pipeline/shader/spirv_translator.cpp
+--- a/src/graphics/pipeline/shader/spirv_translator.cpp	2026-12-07 08:59:24.252107405 -0700
++++ b/src/graphics/pipeline/shader/spirv_translator.cpp	2026-12-07 13:15:12.018844067 -0700
+@@ -34,6 +34,14 @@
+                     "Lower eligible forward-only guest jumps to structured SPIR-V conditionals")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+ 
++REXCVAR_DEFINE_BOOL(spirv_relaxed_precision_ps, false, "GPU/Vulkan",
++                    "Phase 12.2: decorate whitelisted pixel-shader float ALU results "
++                    "with SPIR-V RelaxedPrecision (FP16, mediump) for up to 2x fragment "
++                    "ALU throughput on Adreno; vertex shaders, depth output, texture "
++                    "coordinates/fetches and integer/bitcast/memexport ops stay FP32. "
++                    "Init-only; part of the .vkspv cache fingerprint")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++
+ REXCVAR_DECLARE(bool, spirv_texture_sign_branch);
+ REXCVAR_DECLARE(bool, vulkan_texture_fetch_implicit_lod);
+ REXCVAR_DECLARE(bool, vulkan_shader_xenos_multiply);
+@@ -96,7 +104,7 @@
+ bool SpirvShaderTranslator::shared_memory_texel_buffer_view_created = false;
+ 
+ std::string SpirvShaderTranslator::GetCacheFingerprintString() const {
+-  return fmt::format(
++  std::string fingerprint = fmt::format(
+       "vkspv:v1;mod={};spirv={};ssbo={};full_index={};vertex_atomics={};fragment_atomics={};"
+       "clip={};cull={};swizzle={};signed_zero={};denorm={};rte={};interlock={};demote={};"
+       "sample_rate={};native_with_attachments={};native_no_attachments={};fsi={};"
+@@ -118,6 +126,13 @@
+       REXCVAR_GET(vulkan_vertex_fetch_texel_buffer) ? 1 : 0,
+       features_.shared_memory_texel_buffer_view ? 1 : 0,
+       REXCVAR_GET(spirv_structured_forward_jumps) ? 1 : 0);
++  // Phase 12.2: spirv_relaxed_precision_ps changes generated pixel-shader
++  // SPIR-V, so it must be part of the .vkspv fingerprint (hashed by the
++  // pipeline cache) - toggling it invalidates FP32 cached shaders instead
++  // of mixing precisions.
++  relaxed_precision::AppendRelaxedPrecisionFingerprintComponent(
++      fingerprint, REXCVAR_GET(spirv_relaxed_precision_ps));
++  return fingerprint;
+ }
+ 
+ bool SpirvShaderTranslator::UseCachedSpirv(SpirvShader& shader, Shader::Translation& translation,
+diff -ruN a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
+--- a/src/graphics/vulkan/pipeline_cache.cpp	2026-12-07 11:55:16.352778762 -0700
++++ b/src/graphics/vulkan/pipeline_cache.cpp	2026-12-07 13:15:16.521857937 -0700
+@@ -156,6 +156,9 @@
+                     "(fmt3 scene draws) with solid magenta to split rasterization vs PS output.")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+ 
++// Defined in spirv_translator.cpp (init-only, default false, Phase 12.2).
++REXCVAR_DECLARE(bool, spirv_relaxed_precision_ps);
++
+ #include <rex/platform.h>
+ #if REX_PLATFORM_SWITCH
+ // Counters for the Switch profiler (switch_perf.cpp).
+@@ -1000,11 +1003,15 @@
+                                  .count();
+   const auto spirv_cache_file_path = spirv_cache_file_path_;
+   const std::string spirv_cache_fingerprint_string = fmt::format(
+-        "{};empty_fragment_for_no_ps={};loop_watchdog={};loop_watchdog_max_iters={}",
++        "{};empty_fragment_for_no_ps={};loop_watchdog={};loop_watchdog_max_iters={};"
++        "relaxed_precision_ps={}",
+         shader_translator_->GetCacheFingerprintString(),
+       REXCVAR_GET(vulkan_empty_fragment_for_no_ps) ? 1 : 0,
+       REXCVAR_GET(vulkan_spirv_loop_watchdog) ? 1 : 0,
+-      REXCVAR_GET(vulkan_spirv_loop_watchdog_max_iters));
++      REXCVAR_GET(vulkan_spirv_loop_watchdog_max_iters),
++      // Phase 12.2: also explicit here (the translator fingerprint already
++      // carries it) so the .vkspv hash visibly keys on the FP16 toggle.
++      REXCVAR_GET(spirv_relaxed_precision_ps) ? 1 : 0);
+   spirv_cache_fingerprint_ =
+       XXH3_64bits(spirv_cache_fingerprint_string.data(), spirv_cache_fingerprint_string.size());
+   std::error_code spirv_cache_exists_ec;
