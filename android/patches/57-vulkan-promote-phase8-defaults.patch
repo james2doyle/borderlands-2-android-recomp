@@ -1,0 +1,32 @@
+diff -ruN a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+--- a/src/graphics/vulkan/command_processor.cpp	2026-12-07 14:01:34.791966807 -0700
++++ b/src/graphics/vulkan/command_processor.cpp	2026-12-07 14:01:34.793550388 -0700
+@@ -136,14 +136,14 @@
+                     "Skip re-uploading unchanged System/BoolLoop/Fetch constant buffers")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ 
+-REXCVAR_DEFINE_INT32(vulkan_descriptor_memo_capacity, 0, "GPU/Vulkan",
++REXCVAR_DEFINE_INT32(vulkan_descriptor_memo_capacity, 4096, "GPU/Vulkan",
+                      "Phase 8.2: per-frame texture/sampler descriptor memo entries "
+                      "(0 = legacy 512 entries / 1024 buckets; 512..8192 selects an "
+                      "expanded memo with buckets scaled at 2x entries)")
+     .range(0, 8192)
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ 
+-REXCVAR_DEFINE_BOOL(vulkan_constant_dedup_cache, false, "GPU/Vulkan",
++REXCVAR_DEFINE_BOOL(vulkan_constant_dedup_cache, true, "GPU/Vulkan",
+                     "Phase 8.2: per-frame ring cache of recently uploaded System/Fetch "
+                     "constant contents; a hit restores the holding pool allocation "
+                     "instead of re-uploading (requires vulkan_constant_dedup)")
+diff -ruN a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
+--- a/src/graphics/vulkan/render_target_cache.cpp	2026-12-07 14:01:34.791714606 -0700
++++ b/src/graphics/vulkan/render_target_cache.cpp	2026-12-07 14:01:34.793169206 -0700
+@@ -120,7 +120,7 @@
+ // shader, exp_bias applied by the existing exp_factor multiply). Default
+ // off: with it off rt fmt 5 keeps the legacy "formato do render target"
+ // rejection and baseline behaviour is unchanged.
+-REXCVAR_DEFINE_BOOL(gpu_atalho_rgba16f, false, "GPU/Vulkan",
++REXCVAR_DEFINE_BOOL(gpu_atalho_rgba16f, true, "GPU/Vulkan",
+                     "Resolve shortcut: fixed-point k_16_16_16_16 render targets (rt fmt 5, signed "
+                     "fixed decode) into k_16_16_16_16/k_16_16_16_16_FLOAT textures (dest 26/32), "
+                     "including nonzero copy_dest_exp_bias. Default off for A/B")

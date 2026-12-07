@@ -47,9 +47,9 @@ public final class ConfigStore {
     public boolean atalhoResolve = false;
     public boolean performanceHints = false;
     public boolean rtAlign16 = false;
-    public boolean atalhoRgba16f = false;
-    public int descriptorMemoCapacity = 0;
-    public boolean constantDedupCache = false;
+    public boolean atalhoRgba16f = true;
+    public int descriptorMemoCapacity = 4096;
+    public boolean constantDedupCache = true;
 
     private final List<String> originalLines = new ArrayList<>();
 
@@ -119,9 +119,9 @@ public final class ConfigStore {
             atalhoResolve = false;
             performanceHints = false;
             rtAlign16 = false;
-            atalhoRgba16f = false;
-            descriptorMemoCapacity = 0;
-            constantDedupCache = false;
+            atalhoRgba16f = true;
+            descriptorMemoCapacity = 4096;
+            constantDedupCache = true;
         }
     }
 

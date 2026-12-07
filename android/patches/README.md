@@ -580,6 +580,14 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   `BorderlandsActivity.showShaderToast`) to display `"Compiling shaders…"`
   during startup translation/preload and `"Shaders ready"` if it took > 1.5 s.
 
+## 57 Promote Phase 8.1a/8.2 combat wins to defaults
+
+- `57-vulkan-promote-phase8-defaults.patch` — promotes `gpu_atalho_rgba16f=true`,
+  `vulkan_descriptor_memo_capacity=4096`, and `vulkan_constant_dedup_cache=true`
+  to SDK defaults (and **Balanced** + **Performance** presets in
+  `ConfigStore.java`; **Compatibility** keeps them off). Offline tests:
+  `6455 passed, 0 failed`.
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the
