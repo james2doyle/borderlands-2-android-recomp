@@ -3022,6 +3022,20 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-12-06 device MISSING_FUNC closure (vtable 0x8218C560 slots 77/84, 4 unregistered slots)
+[entrypoint.functions.0x827C4C78]
+name = "sub_827C4C78"
+
+[entrypoint.functions.0x827C5080]
+name = "sub_827C5080"
+
+[entrypoint.functions.0x827C50A0]
+name = "sub_827C50A0"
+
+[entrypoint.functions.0x827C58B8]
+name = "sub_827C58B8"
+
+
 # 2026-12-06 borderlands_048 MISSING_FUNC closure
 [entrypoint.functions.0x8279F4D8]
 name = "sub_8279F4D8"
