@@ -484,10 +484,12 @@ Target: `tools/rexglue-sdk-android/src/graphics/vulkan/command_processor.cpp:462
 
 ### 2.7 Cache durability, compaction, and safe-start recovery
 
-- [ ] Deduplicate/compact `.xsh`, `.vkspv`, and `.vk.xpso` during startup or maintenance, preserving the last valid record and enforcing the hard caps from 2.1.
-- [ ] Write a startup-complete marker only after a verified guest milestone; quarantine only the suspect cache on the next launch if the previous process died before it.
-- [ ] Keep the prior known-good cache as `.old` until the new cache has survived a successful run.
-- [ ] Do not reduce pipeline-thread count automatically unless a local A/B shows a reliability benefit; BL2's one-thread ABBA was about 3.2x slower and did not prove one.
+- [x] Deduplicate/compact `.xsh`, `.vkspv`, and `.vk.xpso` during startup or maintenance, preserving the last valid record and enforcing the hard caps from 2.1.
+- [x] Write a startup-complete marker only after a verified guest milestone; quarantine only the suspect cache on the next launch if the previous process died before it.
+- [x] Keep the prior known-good cache as `.old` until the new cache has survived a successful run.
+- [x] Do not reduce pipeline-thread count automatically unless a local A/B shows a reliability benefit; BL2's one-thread ABBA was about 3.2x slower and did not prove one.
+
+**Status (2026-12-07): implemented (`android/patches/52-vulkan-cache-compaction-safe-start.patch`) and verified on `30c1f958`.** `vulkan_cache_safe_start=true` (default on) and `vulkan_cache_compact_on_startup=false` (opt-in) via `cache_recovery.h` (`6249 passed, 0 failed` in `tests/tier_a_tests.cpp`). Verified compaction (`borderlands_104.log`: `236` SPIR-V records kept, 4 `.old` snapshots refreshed) and simulated crash-before-milestone recovery (`borderlands_106.log`: quarantined 4 suspect files, restored 4 from `.old` rollback with 0 errors, warm load in `22.10 ms`, marked `.startup_ok` after 30 presented frames).
 
 HellsGate uses a startup marker and cache quarantine for failed starts, and its `pipeline_storage_merge.py` shows the dedupe model. BL2's existing pipeline-pressure and thread-placement results remain the authority for local scheduling defaults.
 

@@ -40,6 +40,7 @@
 #include "rex/graphics/pipeline/shader/spirv_translation_snapshot.h"
 #include "rex/graphics/pipeline/texture/eviction_budget.h"
 #include "rex/graphics/vulkan/atalho_direct_eligibility.h"
+#include "rex/graphics/vulkan/cache_recovery.h"
 #include "rex/graphics/vulkan/pipeline_skip_policy.h"
 #include "rex/graphics/vulkan/rt_extent_align.h"
 #include "rex/graphics/vulkan/stencil_pass_epoch.h"
@@ -113,6 +114,7 @@ std::string ShowVal(rex::graphics::vulkan::PipelineMissingAction action) {
 std::string ShowVal(const std::vector<uint8_t>& value) {
   return "<" + std::to_string(value.size()) + " bytes>";
 }
+
 
 template <typename T, std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<T, bool>, int> = 0>
 std::string ShowVal(T value) {
@@ -2829,6 +2831,310 @@ void TestTextureEvictionBudget() {
   CHECK_EQ(IsTextureProtectedFromEviction(0, ~uint64_t{0}), false);
 }
 
+// ---------------------------------------------------------------------------
+// Vulkan cache safe-start recovery + compaction (Phase 2.7)
+// ---------------------------------------------------------------------------
+
+void TestCacheRecoverySafeStart() {
+  namespace cr = rex::graphics::vulkan::cache_recovery;
+  using cr::CacheFileRecoveryKind;
+  using cr::StartupDecisionKind;
+
+  auto write_text = [](const std::filesystem::path& path, const std::string& contents) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+  };
+  auto read_text = [](const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  };
+
+  const auto dir = std::filesystem::temp_directory_path() / "bl2-cache-recovery-test";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+
+  const std::filesystem::path spirv_file = dir / "5454087C.vkspv";
+  const std::filesystem::path xsh_file = dir / "5454087C.xsh";
+  auto observe_suspects = [&] {
+    std::vector<cr::SuspectCacheFile> suspects;
+    for (const auto& file : {spirv_file, xsh_file}) {
+      suspects.push_back(cr::SuspectCacheFile{file, cr::FileExists(file),
+                                              cr::FileExists(cr::OldPathFor(file))});
+    }
+    return suspects;
+  };
+
+  // Suspect classification: only the persistent cache files, never the
+  // `.old` snapshots, markers or scratch files.
+  CHECK(cr::IsSuspectCacheFilename(spirv_file));
+  CHECK(cr::IsSuspectCacheFilename(xsh_file));
+  CHECK(cr::IsSuspectCacheFilename(dir / "5454087C.fbo.vk.xpso"));
+  CHECK(cr::IsSuspectCacheFilename(dir / "5454087C.0001.vkpipeline_cache"));
+  CHECK_EQ(cr::IsSuspectCacheFilename(cr::OldPathFor(spirv_file)), false);
+  CHECK_EQ(cr::IsSuspectCacheFilename(dir / cr::kStartupPendingFilename), false);
+  CHECK_EQ(cr::IsSuspectCacheFilename(dir / "notes.txt"), false);
+
+  // Clean first launch: neither marker exists (fresh directory or a
+  // pre-marker legacy cache). Nothing is quarantined or restored; a
+  // pending marker is written for this run.
+  {
+    const auto observation = cr::ObserveStartupMarkers(dir);
+    CHECK_EQ(observation.pending_present, false);
+    CHECK_EQ(observation.ok_present, false);
+    const auto decision = cr::DecideStartupRecovery(observation);
+    CHECK_EQ(static_cast<int>(decision.kind), static_cast<int>(StartupDecisionKind::kFirstLaunch));
+    CHECK_EQ(decision.previous_run_crashed, false);
+
+    write_text(spirv_file, "legacy-spirv");
+    write_text(cr::OldPathFor(spirv_file), "legacy-old");
+    const auto plan = cr::PlanStartupRecovery(dir, observation, observe_suspects());
+    CHECK_EQ(plan.previous_run_crashed, false);
+    CHECK(plan.pending_marker_to_clear.empty());
+    CHECK_EQ(plan.files.size(), 2u);
+    for (const auto& entry : plan.files) {
+      CHECK_EQ(static_cast<int>(entry.kind), static_cast<int>(CacheFileRecoveryKind::kKeep));
+    }
+    const auto execution = cr::ExecuteRecoveryPlan(plan);
+    CHECK_EQ(execution.quarantined, 0u);
+    CHECK_EQ(execution.restored, 0u);
+    CHECK_EQ(execution.errors, 0u);
+    CHECK_EQ(read_text(spirv_file), "legacy-spirv");
+
+    CHECK(cr::WriteStartupPending(dir));
+    CHECK(cr::FileExists(dir / cr::kStartupPendingFilename));
+  }
+
+  // Milestone tracker: reports completion exactly once, on the Nth
+  // presented frame, and never without a pending marker.
+  {
+    cr::StartupMilestoneTracker tracker(3);
+    CHECK_EQ(tracker.NotePresentedFrame(), false);  // Not begun.
+    tracker.Begin(true);
+    CHECK_EQ(tracker.NotePresentedFrame(), false);  // Frame 1.
+    CHECK_EQ(tracker.NotePresentedFrame(), false);  // Frame 2.
+    CHECK_EQ(tracker.NotePresentedFrame(), true);   // Frame 3: milestone.
+    CHECK(tracker.complete());
+    CHECK_EQ(tracker.NotePresentedFrame(), false);  // Exactly once.
+    CHECK_EQ(tracker.NotePresentedFrame(), false);
+    CHECK_EQ(tracker.presented_frames(), 3u);
+
+    cr::StartupMilestoneTracker no_marker(1);
+    no_marker.Begin(false);
+    CHECK_EQ(no_marker.NotePresentedFrame(), false);
+    CHECK_EQ(no_marker.complete(), false);
+    CHECK_EQ(no_marker.presented_frames(), 0u);
+  }
+
+  // Normal launch after a clean run: the milestone replaced pending with
+  // ok, so the next launch keeps every cache file.
+  {
+    CHECK(cr::MarkStartupComplete(dir));
+    CHECK_EQ(cr::FileExists(dir / cr::kStartupPendingFilename), false);
+    CHECK(cr::FileExists(dir / cr::kStartupOkFilename));
+
+    const auto observation = cr::ObserveStartupMarkers(dir);
+    const auto decision = cr::DecideStartupRecovery(observation);
+    CHECK_EQ(static_cast<int>(decision.kind), static_cast<int>(StartupDecisionKind::kCleanLaunch));
+    const auto plan = cr::PlanStartupRecovery(dir, observation, observe_suspects());
+    CHECK_EQ(plan.previous_run_crashed, false);
+    for (const auto& entry : plan.files) {
+      CHECK_EQ(static_cast<int>(entry.kind), static_cast<int>(CacheFileRecoveryKind::kKeep));
+    }
+    CHECK_EQ(read_text(spirv_file), "legacy-spirv");
+  }
+
+  // Crash before the milestone: pending survives. The suspect `.vkspv`
+  // is quarantined and the known-good `.old` restored over it (copied,
+  // so the rollback survives a repeated crash); the `.xsh` with no
+  // `.old` is quarantined cold.
+  {
+    write_text(spirv_file, "poison-spirv");
+    write_text(xsh_file, "poison-xsh");
+    CHECK(cr::WriteStartupPending(dir));
+
+    const auto observation = cr::ObserveStartupMarkers(dir);
+    CHECK(observation.pending_present);
+    const auto decision = cr::DecideStartupRecovery(observation);
+    CHECK_EQ(static_cast<int>(decision.kind),
+             static_cast<int>(StartupDecisionKind::kPreviousRunDied));
+    CHECK(decision.previous_run_crashed);
+
+    const auto plan = cr::PlanStartupRecovery(dir, observation, observe_suspects());
+    CHECK_EQ(plan.files.size(), 2u);
+    CHECK_EQ(static_cast<int>(plan.files[0].kind),
+             static_cast<int>(CacheFileRecoveryKind::kRestoreOld));
+    CHECK(plan.files[0].old_file == cr::OldPathFor(spirv_file));
+    CHECK(plan.files[0].quarantine_file.filename() == "5454087C.vkspv.quarantine");
+    CHECK_EQ(static_cast<int>(plan.files[1].kind),
+             static_cast<int>(CacheFileRecoveryKind::kQuarantineColdStart));
+
+    const auto execution = cr::ExecuteRecoveryPlan(plan);
+    CHECK_EQ(execution.quarantined, 2u);
+    CHECK_EQ(execution.restored, 1u);
+    CHECK_EQ(execution.errors, 0u);
+    CHECK_EQ(read_text(spirv_file), "legacy-old");
+    CHECK(cr::FileExists(cr::OldPathFor(spirv_file)));  // Copy, not move.
+    CHECK_EQ(read_text(dir / "5454087C.vkspv.quarantine"), "poison-spirv");
+    CHECK_EQ(read_text(dir / "5454087C.xsh.quarantine"), "poison-xsh");
+    CHECK_EQ(cr::FileExists(xsh_file), false);  // Cold start for `.xsh`.
+    CHECK_EQ(cr::FileExists(dir / cr::kStartupPendingFilename), false);  // Cleared.
+
+    // Repeated crash with no `.old` left for the restored file: after a
+    // second poisoned run the still-present `.old` restores again, and
+    // once it is gone the file is quarantined cold instead.
+    write_text(spirv_file, "poison-again");
+    CHECK(cr::WriteStartupPending(dir));
+    const auto second_plan =
+        cr::PlanStartupRecovery(dir, cr::ObserveStartupMarkers(dir), observe_suspects());
+    CHECK_EQ(static_cast<int>(second_plan.files[0].kind),
+             static_cast<int>(CacheFileRecoveryKind::kRestoreOld));
+    CHECK(second_plan.files[0].quarantine_file.filename() == "5454087C.vkspv.quarantine.1");
+    const auto second_execution = cr::ExecuteRecoveryPlan(second_plan);
+    CHECK_EQ(second_execution.restored, 1u);
+    CHECK_EQ(read_text(spirv_file), "legacy-old");
+
+    std::error_code ec;
+    std::filesystem::remove(cr::OldPathFor(spirv_file), ec);
+    write_text(spirv_file, "poison-final");
+    CHECK(cr::WriteStartupPending(dir));
+    const auto third_plan =
+        cr::PlanStartupRecovery(dir, cr::ObserveStartupMarkers(dir), observe_suspects());
+    CHECK_EQ(static_cast<int>(third_plan.files[0].kind),
+             static_cast<int>(CacheFileRecoveryKind::kQuarantineColdStart));
+    const auto third_execution = cr::ExecuteRecoveryPlan(third_plan);
+    CHECK_EQ(third_execution.quarantined, 1u);
+    CHECK_EQ(third_execution.restored, 0u);
+    CHECK_EQ(cr::FileExists(spirv_file), false);
+    CHECK_EQ(read_text(dir / "5454087C.vkspv.quarantine.2"), "poison-final");
+  }
+
+  // Pending wins over a stale ok marker: a run that died while marking
+  // the milestone is still treated as crashed.
+  {
+    write_text(spirv_file, "suspect");
+    CHECK(cr::WriteStartupPending(dir));
+    const auto observation = cr::StartupObservation{true, true};
+    const auto decision = cr::DecideStartupRecovery(observation);
+    CHECK_EQ(static_cast<int>(decision.kind),
+             static_cast<int>(StartupDecisionKind::kPreviousRunDied));
+  }
+
+  // Snapshot helper: copies the current file to `.old` via tmp+rename and
+  // is a no-op for a missing file.
+  {
+    write_text(spirv_file, "snapshot-me");
+    CHECK(cr::SnapshotOldFor(spirv_file));
+    CHECK_EQ(read_text(cr::OldPathFor(spirv_file)), "snapshot-me");
+    CHECK_EQ(cr::FileExists(cr::TmpPathFor(cr::OldPathFor(spirv_file))), false);
+    CHECK_EQ(cr::SnapshotOldFor(dir / "missing.vkspv"), false);
+  }
+
+  std::filesystem::remove_all(dir);
+}
+
+void TestCacheRecoveryCompaction() {
+  namespace cr = rex::graphics::vulkan::cache_recovery;
+
+  struct Record {
+    uint64_t key;
+    uint32_t tag;
+    size_t bytes;
+  };
+  auto key_fn = [](const Record& record) { return record.key; };
+  auto size_fn = [](const Record& record) { return record.bytes; };
+  const cr::CompactionLimits generous{1024 * 1024, 1024, 1024};
+
+  // Last valid record per key wins, ordered by last occurrence; the
+  // earlier duplicate is dropped.
+  {
+    const std::vector<Record> records = {{1, 10, 8}, {2, 20, 8}, {1, 11, 8}, {3, 30, 8}};
+    const auto compacted = cr::CompactLastWins(records, key_fn, size_fn, generous);
+    CHECK_EQ(compacted.dropped_duplicates, 1u);
+    CHECK_EQ(compacted.dropped_oversized, 0u);
+    CHECK_EQ(compacted.dropped_over_cap, 0u);
+    CHECK_EQ(compacted.records.size(), 3u);
+    CHECK_EQ(compacted.records[0].key, uint64_t{2});
+    CHECK_EQ(compacted.records[1].key, uint64_t{1});
+    CHECK_EQ(compacted.records[1].tag, 11u);  // Last record for key 1.
+    CHECK_EQ(compacted.records[2].key, uint64_t{3});
+  }
+
+  // An oversized last record is invalid: it is dropped without shadowing
+  // the earlier valid record for the same key.
+  {
+    const std::vector<Record> records = {{1, 10, 8}, {2, 20, 8}, {1, 11, 4096}};
+    const auto compacted = cr::CompactLastWins(records, key_fn, size_fn, generous);
+    CHECK_EQ(compacted.dropped_oversized, 1u);
+    CHECK_EQ(compacted.dropped_duplicates, 0u);
+    CHECK_EQ(compacted.records.size(), 2u);
+    CHECK_EQ(compacted.records[0].tag, 10u);  // Earlier valid record kept.
+    CHECK_EQ(compacted.records[1].tag, 20u);
+  }
+
+  // Hard record-count cap: the oldest survivors are dropped first.
+  {
+    const cr::CompactionLimits limits{1024 * 1024, 1024, 2};
+    const std::vector<Record> records = {{1, 10, 8}, {2, 20, 8}, {3, 30, 8}};
+    const auto compacted = cr::CompactLastWins(records, key_fn, size_fn, limits);
+    CHECK_EQ(compacted.dropped_over_cap, 1u);
+    CHECK_EQ(compacted.records.size(), 2u);
+    CHECK_EQ(compacted.records[0].key, uint64_t{2});
+    CHECK_EQ(compacted.records[1].key, uint64_t{3});
+  }
+
+  // Hard file-byte cap: drop oldest until the survivors fit.
+  {
+    const cr::CompactionLimits limits{20, 1024, 1024};
+    const std::vector<Record> records = {{1, 10, 8}, {2, 20, 8}, {3, 30, 8}};
+    const auto compacted = cr::CompactLastWins(records, key_fn, size_fn, limits);
+    CHECK_EQ(compacted.dropped_over_cap, 1u);
+    CHECK_EQ(compacted.records.size(), 2u);
+    CHECK_EQ(compacted.records[0].key, uint64_t{2});
+  }
+
+  // No duplicates and within caps: identity compaction.
+  {
+    const std::vector<Record> records = {{1, 10, 8}, {2, 20, 8}};
+    const auto compacted = cr::CompactLastWins(records, key_fn, size_fn, generous);
+    CHECK_EQ(compacted.dropped_duplicates, 0u);
+    CHECK_EQ(compacted.dropped_oversized, 0u);
+    CHECK_EQ(compacted.dropped_over_cap, 0u);
+    CHECK_EQ(compacted.records.size(), 2u);
+    CHECK_EQ(compacted.records[0].tag, 10u);
+    CHECK_EQ(compacted.records[1].tag, 20u);
+  }
+
+  // Empty input stays empty.
+  {
+    const auto compacted =
+        cr::CompactLastWins(std::vector<Record>{}, key_fn, size_fn, generous);
+    CHECK(compacted.records.empty());
+    CHECK_EQ(compacted.dropped_duplicates, 0u);
+  }
+
+  // Pair keys (the `.vkspv` ucode+modification shape): dedup must work
+  // without std::hash<std::pair>.
+  {
+    const std::vector<Record> records = {{1, 10, 8}, {2, 20, 8}, {1, 11, 8}};
+    const auto compacted = cr::CompactLastWins(
+        records,
+        [](const Record& record) {
+          return std::make_pair(record.key, uint64_t{record.tag % 2u});
+        },
+        size_fn, generous);
+    CHECK_EQ(compacted.dropped_duplicates, 0u);  // (1,0) vs (1,1) differ.
+    CHECK_EQ(compacted.records.size(), 3u);
+
+    const auto deduped = cr::CompactLastWins(
+        records,
+        [](const Record& record) { return std::make_pair(record.key, uint64_t{7}); },
+        size_fn, generous);
+    CHECK_EQ(deduped.dropped_duplicates, 1u);
+    CHECK_EQ(deduped.records.size(), 2u);
+    CHECK_EQ(deduped.records[1].tag, 11u);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -2865,6 +3171,8 @@ int main() {
   TestPerformanceHintFrameWorkHelpers();
   TestPipelineSkipPolicy();
   TestTextureEvictionBudget();
+  TestCacheRecoverySafeStart();
+  TestCacheRecoveryCompaction();
 
   std::printf("%d passed, %d failed\n", g_passed, g_failed);
   return g_failed == 0 ? 0 : 1;

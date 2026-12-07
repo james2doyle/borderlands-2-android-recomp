@@ -518,6 +518,22 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   `[pipeline-worker-nice] pipeline creation workers niced to 10`, clean
   `MAIN MENU`, 0 `FATAL`/`DEVICE_LOST`). Defaults preserve legacy behavior.
 
+## 52 Cache compaction and safe-start recovery
+
+- `52-vulkan-cache-compaction-safe-start.patch` — implements Phase 2.7
+  (`vulkan_cache_safe_start=true`, `vulkan_cache_compact_on_startup=false`,
+  init-only) via rex-free `cache_recovery.h`: writes `.startup_pending` before
+  cache load, marks `.startup_ok` and snapshots `.old` rollbacks after 30
+  presented frames (`NotePresentedFrame()`), quarantines suspect cache files
+  and restores `.old` rollbacks if the previous launch died before the
+  milestone, and supports last-valid-record dedup/compaction for `.vkspv` and
+  `.vk.xpso`. Offline tests in `tests/tier_a_tests.cpp`: `6249 passed, 0
+  failed`. Verified on `30c1f958`: compaction (`borderlands_104.log`: `236`
+  SPIR-V records kept, 4 `.old` snapshots refreshed) and simulated crash
+  recovery (`borderlands_106.log`: quarantined 4 suspect files, restored 4 from
+  `.old` rollback with 0 errors, `.vkspv_load_ms=22.10`, reached 30-frame
+  milestone, clean `MAIN MENU`).
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the

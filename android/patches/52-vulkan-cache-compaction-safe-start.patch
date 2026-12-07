@@ -1,0 +1,929 @@
+diff -ruN a/include/rex/graphics/vulkan/cache_recovery.h b/include/rex/graphics/vulkan/cache_recovery.h
+--- a/include/rex/graphics/vulkan/cache_recovery.h	1969-12-31 16:00:00.000000000 -0800
++++ b/include/rex/graphics/vulkan/cache_recovery.h	2026-12-07 11:55:27.614031891 -0700
+@@ -0,0 +1,491 @@
++#pragma once
++// rex-free cache safe-start recovery and compaction policy (Phase 2.7).
++//
++// The Vulkan pipeline cache persists three append-only files in the
++// shareable shader storage directory (`.vk.xpso` pipeline descriptions,
++// `.xsh` guest shader ucode, `.vkspv` translated SPIR-V) plus the
++// device-wide driver cache (`.vkpipeline_cache`). A process that dies
++// mid-append can leave a torn tail; the loaders already truncate to the
++// last valid record or quarantine a whole corrupt file, but a file that
++// is structurally valid yet semantically poisonous (e.g. SPIR-V that
++// crashes the driver as soon as it is consumed) survives every launch
++// and crashes again.
++//
++// Safe-start recovery breaks that loop with a startup marker pair in the
++// cache directory:
++//   - `.startup_pending` is written atomically when cache loading begins.
++//   - `.startup_ok` replaces it only after a verified milestone (N
++//     presented guest frames) completes in `NotePresentedFrame`.
++// On the next launch a still-present `.startup_pending` therefore means
++// the previous process died before the milestone. Only the suspect cache
++// files are quarantined (renamed to `<file>.quarantine[.N]`), and when a
++// prior known-good `<file>.old` snapshot exists it is restored instead of
++// starting completely cold. `.old` is copied, not moved, so repeated
++// crashes keep restoring the same known-good snapshot. Snapshots are
++// refreshed when a cache file is replaced (compaction rewrites and the
++// driver cache's atomic save already rotate `.old`) and asynchronously
++// by the storage writer thread once the milestone proves the current
++// files good.
++//
++// Upgrade safety: a directory with neither marker is a first launch (or a
++// pre-marker cache from an older build). Nothing is quarantined then -
++// the existing caches are kept and a pending marker is written for the
++// next launch.
++//
++// This header is deliberately free of ReXGlue/Vulkan types (standard
++// library only, like `ui/vulkan/pipeline_cache_storage.h`) so the state
++// machine, the milestone tracker and the record compaction can be unit
++// tested offline in `tests/tier_a_tests.cpp`. The filesystem helpers are
++// thin wrappers over std::filesystem; all policy decisions are in the
++// pure `PlanStartupRecovery` / `CompactLastWins` functions.
++//
++// `.xsh` note: guest shaders are keyed by their ucode content hash, so
++// duplicate records in the file are byte-identical and the loader's
++// keep-first in-memory dedup plus torn-tail truncation already bounds
++// the damage; this phase does not rewrite `.xsh`. `.vk.xpso` (keyed by
++// description hash, likewise content-identical duplicates) and `.vkspv`
++// (keyed by ucode+modification, fingerprint-guarded) get file-level
++// compaction rewrites behind `vulkan_cache_compact_on_startup`.
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <filesystem>
++#include <fstream>
++#include <set>
++#include <string>
++#include <string_view>
++#include <system_error>
++#include <type_traits>
++#include <utility>
++#include <vector>
++
++namespace rex::graphics::vulkan::cache_recovery {
++
++inline constexpr const char* kStartupPendingFilename = ".startup_pending";
++inline constexpr const char* kStartupOkFilename = ".startup_ok";
++inline constexpr const char* kOldSuffix = ".old";
++inline constexpr const char* kTmpSuffix = ".tmp";
++inline constexpr const char* kQuarantineSuffix = ".quarantine";
++// Presented guest frames required before a run counts as startup-safe.
++// Thirty frames is ~1-2 s of intro/movie playback: long enough to prove
++// the loaded caches survived real pipeline use, short enough that a
++// crash-looping cache is quarantined on the very next launch.
++inline constexpr uint32_t kStartupMilestoneFrames = 30;
++
++inline std::filesystem::path OldPathFor(const std::filesystem::path& file) {
++  std::filesystem::path path = file;
++  path += kOldSuffix;
++  return path;
++}
++
++inline std::filesystem::path TmpPathFor(const std::filesystem::path& file) {
++  std::filesystem::path path = file;
++  path += kTmpSuffix;
++  return path;
++}
++
++// First free `<file>.quarantine[.N]` name (N from 1), probing existence.
++inline std::filesystem::path FreeQuarantinePathFor(const std::filesystem::path& file) {
++  for (size_t i = 0; i < 100; ++i) {
++    std::filesystem::path candidate = file;
++    candidate += kQuarantineSuffix;
++    if (i) {
++      candidate += "." + std::to_string(i);
++    }
++    std::error_code ec;
++    if (!std::filesystem::exists(candidate, ec)) {
++      return candidate;
++    }
++  }
++  return {};
++}
++
++// True for the cache files safe-start recovery treats as suspect. The
++// `.old` known-good snapshots and `.tmp` scratch files are never suspect.
++inline bool IsSuspectCacheFilename(const std::filesystem::path& file) {
++  const std::string name = file.filename().string();
++  auto ends_with = [&name](std::string_view suffix) {
++    return name.size() >= suffix.size() &&
++           name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
++  };
++  return ends_with(".vkspv") || ends_with(".xsh") || ends_with(".vk.xpso") ||
++         ends_with(".vkpipeline_cache");
++}
++
++inline bool FileExists(const std::filesystem::path& path) {
++  std::error_code ec;
++  return std::filesystem::exists(path, ec) && !ec;
++}
++
++// ---------------------------------------------------------------------------
++// Startup marker state machine (pure decisions)
++// ---------------------------------------------------------------------------
++
++struct StartupObservation {
++  bool pending_present = false;
++  bool ok_present = false;
++};
++
++inline StartupObservation ObserveStartupMarkers(const std::filesystem::path& directory) {
++  StartupObservation observation;
++  observation.pending_present = FileExists(directory / kStartupPendingFilename);
++  observation.ok_present = FileExists(directory / kStartupOkFilename);
++  return observation;
++}
++
++enum class StartupDecisionKind {
++  // No pending marker: the previous run finished cleanly (or there was
++  // none). Keep every cache file as-is.
++  kCleanLaunch,
++  // Neither marker: first launch in this directory (or a pre-marker
++  // cache). Keep every cache file as-is; do not quarantine legacy data.
++  kFirstLaunch,
++  // Pending marker survived: the previous process died before the
++  // milestone. Recover per suspect file (see PlanStartupRecovery).
++  kPreviousRunDied,
++};
++
++struct StartupDecision {
++  StartupDecisionKind kind = StartupDecisionKind::kFirstLaunch;
++  bool previous_run_crashed = false;
++};
++
++inline StartupDecision DecideStartupRecovery(const StartupObservation& observation) {
++  if (observation.pending_present) {
++    // Pending always wins, even if an ok marker also exists: the pending
++    // file is removed first when the milestone is marked, so a pending
++    // marker can only outlive a run that never reached the milestone
++    // (or died while marking it, which is treated conservatively).
++    return {StartupDecisionKind::kPreviousRunDied, true};
++  }
++  if (observation.ok_present) {
++    return {StartupDecisionKind::kCleanLaunch, false};
++  }
++  return {StartupDecisionKind::kFirstLaunch, false};
++}
++
++// One suspect cache file as observed before planning. `old_exists` means
++// a known-good `<file>.old` snapshot is available for rollback.
++struct SuspectCacheFile {
++  std::filesystem::path file;
++  bool exists = false;
++  bool old_exists = false;
++};
++
++enum class CacheFileRecoveryKind {
++  kKeep,               // Leave the file untouched.
++  kRestoreOld,         // Quarantine the suspect file, restore `.old` over it.
++  kQuarantineColdStart,  // Quarantine the suspect file; start this cache cold.
++};
++
++struct CacheFileRecovery {
++  CacheFileRecoveryKind kind = CacheFileRecoveryKind::kKeep;
++  std::filesystem::path file;
++  std::filesystem::path old_file;
++  std::filesystem::path quarantine_file;
++};
++
++struct RecoveryPlan {
++  bool previous_run_crashed = false;
++  std::vector<CacheFileRecovery> files;
++  // Set when the crashed run's pending marker must be removed before the
++  // new run writes its own. Executed by ExecuteRecoveryPlan.
++  std::filesystem::path pending_marker_to_clear;
++};
++
++// Pure planning: same observation + suspects always yields the same plan.
++inline RecoveryPlan PlanStartupRecovery(const std::filesystem::path& directory,
++                                        const StartupObservation& observation,
++                                        const std::vector<SuspectCacheFile>& suspects) {
++  RecoveryPlan plan;
++  const StartupDecision decision = DecideStartupRecovery(observation);
++  plan.previous_run_crashed = decision.previous_run_crashed;
++  if (decision.previous_run_crashed) {
++    plan.pending_marker_to_clear = directory / kStartupPendingFilename;
++  }
++  plan.files.reserve(suspects.size());
++  for (const SuspectCacheFile& suspect : suspects) {
++    CacheFileRecovery recovery;
++    recovery.file = suspect.file;
++    recovery.old_file = OldPathFor(suspect.file);
++    if (decision.previous_run_crashed && suspect.old_exists) {
++      recovery.kind = CacheFileRecoveryKind::kRestoreOld;
++      if (suspect.exists) {
++        recovery.quarantine_file = FreeQuarantinePathFor(suspect.file);
++      }
++    } else if (decision.previous_run_crashed && suspect.exists) {
++      recovery.kind = CacheFileRecoveryKind::kQuarantineColdStart;
++      recovery.quarantine_file = FreeQuarantinePathFor(suspect.file);
++    } else {
++      recovery.kind = CacheFileRecoveryKind::kKeep;
++    }
++    plan.files.push_back(std::move(recovery));
++  }
++  return plan;
++}
++
++// Counts presented frames after cache loading began and reports the
++// milestone exactly once. Not thread-safe by design: Begin is called from
++// storage initialization and NotePresentedFrame from the command
++// processor thread's swap path, with no overlapping callers.
++class StartupMilestoneTracker {
++ public:
++  StartupMilestoneTracker() = default;
++  explicit StartupMilestoneTracker(uint32_t milestone_frames)
++      : milestone_frames_(milestone_frames ? milestone_frames : 1) {}
++
++  void Begin(bool pending_marker_written) {
++    pending_written_ = pending_marker_written;
++    complete_ = false;
++    presented_frames_ = 0;
++  }
++
++  // Returns true exactly once: on the presented frame that reaches the
++  // milestone while a pending marker is outstanding.
++  bool NotePresentedFrame() {
++    if (complete_ || !pending_written_) {
++      return false;
++    }
++    if (++presented_frames_ >= milestone_frames_) {
++      complete_ = true;
++      return true;
++    }
++    return false;
++  }
++
++  bool complete() const { return complete_; }
++  bool pending_written() const { return pending_written_; }
++  uint32_t presented_frames() const { return presented_frames_; }
++  uint32_t milestone_frames() const { return milestone_frames_; }
++
++ private:
++  uint32_t milestone_frames_ = kStartupMilestoneFrames;
++  uint32_t presented_frames_ = 0;
++  bool pending_written_ = false;
++  bool complete_ = false;
++};
++
++// ---------------------------------------------------------------------------
++// Filesystem executors (thin std::filesystem wrappers)
++// ---------------------------------------------------------------------------
++
++inline bool WriteFileAtomically(const std::filesystem::path& path, std::string_view contents) {
++  const std::filesystem::path temporary = TmpPathFor(path);
++  {
++    std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
++    if (!stream) {
++      return false;
++    }
++    stream.write(contents.data(), static_cast<std::streamsize>(contents.size()));
++    stream.flush();
++    if (!stream) {
++      stream.close();
++      std::error_code ec;
++      std::filesystem::remove(temporary, ec);
++      return false;
++    }
++  }
++  std::error_code ec;
++  std::filesystem::rename(temporary, path, ec);
++  if (ec) {
++    std::filesystem::remove(temporary, ec);
++    return false;
++  }
++  return true;
++}
++
++// Copy `source` over `destination` via `<destination>.tmp` + rename, so a
++// failure leaves any existing destination untouched. The source is kept.
++inline bool CopyFileAtomically(const std::filesystem::path& source,
++                               const std::filesystem::path& destination) {
++  std::ifstream input(source, std::ios::binary);
++  if (!input) {
++    return false;
++  }
++  const std::filesystem::path temporary = TmpPathFor(destination);
++  {
++    std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
++    if (!output) {
++      return false;
++    }
++    std::array<char, 64 * 1024> buffer;
++    while (input) {
++      input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
++      const std::streamsize read_count = input.gcount();
++      if (read_count > 0) {
++        output.write(buffer.data(), read_count);
++      }
++    }
++    output.flush();
++    if (!output) {
++      output.close();
++      std::error_code ec;
++      std::filesystem::remove(temporary, ec);
++      return false;
++    }
++  }
++  std::error_code ec;
++  std::filesystem::rename(temporary, destination, ec);
++  if (ec) {
++    std::filesystem::remove(temporary, ec);
++    return false;
++  }
++  return true;
++}
++
++// Snapshot the current cache file as its known-good `<file>.old` rollback.
++// No-op (false) when the file does not exist.
++inline bool SnapshotOldFor(const std::filesystem::path& file) {
++  if (!FileExists(file)) {
++    return false;
++  }
++  return CopyFileAtomically(file, OldPathFor(file));
++}
++
++inline bool WriteStartupPending(const std::filesystem::path& directory) {
++  return WriteFileAtomically(directory / kStartupPendingFilename, "pending\n");
++}
++
++// Mark the milestone: remove the pending marker first, then write the ok
++// marker atomically. A crash between the two leaves neither marker, which
++// the next launch reads as a clean first launch - correct, because the
++// milestone was reached; the destructive case (pending surviving) only
++// happens when the run died before marking.
++inline bool MarkStartupComplete(const std::filesystem::path& directory) {
++  std::error_code ec;
++  std::filesystem::remove(directory / kStartupPendingFilename, ec);
++  return WriteFileAtomically(directory / kStartupOkFilename, "ok\n");
++}
++
++struct RecoveryExecution {
++  size_t quarantined = 0;
++  size_t restored = 0;
++  size_t errors = 0;
++};
++
++// Apply a plan built by PlanStartupRecovery (recompute quarantine names
++// when the planned target is empty/taken). `.old` snapshots are copied
++// over the destination, never moved, so a repeated crash restores the
++// same known-good file again.
++inline RecoveryExecution ExecuteRecoveryPlan(const RecoveryPlan& plan) {
++  RecoveryExecution execution;
++  for (const CacheFileRecovery& recovery : plan.files) {
++    switch (recovery.kind) {
++      case CacheFileRecoveryKind::kKeep:
++        break;
++      case CacheFileRecoveryKind::kQuarantineColdStart: {
++        std::filesystem::path target = recovery.quarantine_file;
++        if (target.empty() || FileExists(target)) {
++          target = FreeQuarantinePathFor(recovery.file);
++        }
++        std::error_code ec;
++        std::filesystem::rename(recovery.file, target, ec);
++        if (!target.empty() && !ec) {
++          ++execution.quarantined;
++        } else {
++          ++execution.errors;
++        }
++        break;
++      }
++      case CacheFileRecoveryKind::kRestoreOld: {
++        if (FileExists(recovery.file)) {
++          std::filesystem::path target = recovery.quarantine_file;
++          if (target.empty() || FileExists(target)) {
++            target = FreeQuarantinePathFor(recovery.file);
++          }
++          std::error_code ec;
++          std::filesystem::rename(recovery.file, target, ec);
++          if (!target.empty() && !ec) {
++            ++execution.quarantined;
++          } else {
++            ++execution.errors;
++            break;
++          }
++        }
++        if (CopyFileAtomically(recovery.old_file, recovery.file)) {
++          ++execution.restored;
++        } else {
++          ++execution.errors;
++        }
++        break;
++      }
++    }
++  }
++  if (!plan.pending_marker_to_clear.empty()) {
++    std::error_code ec;
++    std::filesystem::remove(plan.pending_marker_to_clear, ec);
++  }
++  return execution;
++}
++
++// ---------------------------------------------------------------------------
++// Append-only record compaction (pure)
++// ---------------------------------------------------------------------------
++
++// Hard caps mirroring the Phase 2.1 `CacheFileLimits` defaults; callers
++// pass the format-specific caps (e.g. the `.vkspv` record/file limits).
++struct CompactionLimits {
++  size_t max_file_bytes = 64 * 1024 * 1024;
++  size_t max_record_bytes = 4 * 1024 * 1024;
++  size_t max_record_count = 1024 * 1024;
++};
++
++template <typename Record>
++struct CompactionResult {
++  std::vector<Record> records;
++  size_t dropped_duplicates = 0;
++  size_t dropped_oversized = 0;
++  size_t dropped_over_cap = 0;
++};
++
++// Keep the last valid record per key, in the order of those last
++// occurrences. A record larger than `max_record_bytes` is invalid and
++// never kept - and does not shadow an earlier valid record with the same
++// key ("last valid record" wins). If the survivors still exceed the
++// count/byte caps, the oldest survivors are dropped first.
++template <typename Record, typename KeyFn, typename SizeFn>
++CompactionResult<Record> CompactLastWins(const std::vector<Record>& records, KeyFn key_fn,
++                                         SizeFn size_fn, const CompactionLimits& limits) {
++  CompactionResult<Record> result;
++  // std::set (not unordered_set): keys only need operator<, which pair
++  // keys such as the `.vkspv` (ucode, modification) key satisfy on every
++  // standard library - std::hash<std::pair> is not universally available.
++  std::set<std::invoke_result_t<KeyFn&, const Record&>> seen;
++  std::vector<Record> reversed;
++  reversed.reserve(records.size());
++  for (auto it = records.rbegin(); it != records.rend(); ++it) {
++    const size_t record_bytes = size_fn(*it);
++    if (record_bytes > limits.max_record_bytes) {
++      ++result.dropped_oversized;
++      continue;
++    }
++    if (!seen.insert(key_fn(*it)).second) {
++      ++result.dropped_duplicates;
++      continue;
++    }
++    reversed.push_back(*it);
++  }
++  std::reverse(reversed.begin(), reversed.end());
++  result.records = std::move(reversed);
++
++  size_t total_bytes = 0;
++  for (const Record& record : result.records) {
++    total_bytes += size_fn(record);
++  }
++  size_t drop_from_front = 0;
++  while (!result.records.empty() && drop_from_front < result.records.size() &&
++         (result.records.size() - drop_from_front > limits.max_record_count ||
++          total_bytes > limits.max_file_bytes)) {
++    total_bytes -= size_fn(result.records[drop_from_front]);
++    ++drop_from_front;
++  }
++  if (drop_from_front) {
++    result.dropped_over_cap = drop_from_front;
++    result.records.erase(result.records.begin(),
++                         result.records.begin() + static_cast<std::ptrdiff_t>(drop_from_front));
++  }
++  return result;
++}
++
++}  // namespace rex::graphics::vulkan::cache_recovery
+diff -ruN a/include/rex/graphics/vulkan/pipeline_cache.h b/include/rex/graphics/vulkan/pipeline_cache.h
+--- a/include/rex/graphics/vulkan/pipeline_cache.h	2026-12-07 11:55:27.612118215 -0700
++++ b/include/rex/graphics/vulkan/pipeline_cache.h	2026-12-07 11:55:27.613984913 -0700
+@@ -35,6 +35,7 @@
+ #include <rex/graphics/primitive_processor.h>
+ #include <rex/graphics/register_file.h>
+ #include <rex/graphics/registers.h>
++#include <rex/graphics/vulkan/cache_recovery.h>
+ #include <rex/graphics/vulkan/pipeline_admission.h>
+ #include <rex/graphics/vulkan/render_target_cache.h>
+ #include <rex/graphics/vulkan/shader.h>
+@@ -105,6 +106,11 @@
+       bool* pending_out = nullptr, bool memexport_writes_possible = false);
+   bool IsCreatingPipelines() const;
+   void NoteHeldFrame();
++  // Phase 2.7: called from the command processor after a guest swap
++  // reached the presenter. Marks cache startup complete (and requests a
++  // known-good `.old` snapshot on the storage writer) once the
++  // presented-frame milestone is reached; a no-op otherwise.
++  void NotePresentedFrame();
+   void NoteTranslatedShader();
+   void LogNeverBlocksCounters();
+   void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,
+@@ -496,6 +502,18 @@
+   uint64_t spirv_cache_file_hash_ = 0;
+   std::map<std::pair<uint64_t, uint64_t>, borderlands::spirv_cache::Entry> spirv_cache_;
+ 
++  // Phase 2.7 safe-start recovery state for the currently open storage:
++  // the shareable cache directory, the suspect cache file paths, the
++  // presented-frame milestone tracker, and the storage-writer request to
++  // refresh `.old` known-good snapshots after the milestone.
++  std::filesystem::path cache_recovery_dir_;
++  std::filesystem::path pipeline_storage_file_path_;
++  std::filesystem::path shader_storage_file_path_;
++  std::filesystem::path spirv_cache_file_path_;
++  cache_recovery::StartupMilestoneTracker cache_startup_tracker_;
++  bool cache_safe_start_enabled_ = false;
++  std::atomic<bool> cache_old_snapshot_requested_{false};
++
+   // Device-wide Vulkan pipeline cache (.vkpipeline_cache). Loaded from disk at
+   // storage initialization and saved through the storage writer thread when a
+   // new pipeline is compiled.
+@@ -508,6 +526,9 @@
+   std::deque<PipelineCacheSave> pipeline_cache_save_queue_;
+   void RequestPipelineCacheSave(std::filesystem::path path, std::vector<uint8_t> data);
+   void WritePipelineCacheFile(const PipelineCacheSave& save);
++  // Phase 2.7: snapshot the current cache files as `.old` rollbacks.
++  // Runs on the storage writer thread (the only writer of these files).
++  void SnapshotCacheFilesAsOld();
+ 
+   // Pipeline storage output stream, for preload in the next emulator runs.
+   FILE* pipeline_storage_file_ = nullptr;
+diff -ruN a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+--- a/src/graphics/vulkan/command_processor.cpp	2026-12-07 11:55:27.613057966 -0700
++++ b/src/graphics/vulkan/command_processor.cpp	2026-12-07 11:55:27.615090805 -0700
+@@ -3274,7 +3274,7 @@
+ 
+   uint64_t refreshed_sequence = 0;
+   bool capture_saved = false;
+-  presenter->RefreshGuestOutput(
++  const bool presented_to_presenter = presenter->RefreshGuestOutput(
+       guest_output_width, guest_output_height, display_width, display_height,
+       [this, guest_output_width, guest_output_height, frontbuffer_format, swap_texture_view,
+        swap_post_effect,
+@@ -3830,6 +3830,10 @@
+       REXGPU_WARN("[PROBE][m42] readback submission failed seq={}", sequence);
+     }
+   }
++  if (presented_to_presenter) {
++    // Phase 2.7 safe-start milestone: a guest swap reached the presenter.
++    pipeline_cache_->NotePresentedFrame();
++  }
+ }
+ 
+ bool VulkanCommandProcessor::PushBufferMemoryBarrier(
+diff -ruN a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
+--- a/src/graphics/vulkan/pipeline_cache.cpp	2026-12-07 11:55:27.612912513 -0700
++++ b/src/graphics/vulkan/pipeline_cache.cpp	2026-12-07 11:55:27.614861255 -0700
+@@ -45,6 +45,7 @@
+ #include <rex/graphics/registers.h>
+ #include <rex/graphics/util/draw.h>
+ #include <rex/graphics/vulkan/cache_file.h>
++#include <rex/graphics/vulkan/cache_recovery.h>
+ #include <rex/graphics/vulkan/command_processor.h>
+ #include <rex/core/performance_baseline.h>
+ #include <rex/graphics/vulkan/pipeline_cache.h>
+@@ -99,6 +100,19 @@
+                      "Enforce hard pipeline/shader cache file and record limits with quarantine")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+ 
++REXCVAR_DEFINE_BOOL(vulkan_cache_safe_start, true, "GPU/Vulkan",
++                    "Phase 2.7 safe-start recovery: write .startup_pending while the shader caches "
++                    "load and .startup_ok after a presented-frame milestone; if the previous run "
++                    "died before the milestone, quarantine the suspect .vkspv/.xsh/.vk.xpso/driver "
++                    "caches and restore the prior known-good .old snapshot when one exists")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++
++REXCVAR_DEFINE_BOOL(vulkan_cache_compact_on_startup, false, "GPU/Vulkan",
++                    "Phase 2.7 cache compaction: deduplicate .vkspv and .vk.xpso records on startup "
++                    "(last valid record per key, Phase 2.1 hard caps enforced) via atomic rewrite "
++                    "preserving the previous file as .old")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++
+ REXCVAR_DEFINE_BOOL(vulkan_pipeline_cache, true, "GPU/Vulkan",
+                     "Create and persist a device-wide Vulkan pipeline cache")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+@@ -585,15 +599,61 @@
+   bool edram_fragment_shader_interlock =
+       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
+ 
++  pipeline_storage_file_path_ =
++      shader_storage_shareable_root /
++      fmt::format("{:08X}.{}.vk.xpso", title_id, edram_fragment_shader_interlock ? "fsi" : "fbo");
++  shader_storage_file_path_ = shader_storage_shareable_root / fmt::format("{:08X}.xsh", title_id);
++  spirv_cache_file_path_ =
++      shader_storage_shareable_root / fmt::format("{:08X}.vkspv", title_id);
++  cache_recovery_dir_ = shader_storage_shareable_root;
++
++  // Phase 2.7 safe-start recovery, before any cache file is opened: a
++  // surviving `.startup_pending` means the previous process died before
++  // the presented-frame milestone, so quarantine only the suspect cache
++  // files and restore each one's known-good `.old` snapshot when present
++  // (cold start for that file otherwise). A clean first launch (neither
++  // marker, e.g. a legacy pre-marker cache) quarantines nothing. Policy
++  // lives in cache_recovery.h; this only gathers evidence and executes.
++  cache_safe_start_enabled_ = REXCVAR_GET(vulkan_cache_safe_start);
++  cache_startup_tracker_ = cache_recovery::StartupMilestoneTracker();
++  if (cache_safe_start_enabled_) {
++    std::vector<cache_recovery::SuspectCacheFile> suspects;
++    auto add_suspect = [&suspects](const std::filesystem::path& file) {
++      if (!file.empty()) {
++        suspects.push_back({file, cache_recovery::FileExists(file),
++                            cache_recovery::FileExists(cache_recovery::OldPathFor(file))});
++      }
++    };
++    add_suspect(pipeline_storage_file_path_);
++    add_suspect(shader_storage_file_path_);
++    add_suspect(spirv_cache_file_path_);
++    add_suspect(pipeline_cache_save_path_);
++    const auto recovery_plan = cache_recovery::PlanStartupRecovery(
++        cache_recovery_dir_, cache_recovery::ObserveStartupMarkers(cache_recovery_dir_),
++        suspects);
++    if (recovery_plan.previous_run_crashed) {
++      const auto execution = cache_recovery::ExecuteRecoveryPlan(recovery_plan);
++      REXGPU_WARN(
++          "VulkanPipelineCache: previous run died before the startup milestone; quarantined {} "
++          "suspect cache file(s), restored {} from .old rollback, {} error(s)",
++          execution.quarantined, execution.restored, execution.errors);
++    }
++    const bool pending_written = cache_recovery::WriteStartupPending(cache_recovery_dir_);
++    if (!pending_written) {
++      REXGPU_WARN(
++          "VulkanPipelineCache: failed to write the cache startup pending marker; safe-start "
++          "recovery is disabled for this run");
++    }
++    cache_startup_tracker_.Begin(pending_written);
++  }
++
+   // Initialize the pipeline storage stream - read pipeline descriptions and
+   // collect used shader modifications to translate.
+   const auto pipeline_storage_load_start = std::chrono::steady_clock::now();
+   std::vector<PipelineStoredDescription> pipeline_stored_descriptions;
+   // <Shader hash, modification bits>.
+   std::set<std::pair<uint64_t, uint64_t>> shader_translations_needed;
+-  auto pipeline_storage_file_path =
+-      shader_storage_shareable_root /
+-      fmt::format("{:08X}.{}.vk.xpso", title_id, edram_fragment_shader_interlock ? "fsi" : "fbo");
++  auto pipeline_storage_file_path = pipeline_storage_file_path_;
+   pipeline_storage_file_ = rex::filesystem::OpenFile(pipeline_storage_file_path, "a+b");
+   if (!pipeline_storage_file_) {
+     REXGPU_ERROR(
+@@ -719,14 +779,80 @@
+     }
+   }
+ 
++  // Phase 2.7 startup compaction (opt-in): collapse duplicate pipeline
++  // descriptions (identical description bytes appended by separate
++  // sessions) to the last record per description hash, enforcing the
++  // Phase 2.1 hard caps. The tail truncation after preload assumes the
++  // in-memory vector matches the file, so the file is rewritten via
++  // `.tmp` + rename - preserving the previous file as `.old` - only
++  // when a record was actually dropped, and the in-memory list is
++  // replaced only after the rewrite succeeds. Any failure reopens the
++  // original file and keeps the original list.
++  if (REXCVAR_GET(vulkan_cache_compact_on_startup) && pipeline_storage_file_ &&
++      !pipeline_stored_descriptions.empty()) {
++    cache_recovery::CompactionLimits compact_limits;
++    compact_limits.max_record_bytes = sizeof(PipelineStoredDescription);
++    auto compacted = cache_recovery::CompactLastWins(
++        pipeline_stored_descriptions,
++        [](const PipelineStoredDescription& record) { return record.description_hash; },
++        [](const PipelineStoredDescription&) { return sizeof(PipelineStoredDescription); },
++        compact_limits);
++    if (compacted.dropped_duplicates || compacted.dropped_over_cap) {
++      fclose(pipeline_storage_file_);
++      pipeline_storage_file_ = nullptr;
++      bool rewritten = false;
++      if (cache_recovery::SnapshotOldFor(pipeline_storage_file_path)) {
++        const auto tmp_path = cache_recovery::TmpPathFor(pipeline_storage_file_path);
++        FILE* tmp_file = rex::filesystem::OpenFile(tmp_path, "w+b");
++        if (tmp_file) {
++          bool write_ok =
++              fwrite(&pipeline_storage_file_header, sizeof(pipeline_storage_file_header), 1,
++                     tmp_file) == 1;
++          for (const PipelineStoredDescription& record : compacted.records) {
++            write_ok = write_ok &&
++                       fwrite(&record, sizeof(record), 1, tmp_file) == 1;
++          }
++          write_ok = write_ok && fflush(tmp_file) == 0;
++          fclose(tmp_file);
++          if (write_ok) {
++            std::error_code rename_ec;
++            std::filesystem::rename(tmp_path, pipeline_storage_file_path, rename_ec);
++            rewritten = !rename_ec;
++          }
++          if (!rewritten) {
++            std::error_code remove_ec;
++            std::filesystem::remove(tmp_path, remove_ec);
++          }
++        }
++      }
++      pipeline_storage_file_ = rex::filesystem::OpenFile(pipeline_storage_file_path, "a+b");
++      if (!pipeline_storage_file_) {
++        REXGPU_ERROR("VulkanPipelineCache: Failed to reopen pipeline storage after compaction");
++        return;
++      }
++      rex::filesystem::Seek(pipeline_storage_file_, 0, SEEK_END);
++      if (rewritten) {
++        pipeline_stored_descriptions = std::move(compacted.records);
++        REXGPU_INFO(
++            "VulkanPipelineCache: compacted pipeline storage on startup ({} records kept, {} "
++            "duplicates, {} over-cap dropped)",
++            pipeline_stored_descriptions.size(), compacted.dropped_duplicates,
++            compacted.dropped_over_cap);
++      } else {
++        REXGPU_WARN(
++            "VulkanPipelineCache: pipeline storage compaction rewrite failed; keeping the "
++            "original file");
++      }
++    }
++  }
++
+   // Initialize the Xenos shader storage stream.
+   const double pipeline_storage_load_ms = std::chrono::duration<double, std::milli>(
+                                               std::chrono::steady_clock::now() -
+                                               pipeline_storage_load_start)
+                                               .count();
+   const auto shader_storage_load_start = std::chrono::steady_clock::now();
+-  auto shader_storage_file_path =
+-      shader_storage_shareable_root / fmt::format("{:08X}.xsh", title_id);
++  auto shader_storage_file_path = shader_storage_file_path_;
+   shader_storage_file_ = rex::filesystem::OpenFile(shader_storage_file_path, "a+b");
+   if (!shader_storage_file_) {
+     REXGPU_ERROR(
+@@ -872,8 +998,7 @@
+   const double xsh_load_ms = std::chrono::duration<double, std::milli>(
+                                  std::chrono::steady_clock::now() - shader_storage_load_start)
+                                  .count();
+-  const auto spirv_cache_file_path =
+-      shader_storage_shareable_root / fmt::format("{:08X}.vkspv", title_id);
++  const auto spirv_cache_file_path = spirv_cache_file_path_;
+   const std::string spirv_cache_fingerprint_string = fmt::format(
+         "{};empty_fragment_for_no_ps={};loop_watchdog={};loop_watchdog_max_iters={}",
+         shader_translator_->GetCacheFingerprintString(),
+@@ -949,6 +1074,80 @@
+               std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now() - spirv_cache_load_start)
+                   .count());
++          // Phase 2.7 startup compaction (opt-in): rewrite the `.vkspv`
++          // from the deduplicated in-memory entries (last valid record
++          // per ucode+modification key, Phase 2.1 hard caps enforced).
++          // `spirv_cache::Save` is tmp+rename atomic; the previous file
++          // is preserved as `.old` first, and a failed save leaves the
++          // original file (and its header counters) untouched.
++          if (REXCVAR_GET(vulkan_cache_compact_on_startup) && spirv_cache_file_ &&
++              !spirv_cache_.empty()) {
++            std::vector<borderlands::spirv_cache::Entry> entries;
++            entries.reserve(spirv_cache_.size());
++            for (const auto& cached : spirv_cache_) {
++              entries.push_back(cached.second);
++            }
++            cache_recovery::CompactionLimits compact_limits;
++            compact_limits.max_file_bytes =
++                static_cast<size_t>(borderlands::spirv_cache::kMaxFileBytes);
++            compact_limits.max_record_bytes =
++                static_cast<size_t>(borderlands::spirv_cache::kMaxRecordBytes);
++            compact_limits.max_record_count =
++                static_cast<size_t>(borderlands::spirv_cache::kMaxRecords);
++            auto compacted = cache_recovery::CompactLastWins(
++                entries,
++                [](const borderlands::spirv_cache::Entry& entry) {
++                  return std::make_pair(entry.ucode_hash, entry.modification_hash);
++                },
++                [](const borderlands::spirv_cache::Entry& entry) {
++                  return borderlands::spirv_cache::kRecordBytes + entry.texture_bindings.size() +
++                         entry.sampler_bindings.size() +
++                         entry.spirv.size() * sizeof(uint32_t);
++                },
++                compact_limits);
++            borderlands::spirv_cache::Status serialize_status =
++                borderlands::spirv_cache::Status::kOk;
++            const std::vector<uint8_t> serialized = borderlands::spirv_cache::Serialize(
++                compacted.records, spirv_cache_fingerprint_, &serialize_status);
++            if (serialize_status == borderlands::spirv_cache::Status::kOk && !serialized.empty() &&
++                cache_recovery::SnapshotOldFor(spirv_cache_file_path)) {
++              fclose(spirv_cache_file_);
++              spirv_cache_file_ = nullptr;
++              std::string save_error;
++              const auto save_status = borderlands::spirv_cache::Save(
++                  spirv_cache_file_path, compacted.records, spirv_cache_fingerprint_,
++                  &save_error);
++              spirv_cache_file_ = rex::filesystem::OpenFile(spirv_cache_file_path, "r+b");
++              if (save_status == borderlands::spirv_cache::Status::kOk && spirv_cache_file_) {
++                rex::filesystem::Seek(spirv_cache_file_, 0, SEEK_END);
++                spirv_cache_.clear();
++                for (const borderlands::spirv_cache::Entry& entry : compacted.records) {
++                  spirv_cache_.emplace(
++                      std::make_pair(entry.ucode_hash, entry.modification_hash), entry);
++                }
++                spirv_cache_header_written_ = true;
++                spirv_cache_record_count_ = compacted.records.size();
++                spirv_cache_payload_bytes_ =
++                    serialized.size() - borderlands::spirv_cache::kHeaderBytes;
++                spirv_cache_file_hash_ = borderlands::spirv_cache::detail::HashBytes(
++                    serialized.data() + borderlands::spirv_cache::kHeaderBytes,
++                    serialized.size() - borderlands::spirv_cache::kHeaderBytes);
++                REXGPU_INFO(
++                    "VulkanPipelineCache: compacted SPIR-V cache on startup ({} records kept, "
++                    "{} duplicates, {} oversized, {} over-cap dropped)",
++                    compacted.records.size(), compacted.dropped_duplicates,
++                    compacted.dropped_oversized, compacted.dropped_over_cap);
++              } else {
++                REXGPU_WARN(
++                    "VulkanPipelineCache: SPIR-V cache compaction save failed ({}); keeping the "
++                    "existing cache file",
++                    save_error);
++                if (spirv_cache_file_) {
++                  rex::filesystem::Seek(spirv_cache_file_, 0, SEEK_END);
++                }
++              }
++            }
++          }
+         }
+       }
+     }
+@@ -1275,10 +1474,58 @@
+     shader_storage_file_flush_needed_ = false;
+   }
+ 
++  // Phase 2.7: the pending marker is intentionally not cleared here. A
++  // clean shutdown before the milestone is indistinguishable from a
++  // crash on the next launch and recovers the same way (quarantine +
++  // `.old` rollback); only NotePresentedFrame marks startup complete.
++  cache_startup_tracker_ = cache_recovery::StartupMilestoneTracker();
++  cache_safe_start_enabled_ = false;
++  cache_old_snapshot_requested_.store(false, std::memory_order_relaxed);
++  cache_recovery_dir_.clear();
++  pipeline_storage_file_path_.clear();
++  shader_storage_file_path_.clear();
++  spirv_cache_file_path_.clear();
++
+   shader_storage_cache_root_.clear();
+   shader_storage_title_id_ = 0;
+ }
+ 
++void VulkanPipelineCache::NotePresentedFrame() {
++  if (!cache_safe_start_enabled_ || !cache_startup_tracker_.NotePresentedFrame()) {
++    return;
++  }
++  cache_recovery::MarkStartupComplete(cache_recovery_dir_);
++  cache_old_snapshot_requested_.store(true, std::memory_order_release);
++  storage_write_request_cond_.notify_one();
++  REXGPU_INFO(
++      "VulkanPipelineCache: cache startup milestone reached ({} presented frames); marked "
++      "startup complete",
++      cache_startup_tracker_.presented_frames());
++}
++
++void VulkanPipelineCache::SnapshotCacheFilesAsOld() {
++  // Runs on the storage writer thread, the only writer of the three
++  // storage streams: flush stdio buffers first so the snapshot copies
++  // complete records, not a buffered torn tail.
++  if (spirv_cache_file_) {
++    fflush(spirv_cache_file_);
++  }
++  if (shader_storage_file_) {
++    fflush(shader_storage_file_);
++  }
++  if (pipeline_storage_file_) {
++    fflush(pipeline_storage_file_);
++  }
++  const std::filesystem::path files[] = {pipeline_storage_file_path_, shader_storage_file_path_,
++                                         spirv_cache_file_path_, pipeline_cache_save_path_};
++  for (const std::filesystem::path& file : files) {
++    if (!file.empty() && cache_recovery::SnapshotOldFor(file)) {
++      REXGPU_INFO("VulkanPipelineCache: refreshed known-good rollback snapshot {}",
++                  cache_recovery::OldPathFor(file).string());
++    }
++  }
++}
++
+ void VulkanPipelineCache::EndSubmission() {
+   if (never_blocks_admission_) {
+     PublishCompletedPipelines();
+@@ -5096,6 +5343,7 @@
+     bool write_spirv = false;
+     PipelineCacheSave pipeline_cache_save;
+     bool write_pipeline_cache = false;
++    bool snapshot_caches = false;
+     {
+       std::unique_lock<std::mutex> lock(storage_write_request_lock_);
+       if (storage_write_thread_shutdown_ && pipeline_cache_save_queue_.empty()) {
+@@ -5127,12 +5375,20 @@
+         pipeline_cache_save_queue_.pop_front();
+         write_pipeline_cache = true;
+       }
+-      if (!shader && !write_pipeline && !write_spirv && !write_pipeline_cache) {
++      if (cache_old_snapshot_requested_.exchange(false, std::memory_order_acq_rel)) {
++        snapshot_caches = true;
++      }
++      if (!shader && !write_pipeline && !write_spirv && !write_pipeline_cache &&
++          !snapshot_caches) {
+         storage_write_request_cond_.wait(lock);
+         continue;
+       }
+     }
+ 
++    if (snapshot_caches) {
++      SnapshotCacheFilesAsOld();
++    }
++
+     if (shader) {
+       shader_header.ucode_data_hash = shader->ucode_data_hash();
+       shader_header.ucode_dword_count = shader->ucode_dword_count();
