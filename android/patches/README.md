@@ -595,6 +595,18 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   `xma_decoder.cpp` to eliminate ~93% of runtime log volume (~81k lines per
   combat session) and 5 MB log rotations every ~30 s.
 
+## 59 `desenho` GPU bucket breakdown probe
+
+- `59-vulkan-desenho-breakdown-probe.patch` — adds default-off hot-reload CVAR
+  `gpu_desenho_breakdown=false` (paired with `gpu_cronometro=true`) via
+  rex-free `desenho_breakdown.h` (`6504 passed, 0 failed` in
+  `tests/tier_a_tests.cpp`) to split `desenho` into `depth_only`,
+  `scene_color`, `post_2d`, `other`, and `cpu_vs` draws. Verified on Odin3
+  (`3961e6e`, `borderlands_126.log`): looking into distance (`2,200` draws,
+  `37.3 ms` GPU, `desenho=21.6 ms`) = `scene_color 11.0 ms (925)` + `post_2d
+  4.8 ms (31)` + `depth_only 4.5 ms (987)` + `other 1.3 ms (255, cpu_vs=255)`
+  vs. ground/corner (`827` draws, `25.9 ms` GPU, `desenho=12.5 ms`).
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the

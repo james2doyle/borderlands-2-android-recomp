@@ -45,6 +45,7 @@
 #include "rex/graphics/vulkan/atalho_fixed16_eligibility.h"
 #include "rex/graphics/vulkan/cache_recovery.h"
 #include "rex/graphics/vulkan/descriptor_upload_cache.h"
+#include "rex/graphics/vulkan/desenho_breakdown.h"
 #include "rex/graphics/vulkan/pipeline_skip_policy.h"
 #include "rex/graphics/vulkan/rt_extent_align.h"
 #include "rex/graphics/vulkan/stencil_pass_epoch.h"
@@ -113,6 +114,17 @@ std::string ShowVal(rex::graphics::vulkan::PipelineMissingAction action) {
     case rex::graphics::vulkan::PipelineMissingAction::kCompileSynchronously: return "sync";
   }
   return "<unknown missing action>";
+}
+
+std::string ShowVal(rex::graphics::vulkan::DesenhoBucket bucket) {
+  switch (bucket) {
+    case rex::graphics::vulkan::DesenhoBucket::kDepthOnly: return "depth_only";
+    case rex::graphics::vulkan::DesenhoBucket::kSceneColor: return "scene_color";
+    case rex::graphics::vulkan::DesenhoBucket::kPost2d: return "post_2d";
+    case rex::graphics::vulkan::DesenhoBucket::kOther: return "other";
+    case rex::graphics::vulkan::DesenhoBucket::kCount: return "count";
+  }
+  return "<unknown desenho bucket>";
 }
 
 std::string ShowVal(const std::vector<uint8_t>& value) {
@@ -3563,6 +3575,114 @@ void TestCacheRecoveryCompaction() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// gpu_desenho_breakdown bucket classification (desenho_breakdown.h)
+// ---------------------------------------------------------------------------
+
+void TestDesenhoBreakdownClassification() {
+  using namespace rex::graphics::vulkan;
+
+  // Attachment bits mirror RenderPassKey::depth_and_color_used:
+  // bit 0 = depth, bits 1..4 = color 0..3.
+  constexpr uint32_t kDepth = 0b00001u;
+  constexpr uint32_t kColor0 = 0b00010u;
+  constexpr uint32_t kColor1 = 0b00100u;
+
+  auto classify = [](uint32_t used, uint32_t width, uint32_t height,
+                     bool memexport = false, bool cpu_vs = false) {
+    DesenhoClassificationInput input;
+    input.depth_and_color_used = used;
+    input.width = width;
+    input.height = height;
+    input.memexport_writes_possible = memexport;
+    input.cpu_unclipped_vs = cpu_vs;
+    return ClassifyDesenhoBucket(input);
+  };
+
+  // Bucket indices double as array indexes in the command processor.
+  CHECK_EQ(size_t(DesenhoBucket::kDepthOnly), 0u);
+  CHECK_EQ(size_t(DesenhoBucket::kSceneColor), 1u);
+  CHECK_EQ(size_t(DesenhoBucket::kPost2d), 2u);
+  CHECK_EQ(size_t(DesenhoBucket::kOther), 3u);
+  CHECK_EQ(size_t(DesenhoBucket::kCount), 4u);
+  CHECK_EQ(kDesenhoSceneMinPixels, 640u * 360u);
+
+  // Shadow / depth-only: depth attachment, no color, at any extent
+  // (864x864 and 1344x1344 depth tiles, 1280x720 depth prepass).
+  CHECK_EQ(classify(kDepth, 864, 864), DesenhoBucket::kDepthOnly);
+  CHECK_EQ(classify(kDepth, 1344, 1344), DesenhoBucket::kDepthOnly);
+  CHECK_EQ(classify(kDepth, 1280, 720), DesenhoBucket::kDepthOnly);
+  CHECK_EQ(classify(kDepth, 64, 64), DesenhoBucket::kDepthOnly);
+
+  // Main scene color: color + depth above the 640x360 floor.
+  CHECK_EQ(classify(kDepth | kColor0, 1280, 720), DesenhoBucket::kSceneColor);
+  CHECK_EQ(classify(kDepth | kColor0, 1920, 1080), DesenhoBucket::kSceneColor);
+  CHECK_EQ(classify(kDepth | kColor0 | kColor1, 1280, 720), DesenhoBucket::kSceneColor);
+  // Boundary: exactly 640x360 is still a small post target; one pixel
+  // column more crosses into scene territory.
+  CHECK_EQ(classify(kDepth | kColor0, 641, 360), DesenhoBucket::kSceneColor);
+  CHECK_EQ(classify(kDepth | kColor0, 640, 360), DesenhoBucket::kPost2d);
+
+  // Post-process / half-res / bloom: color-only at any size, and
+  // small color + depth targets (640x360, 328x184 chains).
+  CHECK_EQ(classify(kColor0, 1280, 720), DesenhoBucket::kPost2d);
+  CHECK_EQ(classify(kColor0, 640, 360), DesenhoBucket::kPost2d);
+  CHECK_EQ(classify(kColor0, 328, 184), DesenhoBucket::kPost2d);
+  CHECK_EQ(classify(kColor1, 1280, 720), DesenhoBucket::kPost2d);
+  CHECK_EQ(classify(kDepth | kColor0, 328, 184), DesenhoBucket::kPost2d);
+
+  // Other: no attachments, memexport-capable (even on a scene-shaped
+  // pass), and CPU-unclipped draws (even depth-only ones). Memexport
+  // and CPU-unclipped win over every attachment combination.
+  CHECK_EQ(classify(0, 1280, 720), DesenhoBucket::kOther);
+  CHECK_EQ(classify(kDepth | kColor0, 1280, 720, true), DesenhoBucket::kOther);
+  CHECK_EQ(classify(kDepth, 864, 864, true), DesenhoBucket::kOther);
+  CHECK_EQ(classify(kDepth | kColor0, 1280, 720, false, true), DesenhoBucket::kOther);
+  CHECK_EQ(classify(kDepth, 864, 864, false, true), DesenhoBucket::kOther);
+  CHECK_EQ(classify(kColor0, 640, 360, true, true), DesenhoBucket::kOther);
+
+  // Other: unknown target extent (no framebuffer), whatever attaches.
+  CHECK_EQ(classify(kDepth | kColor0, 0, 720), DesenhoBucket::kOther);
+  CHECK_EQ(classify(kDepth | kColor0, 1280, 0), DesenhoBucket::kOther);
+  CHECK_EQ(classify(kDepth, 0, 0), DesenhoBucket::kOther);
+
+  // Pixel math is 64-bit: 65536x65537 pixels wraps below the scene
+  // floor in 32 bits but is a scene-sized target in 64 bits.
+  CHECK_EQ(classify(kDepth | kColor0, 65536, 65537), DesenhoBucket::kSceneColor);
+
+  // Window counters: per-bucket draws, segments, CPU-unclipped draws,
+  // totals, defensive out-of-range bucket, and reset.
+  DesenhoBreakdownCounters counters;
+  CHECK_EQ(counters.total_draws(), 0u);
+  CHECK_EQ(counters.passes, 0u);
+  CHECK_EQ(counters.cpu_vs_draws, 0u);
+  counters.Record(DesenhoBucket::kDepthOnly, false, true);    // segment 1
+  counters.Record(DesenhoBucket::kDepthOnly, false, false);   // same segment
+  counters.Record(DesenhoBucket::kSceneColor, false, true);   // segment 2
+  counters.Record(DesenhoBucket::kSceneColor, false, false);
+  counters.Record(DesenhoBucket::kPost2d, false, true);       // segment 3
+  counters.Record(DesenhoBucket::kOther, true, true);         // segment 4, CPU VS
+  counters.Record(DesenhoBucket::kOther, true, false);        // CPU VS, same segment
+  CHECK_EQ(counters.draws[size_t(DesenhoBucket::kDepthOnly)], 2u);
+  CHECK_EQ(counters.draws[size_t(DesenhoBucket::kSceneColor)], 2u);
+  CHECK_EQ(counters.draws[size_t(DesenhoBucket::kPost2d)], 1u);
+  CHECK_EQ(counters.draws[size_t(DesenhoBucket::kOther)], 2u);
+  CHECK_EQ(counters.total_draws(), 7u);
+  CHECK_EQ(counters.passes, 4u);
+  CHECK_EQ(counters.cpu_vs_draws, 2u);
+  // An out-of-range bucket folds into kOther instead of indexing blindly.
+  counters.Record(static_cast<DesenhoBucket>(99), false, false);
+  CHECK_EQ(counters.draws[size_t(DesenhoBucket::kOther)], 3u);
+  CHECK_EQ(counters.total_draws(), 8u);
+  counters.Reset();
+  CHECK_EQ(counters.total_draws(), 0u);
+  CHECK_EQ(counters.passes, 0u);
+  CHECK_EQ(counters.cpu_vs_draws, 0u);
+  for (const uint64_t bucket_draws : counters.draws) {
+    CHECK_EQ(bucket_draws, 0u);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -3604,6 +3724,7 @@ int main() {
   TestTextureEvictionBudget();
   TestCacheRecoverySafeStart();
   TestCacheRecoveryCompaction();
+  TestDesenhoBreakdownClassification();
 
   std::printf("%d passed, %d failed\n", g_passed, g_failed);
   return g_failed == 0 ? 0 : 1;
