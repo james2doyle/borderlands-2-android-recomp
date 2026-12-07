@@ -37,6 +37,8 @@ public final class ConfigStore {
     public static final String KEY_UE3_DRAW_DISTANCE_SCALE = "bl_ue3_draw_distance_scale";
     public static final String KEY_UE3_DETAIL_MODE = "bl_ue3_detail_mode";
     public static final String KEY_UE3_DYNAMIC_SHADOWS = "bl_ue3_dynamic_shadows";
+    public static final String KEY_UE3_POST_PROCESSING = "bl_ue3_post_processing";
+    public static final String KEY_UE3_PARTICLE_LOD_BIAS = "bl_ue3_particle_lod_bias";
 
     public boolean rbSwap = true;
     public boolean noMsaa = true;
@@ -57,6 +59,8 @@ public final class ConfigStore {
     public int ue3DrawDistanceScale = 0;
     public int ue3DetailMode = -1;
     public int ue3DynamicShadows = -1;
+    public int ue3PostProcessing = -1;
+    public int ue3ParticleLodBias = -1;
 
     private final List<String> originalLines = new ArrayList<>();
 
@@ -105,6 +109,8 @@ public final class ConfigStore {
             ue3DrawDistanceScale = 50;
             ue3DetailMode = 0;
             ue3DynamicShadows = 0;
+            ue3PostProcessing = 0;
+            ue3ParticleLodBias = 2;
         } else if ("compatibility".equals(preset)) {
             rbSwap = true;
             noMsaa = false;
@@ -121,6 +127,8 @@ public final class ConfigStore {
             ue3DrawDistanceScale = 0;
             ue3DetailMode = -1;
             ue3DynamicShadows = -1;
+            ue3PostProcessing = -1;
+            ue3ParticleLodBias = -1;
         } else {
             // balanced (matches m11_presenta_rb.toml baseline)
             rbSwap = true;
@@ -138,6 +146,8 @@ public final class ConfigStore {
             ue3DrawDistanceScale = 80;
             ue3DetailMode = 1;
             ue3DynamicShadows = -1;
+            ue3PostProcessing = -1;
+            ue3ParticleLodBias = 1;
         }
     }
 
@@ -164,6 +174,8 @@ public final class ConfigStore {
         desired.put(KEY_UE3_DRAW_DISTANCE_SCALE, Integer.toString(ue3DrawDistanceScale));
         desired.put(KEY_UE3_DETAIL_MODE, Integer.toString(ue3DetailMode));
         desired.put(KEY_UE3_DYNAMIC_SHADOWS, Integer.toString(ue3DynamicShadows));
+        desired.put(KEY_UE3_POST_PROCESSING, Integer.toString(ue3PostProcessing));
+        desired.put(KEY_UE3_PARTICLE_LOD_BIAS, Integer.toString(ue3ParticleLodBias));
 
         List<String> outLines = new ArrayList<>();
         Map<String, Boolean> written = new LinkedHashMap<>();
@@ -309,6 +321,18 @@ public final class ConfigStore {
             case KEY_UE3_DYNAMIC_SHADOWS:
                 try {
                     ue3DynamicShadows = Integer.parseInt(val);
+                } catch (NumberFormatException ignored) {
+                }
+                break;
+            case KEY_UE3_POST_PROCESSING:
+                try {
+                    ue3PostProcessing = Integer.parseInt(val);
+                } catch (NumberFormatException ignored) {
+                }
+                break;
+            case KEY_UE3_PARTICLE_LOD_BIAS:
+                try {
+                    ue3ParticleLodBias = Integer.parseInt(val);
                 } catch (NumberFormatException ignored) {
                 }
                 break;

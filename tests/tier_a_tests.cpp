@@ -3697,8 +3697,24 @@ void TestUe3SystemSettingsOverrides() {
   CHECK_EQ(ue3::kApplyNewSettingsAddress, 0x824ED050u);
   CHECK_EQ(ue3::kDetailModeAddress, 0x83A1F130u);
   CHECK_EQ(ue3::kMaxDrawDistanceScaleAddress, 0x83A1F134u);
+  CHECK_EQ(ue3::kMotionBlurAddress, 0x83A1F164u);
+  CHECK_EQ(ue3::kDepthOfFieldAddress, 0x83A1F16Cu);
+  CHECK_EQ(ue3::kAmbientOcclusionAddress, 0x83A1F170u);
+  CHECK_EQ(ue3::kBloomAddress, 0x83A1F174u);
+  CHECK_EQ(ue3::kAllowLightShaftsAddress, 0x83A1F178u);
+  CHECK_EQ(ue3::kDistortionAddress, 0x83A1F17Cu);
+  CHECK_EQ(ue3::kFogVolumesAddress, 0x83A1F190u);
+  CHECK_EQ(ue3::kParticleLodBiasAddress, 0x83A1F1A0u);
   CHECK_EQ(ue3::kFoliageDrawRadiusMultiplierAddress, 0x83A1F4A8u);
   CHECK_EQ(ue3::kDynamicShadowsAddress, 0x83A1F4E0u);
+  CHECK_EQ(ue3::kMotionBlurOffset, 52u);
+  CHECK_EQ(ue3::kDepthOfFieldOffset, 60u);
+  CHECK_EQ(ue3::kAmbientOcclusionOffset, 64u);
+  CHECK_EQ(ue3::kBloomOffset, 68u);
+  CHECK_EQ(ue3::kAllowLightShaftsOffset, 72u);
+  CHECK_EQ(ue3::kDistortionOffset, 76u);
+  CHECK_EQ(ue3::kFogVolumesOffset, 96u);
+  CHECK_EQ(ue3::kParticleLodBiasOffset, 112u);
 
   const auto find_value = [](const ue3::OverridePlan& plan, uint32_t address,
                              uint32_t expected) {
@@ -3716,10 +3732,13 @@ void TestUe3SystemSettingsOverrides() {
     CHECK_EQ(defaults.draw_distance_percent, 0);
     CHECK_EQ(defaults.detail_mode, -1);
     CHECK_EQ(defaults.dynamic_shadows, -1);
+    CHECK_EQ(defaults.post_processing, -1);
+    CHECK_EQ(defaults.particle_lod_bias, -1);
     const auto plan = ue3::PlanOverrides(defaults);
     CHECK(plan.empty());
     CHECK_EQ(plan.size, 0u);
     CHECK_EQ(ue3::PlanOverrides(0, -1, -1).size, 0u);
+    CHECK_EQ(ue3::PlanOverrides(0, -1, -1, -1, -1).size, 0u);
   }
 
   // Draw distance 60% -> 0.60f bits at MaxDrawDistanceScale, and at
@@ -3766,6 +3785,50 @@ void TestUe3SystemSettingsOverrides() {
   CHECK(!ue3::FindWrite(ue3::PlanOverrides(0, -1, -1), 0x83A1F4E0u).has_value());
   find_value(ue3::PlanOverrides(0, -1, 7), 0x83A1F4E0u, 1u);  // normalized to UBOOL
 
+  // Post-processing UBOOLs: 0=Off/Reduced and 1=On both write all 7
+  // verified fields, -1 (the sentinel) writes nothing.
+  {
+    const uint32_t kPostProcessingAddresses[] = {0x83A1F164u, 0x83A1F16Cu, 0x83A1F170u,
+                                                 0x83A1F174u, 0x83A1F178u, 0x83A1F17Cu,
+                                                 0x83A1F190u};
+    const auto off = ue3::PlanOverrides(0, -1, -1, 0, -1);
+    CHECK_EQ(off.size, 7u);
+    for (const uint32_t address : kPostProcessingAddresses) {
+      find_value(off, address, 0u);
+    }
+
+    const auto on = ue3::PlanOverrides(0, -1, -1, 1, -1);
+    CHECK_EQ(on.size, 7u);
+    for (const uint32_t address : kPostProcessingAddresses) {
+      find_value(on, address, 1u);
+    }
+
+    // Any other non-negative value normalizes to the On UBOOL.
+    const auto normalized = ue3::PlanOverrides(0, -1, -1, 7, -1);
+    CHECK_EQ(normalized.size, 7u);
+    for (const uint32_t address : kPostProcessingAddresses) {
+      find_value(normalized, address, 1u);
+    }
+
+    const auto sentinel = ue3::PlanOverrides(0, -1, -1, -1, -1);
+    CHECK(sentinel.empty());
+    for (const uint32_t address : kPostProcessingAddresses) {
+      CHECK(!ue3::FindWrite(sentinel, address).has_value());
+      CHECK(!ue3::FindWrite(ue3::PlanOverrides(0, -1, -1), address).has_value());
+    }
+  }
+
+  // ParticleLODBias: 0=High, 1=Medium, 2=Low all write; -1 writes nothing;
+  // out-of-range values clamp to 0..2.
+  find_value(ue3::PlanOverrides(0, -1, -1, -1, 0), 0x83A1F1A0u, 0u);  // High
+  find_value(ue3::PlanOverrides(0, -1, -1, -1, 1), 0x83A1F1A0u, 1u);  // Medium
+  find_value(ue3::PlanOverrides(0, -1, -1, -1, 2), 0x83A1F1A0u, 2u);  // Low
+  CHECK(!ue3::FindWrite(ue3::PlanOverrides(0, -1, -1, -1, -1), 0x83A1F1A0u).has_value());
+  CHECK(!ue3::FindWrite(ue3::PlanOverrides(0, -1, -1), 0x83A1F1A0u).has_value());
+  find_value(ue3::PlanOverrides(0, -1, -1, -1, 99), 0x83A1F1A0u, 2u);  // clamped
+  CHECK_EQ(ue3::PlanOverrides(0, -1, -1, -1, 0).size, 1u);
+  CHECK_EQ(ue3::PlanOverrides(0, -1, -1, -1, 2).size, 1u);
+
   // Combined plan: every field overridden -> all four writes, no extras.
   {
     const auto plan = ue3::PlanOverrides(80, 2, 0);
@@ -3775,6 +3838,40 @@ void TestUe3SystemSettingsOverrides() {
     find_value(plan, 0x83A1F4A8u, ue3::FloatBits(0.80f));
     find_value(plan, 0x83A1F4E0u, 0u);
     CHECK(!ue3::FindWrite(plan, 0x83A1F12Cu).has_value());  // global base is not a field
+  }
+
+  // Combined 12-write plan: draw distance (x2 with foliage) + detail +
+  // shadows + 7 post-processing + particle LOD, in ascending-address order.
+  {
+    const auto plan = ue3::PlanOverrides(80, 2, 0, 0, 2);
+    CHECK_EQ(plan.size, 12u);
+    CHECK_EQ(plan.writes.size(), 12u);
+    find_value(plan, 0x83A1F130u, 2u);
+    find_value(plan, 0x83A1F134u, ue3::FloatBits(0.80f));
+    find_value(plan, 0x83A1F164u, 0u);  // MotionBlur
+    find_value(plan, 0x83A1F16Cu, 0u);  // DepthOfField
+    find_value(plan, 0x83A1F170u, 0u);  // AmbientOcclusion
+    find_value(plan, 0x83A1F174u, 0u);  // Bloom
+    find_value(plan, 0x83A1F178u, 0u);  // bAllowLightShafts
+    find_value(plan, 0x83A1F17Cu, 0u);  // Distortion
+    find_value(plan, 0x83A1F190u, 0u);  // FogVolumes
+    find_value(plan, 0x83A1F1A0u, 2u);  // ParticleLODBias (Low)
+    find_value(plan, 0x83A1F4A8u, ue3::FloatBits(0.80f));
+    find_value(plan, 0x83A1F4E0u, 0u);
+    for (std::size_t i = 1; i < plan.size; ++i) {
+      CHECK(plan[i - 1].address < plan[i].address);
+    }
+
+    // Same combined plan via SettingsValues, post-processing On, particle
+    // Medium, and the foliage write opted out (11 writes).
+    const ue3::SettingsValues values{80, 2, 0, /*scale_foliage=*/false,
+                                     /*post_processing=*/1, /*particle_lod_bias=*/1};
+    const auto no_foliage = ue3::PlanOverrides(values);
+    CHECK_EQ(no_foliage.size, 11u);
+    find_value(no_foliage, 0x83A1F164u, 1u);
+    find_value(no_foliage, 0x83A1F190u, 1u);
+    find_value(no_foliage, 0x83A1F1A0u, 1u);
+    CHECK(!ue3::FindWrite(no_foliage, 0x83A1F4A8u).has_value());
   }
 }
 

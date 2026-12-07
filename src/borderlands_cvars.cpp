@@ -156,3 +156,17 @@ REXCVAR_DEFINE_INT32(bl_ue3_dynamic_shadows, -1, kCategory,
                      "0=Off, 1=On)")
     .range(-1, 1)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_INT32(bl_ue3_post_processing, -1, kCategory,
+                     "UE3 post-processing UBOOLs applied in "
+                     "FSystemSettings::ApplyNewSettings (-1=game default, "
+                     "0=Off/Reduced, 1=On)")
+    .range(-1, 1)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_INT32(bl_ue3_particle_lod_bias, -1, kCategory,
+                     "UE3 ParticleLODBias applied in "
+                     "FSystemSettings::ApplyNewSettings (-1=game default, "
+                     "0=High, 1=Medium, 2=Low)")
+    .range(-1, 2)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);

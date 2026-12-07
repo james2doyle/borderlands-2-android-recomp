@@ -40,6 +40,12 @@ public final class ConfigOverlayDialog {
     private static final int[] UE3_DETAIL_MODE_VALUES = {-1, 0, 1, 2};
     private static final String[] UE3_DYNAMIC_SHADOWS_LABELS = {"Default", "Off", "On"};
     private static final int[] UE3_DYNAMIC_SHADOWS_VALUES = {-1, 0, 1};
+    private static final String[] UE3_POST_PROCESSING_LABELS =
+            {"Default", "Off (Faster)", "On"};
+    private static final int[] UE3_POST_PROCESSING_VALUES = {-1, 0, 1};
+    private static final String[] UE3_PARTICLE_LOD_BIAS_LABELS =
+            {"Default", "High (0)", "Medium (1)", "Low (2)"};
+    private static final int[] UE3_PARTICLE_LOD_BIAS_VALUES = {-1, 0, 1, 2};
 
     public interface InGameActions {
         void onEditTouchLayout();
@@ -126,6 +132,10 @@ public final class ConfigOverlayDialog {
                 indexOfInt(UE3_DETAIL_MODE_VALUES, store.ue3DetailMode));
         Spinner spUe3DynamicShadows = makeSpinner(themed, UE3_DYNAMIC_SHADOWS_LABELS,
                 indexOfInt(UE3_DYNAMIC_SHADOWS_VALUES, store.ue3DynamicShadows));
+        Spinner spUe3PostProcessing = makeSpinner(themed, UE3_POST_PROCESSING_LABELS,
+                indexOfInt(UE3_POST_PROCESSING_VALUES, store.ue3PostProcessing));
+        Spinner spUe3ParticleLodBias = makeSpinner(themed, UE3_PARTICLE_LOD_BIAS_LABELS,
+                indexOfInt(UE3_PARTICLE_LOD_BIAS_VALUES, store.ue3ParticleLodBias));
 
         Runnable syncUi = () -> {
             swRbSwap.setChecked(store.rbSwap);
@@ -149,6 +159,10 @@ public final class ConfigOverlayDialog {
                     indexOfInt(UE3_DETAIL_MODE_VALUES, store.ue3DetailMode));
             spUe3DynamicShadows.setSelection(
                     indexOfInt(UE3_DYNAMIC_SHADOWS_VALUES, store.ue3DynamicShadows));
+            spUe3PostProcessing.setSelection(
+                    indexOfInt(UE3_POST_PROCESSING_VALUES, store.ue3PostProcessing));
+            spUe3ParticleLodBias.setSelection(
+                    indexOfInt(UE3_PARTICLE_LOD_BIAS_VALUES, store.ue3ParticleLodBias));
         };
 
         presetRow.addView(smallButton(activity, "Balanced", 0xFF2A3440, v -> {
@@ -222,6 +236,22 @@ public final class ConfigOverlayDialog {
             @Override
             public void onNothingSelected(AdapterView<?> p) {}
         });
+        spUe3PostProcessing.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                store.ue3PostProcessing = UE3_POST_PROCESSING_VALUES[pos];
+            }
+            @Override
+            public void onNothingSelected(AdapterView<?> p) {}
+        });
+        spUe3ParticleLodBias.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                store.ue3ParticleLodBias = UE3_PARTICLE_LOD_BIAS_VALUES[pos];
+            }
+            @Override
+            public void onNothingSelected(AdapterView<?> p) {}
+        });
 
         panel.addView(settingRow(activity, "Turnip R/B color swap fix",
                 "Swaps red and blue channels at presentation to correct Turnip colors. "
@@ -276,6 +306,15 @@ public final class ConfigOverlayDialog {
         panel.addView(settingRow(activity, "UE3 dynamic shadows",
                 "Turns UE3 dynamic shadows off or on. Default keeps the game "
                         + "setting; Off can improve performance.", spUe3DynamicShadows));
+        panel.addView(settingRow(activity, "Post-Processing",
+                "Turns UE3 post-processing effects (motion blur, depth of field, "
+                        + "ambient occlusion, bloom, light shafts, distortion, and "
+                        + "fog volumes) off or on. Default keeps the game setting; "
+                        + "Off can improve performance.", spUe3PostProcessing));
+        panel.addView(settingRow(activity, "Particle Detail",
+                "Sets UE3 particle detail via ParticleLODBias: High (0), "
+                        + "Medium (1), or Low (2). Default keeps the game setting; "
+                        + "Low reduces particle work.", spUe3ParticleLodBias));
 
         AlertDialog.Builder builder = new AlertDialog.Builder(
                 activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)

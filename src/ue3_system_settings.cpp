@@ -31,8 +31,12 @@ REX_HOOK_RAW(sub_824ED050) {
     const int32_t draw_distance_percent = REXCVAR_GET(bl_ue3_draw_distance_scale);
     const int32_t detail_mode = REXCVAR_GET(bl_ue3_detail_mode);
     const int32_t dynamic_shadows = REXCVAR_GET(bl_ue3_dynamic_shadows);
+    const int32_t post_processing = REXCVAR_GET(bl_ue3_post_processing);
+    const int32_t particle_lod_bias = REXCVAR_GET(bl_ue3_particle_lod_bias);
     const ue3_settings::OverridePlan plan = ue3_settings::PlanOverrides(
-        ue3_settings::SettingsValues{draw_distance_percent, detail_mode, dynamic_shadows});
+        ue3_settings::SettingsValues{draw_distance_percent, detail_mode, dynamic_shadows,
+                                     /*scale_foliage=*/true, post_processing,
+                                     particle_lod_bias});
 
     if (!plan.empty()) {
       uint32_t written = 0;
@@ -47,9 +51,10 @@ REX_HOOK_RAW(sub_824ED050) {
       if (log()) {
         REXKRNL_INFO(
             "[borderlands][ue3-settings] sub_824ED050 overrides draw_distance_scale={} "
-            "detail_mode={} dynamic_shadows={} writes={}/{}",
-            draw_distance_percent, detail_mode, dynamic_shadows, written,
-            static_cast<uint32_t>(plan.size));
+            "detail_mode={} dynamic_shadows={} post_processing={} "
+            "particle_lod_bias={} writes={}/{}",
+            draw_distance_percent, detail_mode, dynamic_shadows, post_processing,
+            particle_lod_bias, written, static_cast<uint32_t>(plan.size));
       }
     }
   }
