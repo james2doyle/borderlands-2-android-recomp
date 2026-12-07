@@ -53,6 +53,7 @@
 #include "rex/graphics/vulkan/transfer_load_coverage.h"
 #include "rex/ui/vulkan/pipeline_cache_storage.h"
 #include "spirv_cache_format.h"
+#include "ue3_system_settings_logic.h"
 
 namespace {
 
@@ -3683,6 +3684,100 @@ void TestDesenhoBreakdownClassification() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// UE3 GSystemSettings overrides (ue3_system_settings_logic.h)
+// ---------------------------------------------------------------------------
+
+void TestUe3SystemSettingsOverrides() {
+  namespace ue3 = borderlands::ue3_system_settings;
+
+  // Verified layout: FSystemSettings at 0x83A1F130 inside the global whose
+  // base (r3 for sub_824ED050) is 0x83A1F12C.
+  CHECK_EQ(ue3::kGlobalBase, 0x83A1F12Cu);
+  CHECK_EQ(ue3::kApplyNewSettingsAddress, 0x824ED050u);
+  CHECK_EQ(ue3::kDetailModeAddress, 0x83A1F130u);
+  CHECK_EQ(ue3::kMaxDrawDistanceScaleAddress, 0x83A1F134u);
+  CHECK_EQ(ue3::kFoliageDrawRadiusMultiplierAddress, 0x83A1F4A8u);
+  CHECK_EQ(ue3::kDynamicShadowsAddress, 0x83A1F4E0u);
+
+  const auto find_value = [](const ue3::OverridePlan& plan, uint32_t address,
+                             uint32_t expected) {
+    const auto write = ue3::FindWrite(plan, address);
+    CHECK(write.has_value());
+    if (write) {
+      CHECK_EQ(write->address, address);
+      CHECK_EQ(write->value, expected);
+    }
+  };
+
+  // All-default sentinels -> no writes, game defaults untouched.
+  {
+    const ue3::SettingsValues defaults;
+    CHECK_EQ(defaults.draw_distance_percent, 0);
+    CHECK_EQ(defaults.detail_mode, -1);
+    CHECK_EQ(defaults.dynamic_shadows, -1);
+    const auto plan = ue3::PlanOverrides(defaults);
+    CHECK(plan.empty());
+    CHECK_EQ(plan.size, 0u);
+    CHECK_EQ(ue3::PlanOverrides(0, -1, -1).size, 0u);
+  }
+
+  // Draw distance 60% -> 0.60f bits at MaxDrawDistanceScale, and at
+  // FoliageDrawRadiusMultiplier when foliage scaling is on (the default);
+  // the foliage write disappears when scaling is opted out.
+  {
+    const auto plan = ue3::PlanOverrides(60, -1, -1);
+    CHECK_EQ(plan.size, 2u);
+    find_value(plan, 0x83A1F134u, 0x3F19999Au);  // 0.60f IEEE-754
+    find_value(plan, 0x83A1F4A8u, 0x3F19999Au);
+
+    const auto no_foliage = ue3::PlanOverrides(
+        ue3::SettingsValues{60, -1, -1, /*scale_foliage=*/false});
+    CHECK_EQ(no_foliage.size, 1u);
+    find_value(no_foliage, 0x83A1F134u, 0x3F19999Au);
+    CHECK(!ue3::FindWrite(no_foliage, 0x83A1F4A8u).has_value());
+
+    // Sentinel 0 alone never writes a draw-distance/foliage pair.
+    CHECK(!ue3::FindWrite(ue3::PlanOverrides(0, -1, -1), 0x83A1F134u).has_value());
+  }
+
+  // Draw-distance clamping to 25..150 percent.
+  CHECK_EQ(ue3::ClampDrawDistancePercent(10), 25);
+  CHECK_EQ(ue3::ClampDrawDistancePercent(25), 25);
+  CHECK_EQ(ue3::ClampDrawDistancePercent(100), 100);
+  CHECK_EQ(ue3::ClampDrawDistancePercent(150), 150);
+  CHECK_EQ(ue3::ClampDrawDistancePercent(300), 150);
+  find_value(ue3::PlanOverrides(10, -1, -1), 0x83A1F134u, 0x3E800000u);   // 0.25f
+  find_value(ue3::PlanOverrides(300, -1, -1), 0x83A1F134u, 0x3FC00000u);  // 1.50f
+  find_value(ue3::PlanOverrides(100, -1, -1), 0x83A1F4A8u, 0x3F800000u);  // 1.00f
+
+  // DetailMode: 0 writes 0 (Low is a real override, not the sentinel),
+  // -1 writes nothing; in-range values pass through, out-of-range clamps.
+  find_value(ue3::PlanOverrides(0, 0, -1), 0x83A1F130u, 0u);
+  CHECK(!ue3::FindWrite(ue3::PlanOverrides(0, -1, -1), 0x83A1F130u).has_value());
+  find_value(ue3::PlanOverrides(0, 1, -1), 0x83A1F130u, 1u);  // Medium
+  find_value(ue3::PlanOverrides(0, 2, -1), 0x83A1F130u, 2u);  // High
+  find_value(ue3::PlanOverrides(0, 3, -1), 0x83A1F130u, 3u);  // Ultra
+  find_value(ue3::PlanOverrides(0, 99, -1), 0x83A1F130u, 3u);  // clamped
+
+  // DynamicShadows UBOOL: 0=Off and 1=On both write, -1 writes nothing.
+  find_value(ue3::PlanOverrides(0, -1, 0), 0x83A1F4E0u, 0u);
+  find_value(ue3::PlanOverrides(0, -1, 1), 0x83A1F4E0u, 1u);
+  CHECK(!ue3::FindWrite(ue3::PlanOverrides(0, -1, -1), 0x83A1F4E0u).has_value());
+  find_value(ue3::PlanOverrides(0, -1, 7), 0x83A1F4E0u, 1u);  // normalized to UBOOL
+
+  // Combined plan: every field overridden -> all four writes, no extras.
+  {
+    const auto plan = ue3::PlanOverrides(80, 2, 0);
+    CHECK_EQ(plan.size, 4u);
+    find_value(plan, 0x83A1F130u, 2u);
+    find_value(plan, 0x83A1F134u, ue3::FloatBits(0.80f));
+    find_value(plan, 0x83A1F4A8u, ue3::FloatBits(0.80f));
+    find_value(plan, 0x83A1F4E0u, 0u);
+    CHECK(!ue3::FindWrite(plan, 0x83A1F12Cu).has_value());  // global base is not a field
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -3725,6 +3820,7 @@ int main() {
   TestCacheRecoverySafeStart();
   TestCacheRecoveryCompaction();
   TestDesenhoBreakdownClassification();
+  TestUe3SystemSettingsOverrides();
 
   std::printf("%d passed, %d failed\n", g_passed, g_failed);
   return g_failed == 0 ? 0 : 1;

@@ -76,3 +76,11 @@ REXCVAR_DECLARE(bool, bl_engine_state_probe);
 // One-shot bounded UClass property walk (AWillowHUD and AWillowPlayerController)
 // from the same probe, logging [borderlands][reflect] <Class>.<Prop> off=0x...
 REXCVAR_DECLARE(bool, bl_reflect_probe);
+// UE3 GSystemSettings overrides applied in FSystemSettings::ApplyNewSettings
+// (sub_824ED050, ue3_system_settings.cpp). Sentinels preserve game defaults:
+// draw distance 0 = default (else percent 25..150 -> 0.25..1.50), detail mode
+// -1 = default (else 0=Low, 1=Medium, 2=High, 3=Ultra), dynamic shadows
+// -1 = default (else 0=Off, 1=On).
+REXCVAR_DECLARE(int32_t, bl_ue3_draw_distance_scale);
+REXCVAR_DECLARE(int32_t, bl_ue3_detail_mode);
+REXCVAR_DECLARE(int32_t, bl_ue3_dynamic_shadows);

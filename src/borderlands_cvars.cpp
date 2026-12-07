@@ -136,3 +136,23 @@ REXCVAR_DEFINE_BOOL(bl_reflect_probe, false, kCategory,
                     "One-shot bounded UClass property walk from the engine-state probe "
                     "([borderlands][reflect])")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_INT32(bl_ue3_draw_distance_scale, 0, kCategory,
+                     "UE3 MaxDrawDistanceScale percent applied in "
+                     "FSystemSettings::ApplyNewSettings (0=game default, "
+                     "25..150 = 0.25..1.50; foliage scaled alongside)")
+    .range(0, 150)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_INT32(bl_ue3_detail_mode, -1, kCategory,
+                     "UE3 DetailMode applied in FSystemSettings::ApplyNewSettings "
+                     "(-1=game default, 0=Low, 1=Medium, 2=High, 3=Ultra)")
+    .range(-1, 3)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_INT32(bl_ue3_dynamic_shadows, -1, kCategory,
+                     "UE3 DynamicShadows UBOOL applied in "
+                     "FSystemSettings::ApplyNewSettings (-1=game default, "
+                     "0=Off, 1=On)")
+    .range(-1, 1)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);

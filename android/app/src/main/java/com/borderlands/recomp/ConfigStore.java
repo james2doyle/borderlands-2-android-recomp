@@ -34,6 +34,9 @@ public final class ConfigStore {
     public static final String KEY_ATALHO_RGBA16F = "gpu_atalho_rgba16f";
     public static final String KEY_DESCRIPTOR_MEMO_CAPACITY = "vulkan_descriptor_memo_capacity";
     public static final String KEY_CONSTANT_DEDUP_CACHE = "vulkan_constant_dedup_cache";
+    public static final String KEY_UE3_DRAW_DISTANCE_SCALE = "bl_ue3_draw_distance_scale";
+    public static final String KEY_UE3_DETAIL_MODE = "bl_ue3_detail_mode";
+    public static final String KEY_UE3_DYNAMIC_SHADOWS = "bl_ue3_dynamic_shadows";
 
     public boolean rbSwap = true;
     public boolean noMsaa = true;
@@ -50,6 +53,10 @@ public final class ConfigStore {
     public boolean atalhoRgba16f = true;
     public int descriptorMemoCapacity = 4096;
     public boolean constantDedupCache = true;
+    // UE3 GSystemSettings overrides; sentinels keep the game defaults.
+    public int ue3DrawDistanceScale = 0;
+    public int ue3DetailMode = -1;
+    public int ue3DynamicShadows = -1;
 
     private final List<String> originalLines = new ArrayList<>();
 
@@ -95,6 +102,9 @@ public final class ConfigStore {
             atalhoRgba16f = true;
             descriptorMemoCapacity = 4096;
             constantDedupCache = true;
+            ue3DrawDistanceScale = 50;
+            ue3DetailMode = 0;
+            ue3DynamicShadows = 0;
         } else if ("compatibility".equals(preset)) {
             rbSwap = true;
             noMsaa = false;
@@ -108,6 +118,9 @@ public final class ConfigStore {
             atalhoRgba16f = false;
             descriptorMemoCapacity = 0;
             constantDedupCache = false;
+            ue3DrawDistanceScale = 0;
+            ue3DetailMode = -1;
+            ue3DynamicShadows = -1;
         } else {
             // balanced (matches m11_presenta_rb.toml baseline)
             rbSwap = true;
@@ -122,6 +135,9 @@ public final class ConfigStore {
             atalhoRgba16f = true;
             descriptorMemoCapacity = 4096;
             constantDedupCache = true;
+            ue3DrawDistanceScale = 80;
+            ue3DetailMode = 1;
+            ue3DynamicShadows = -1;
         }
     }
 
@@ -145,6 +161,9 @@ public final class ConfigStore {
         desired.put(KEY_ATALHO_RGBA16F, Boolean.toString(atalhoRgba16f));
         desired.put(KEY_DESCRIPTOR_MEMO_CAPACITY, Integer.toString(descriptorMemoCapacity));
         desired.put(KEY_CONSTANT_DEDUP_CACHE, Boolean.toString(constantDedupCache));
+        desired.put(KEY_UE3_DRAW_DISTANCE_SCALE, Integer.toString(ue3DrawDistanceScale));
+        desired.put(KEY_UE3_DETAIL_MODE, Integer.toString(ue3DetailMode));
+        desired.put(KEY_UE3_DYNAMIC_SHADOWS, Integer.toString(ue3DynamicShadows));
 
         List<String> outLines = new ArrayList<>();
         Map<String, Boolean> written = new LinkedHashMap<>();
@@ -274,6 +293,24 @@ public final class ConfigStore {
                 break;
             case KEY_CONSTANT_DEDUP_CACHE:
                 constantDedupCache = Boolean.parseBoolean(val);
+                break;
+            case KEY_UE3_DRAW_DISTANCE_SCALE:
+                try {
+                    ue3DrawDistanceScale = Integer.parseInt(val);
+                } catch (NumberFormatException ignored) {
+                }
+                break;
+            case KEY_UE3_DETAIL_MODE:
+                try {
+                    ue3DetailMode = Integer.parseInt(val);
+                } catch (NumberFormatException ignored) {
+                }
+                break;
+            case KEY_UE3_DYNAMIC_SHADOWS:
+                try {
+                    ue3DynamicShadows = Integer.parseInt(val);
+                } catch (NumberFormatException ignored) {
+                }
                 break;
             default:
                 break;

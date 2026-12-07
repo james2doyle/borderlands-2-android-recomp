@@ -32,6 +32,14 @@ public final class ConfigOverlayDialog {
     private static final String[] READBACK_OPTIONS = {"fast", "none", "full"};
     private static final String[] THREAD_LABELS = {"Auto (-1)", "Sync (0)", "1", "2", "4"};
     private static final int[] THREAD_VALUES = {-1, 0, 1, 2, 4};
+    private static final String[] UE3_DRAW_DISTANCE_LABELS =
+            {"Default", "50%", "65%", "80%", "100%"};
+    private static final int[] UE3_DRAW_DISTANCE_VALUES = {0, 50, 65, 80, 100};
+    private static final String[] UE3_DETAIL_MODE_LABELS =
+            {"Default", "Low (0)", "Medium (1)", "High (2)"};
+    private static final int[] UE3_DETAIL_MODE_VALUES = {-1, 0, 1, 2};
+    private static final String[] UE3_DYNAMIC_SHADOWS_LABELS = {"Default", "Off", "On"};
+    private static final int[] UE3_DYNAMIC_SHADOWS_VALUES = {-1, 0, 1};
 
     public interface InGameActions {
         void onEditTouchLayout();
@@ -112,6 +120,12 @@ public final class ConfigOverlayDialog {
                 indexOf(READBACK_OPTIONS, store.readbackResolve));
         Spinner spPipeThreads = makeSpinner(themed, THREAD_LABELS,
                 indexOfInt(THREAD_VALUES, store.pipelineThreads));
+        Spinner spUe3DrawDistance = makeSpinner(themed, UE3_DRAW_DISTANCE_LABELS,
+                indexOfInt(UE3_DRAW_DISTANCE_VALUES, store.ue3DrawDistanceScale));
+        Spinner spUe3DetailMode = makeSpinner(themed, UE3_DETAIL_MODE_LABELS,
+                indexOfInt(UE3_DETAIL_MODE_VALUES, store.ue3DetailMode));
+        Spinner spUe3DynamicShadows = makeSpinner(themed, UE3_DYNAMIC_SHADOWS_LABELS,
+                indexOfInt(UE3_DYNAMIC_SHADOWS_VALUES, store.ue3DynamicShadows));
 
         Runnable syncUi = () -> {
             swRbSwap.setChecked(store.rbSwap);
@@ -129,6 +143,12 @@ public final class ConfigOverlayDialog {
             swConstantDedupCache.setChecked(store.constantDedupCache);
             spReadback.setSelection(indexOf(READBACK_OPTIONS, store.readbackResolve));
             spPipeThreads.setSelection(indexOfInt(THREAD_VALUES, store.pipelineThreads));
+            spUe3DrawDistance.setSelection(
+                    indexOfInt(UE3_DRAW_DISTANCE_VALUES, store.ue3DrawDistanceScale));
+            spUe3DetailMode.setSelection(
+                    indexOfInt(UE3_DETAIL_MODE_VALUES, store.ue3DetailMode));
+            spUe3DynamicShadows.setSelection(
+                    indexOfInt(UE3_DYNAMIC_SHADOWS_VALUES, store.ue3DynamicShadows));
         };
 
         presetRow.addView(smallButton(activity, "Balanced", 0xFF2A3440, v -> {
@@ -178,6 +198,30 @@ public final class ConfigOverlayDialog {
             @Override
             public void onNothingSelected(AdapterView<?> p) {}
         });
+        spUe3DrawDistance.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                store.ue3DrawDistanceScale = UE3_DRAW_DISTANCE_VALUES[pos];
+            }
+            @Override
+            public void onNothingSelected(AdapterView<?> p) {}
+        });
+        spUe3DetailMode.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                store.ue3DetailMode = UE3_DETAIL_MODE_VALUES[pos];
+            }
+            @Override
+            public void onNothingSelected(AdapterView<?> p) {}
+        });
+        spUe3DynamicShadows.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                store.ue3DynamicShadows = UE3_DYNAMIC_SHADOWS_VALUES[pos];
+            }
+            @Override
+            public void onNothingSelected(AdapterView<?> p) {}
+        });
 
         panel.addView(settingRow(activity, "Turnip R/B color swap fix",
                 "Swaps red and blue channels at presentation to correct Turnip colors. "
@@ -222,6 +266,16 @@ public final class ConfigOverlayDialog {
         panel.addView(settingRow(activity, "Constant upload dedup cache (faster)",
                 "Caches repeated System+Fetch constant uploads within a frame "
                         + "to reduce upload work.", swConstantDedupCache));
+        panel.addView(settingRow(activity, "UE3 draw distance scale",
+                "Scales UE3 MaxDrawDistanceScale (and the foliage draw radius). "
+                        + "Default keeps the game setting; lower percentages can "
+                        + "improve performance.", spUe3DrawDistance));
+        panel.addView(settingRow(activity, "UE3 detail mode",
+                "Sets UE3 DetailMode to Low, Medium, or High. Default keeps "
+                        + "the game setting.", spUe3DetailMode));
+        panel.addView(settingRow(activity, "UE3 dynamic shadows",
+                "Turns UE3 dynamic shadows off or on. Default keeps the game "
+                        + "setting; Off can improve performance.", spUe3DynamicShadows));
 
         AlertDialog.Builder builder = new AlertDialog.Builder(
                 activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
