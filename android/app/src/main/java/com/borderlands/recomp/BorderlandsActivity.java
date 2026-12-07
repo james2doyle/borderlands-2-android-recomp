@@ -21,6 +21,7 @@ import android.widget.RelativeLayout;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.libsdl.app.SDLActivity;
 
@@ -173,6 +174,11 @@ public final class BorderlandsActivity extends SDLActivity
     private static native void rex_sdl_set_touch_gamepad_state(short buttons, short leftX, short leftY,
             short rightX, short rightY, byte leftTrigger, byte rightTrigger);
     private static native void rex_sdl_note_input_event();
+    // Native shader-progress toasts (shader_toast_jni.cpp): register this
+    // activity once libmain.so is loaded so the SDK pipeline cache can ask
+    // for a toast during startup shader translation / pipeline preload.
+    private native void rex_sdl_register_shader_toast_activity();
+    private native void rex_sdl_unregister_shader_toast_activity();
 
     @Override
     public void loadLibraries() {
@@ -273,6 +279,14 @@ public final class BorderlandsActivity extends SDLActivity
         super.onCreate(savedInstanceState);
         inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         addTouchOverlay();
+        // libmain.so is loaded by super.onCreate(); hand this activity to
+        // the native shader-toast bridge. Losing the toast must never fail
+        // startup, so a missing native library is only logged.
+        try {
+            rex_sdl_register_shader_toast_activity();
+        } catch (UnsatisfiedLinkError exc) {
+            Log.w(TAG, "[shader-toast] native bridge unavailable", exc);
+        }
     }
 
     /** Captures only approved, non-secret driver variables before Vulkan loads. */
@@ -425,6 +439,16 @@ public final class BorderlandsActivity extends SDLActivity
         }
         releaseTouchState();
         super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        try {
+            rex_sdl_unregister_shader_toast_activity();
+        } catch (UnsatisfiedLinkError ignored) {
+            // libmain.so may never have loaded; nothing was registered.
+        }
+        super.onDestroy();
     }
 
     // ---- Physical gamepads ---------------------------------------------------------------------------------
@@ -825,6 +849,26 @@ public final class BorderlandsActivity extends SDLActivity
             rex_sdl_set_touch_gamepad_state((short) 0, (short) 0, (short) 0,
                     (short) 0, (short) 0, (byte) 0, (byte) 0);
         }
+    }
+
+    /**
+     * Shows a short toast requested by native code (SDK pipeline-cache
+     * startup shader translation / pipeline preload; see
+     * shader_toast_jni.cpp). Called via JNI from an arbitrary thread, so
+     * the toast itself is posted to the UI thread. Best-effort only: any
+     * failure is logged and ignored, never propagated into native code.
+     */
+    public void showShaderToast(final String message) {
+        if (message == null || message.isEmpty() || isFinishing() || isDestroyed()) {
+            return;
+        }
+        runOnUiThread(() -> {
+            try {
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+            } catch (Exception exc) {
+                Log.w(TAG, "[shader-toast] could not show toast", exc);
+            }
+        });
     }
 
     private void toggleConfigOverlay() {
