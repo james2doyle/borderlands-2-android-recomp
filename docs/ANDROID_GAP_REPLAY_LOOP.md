@@ -78,6 +78,27 @@ process, restores the device TOML, and writes `replay_result.json`.
   records it for reference only.
 - The touch overlay must stay unused while the replay runs; both paths write the same pad.
 
+For a one-CVAR A/B on this path, use the CONTINUE harness and pass the recording as an identical
+per-run environment override:
+
+```sh
+python3 -B tools/ab_test.py --cvar bl_d3d9_ring_poll_yield --treatment-value true \
+  --target continue-hud --pairs 4 --gp-times "3 8 15" --duration 180 --cooldown 30 \
+  --harness tools/test_continue_replay.sh --serial "$SERIAL" \
+  --harness-env CONTINUE_REPLAY_LOG="$OUT/logs/<stem>.log" \
+  --harness-env POST_HUD_SECONDS=25 \
+  --out /tmp/opencode/<fresh-campaign-dir>
+```
+
+Repeat `--harness-env NAME=VALUE` for additional settings; every value is identical across arms and
+recorded in `plan.json`, so it cannot become a treatment confound. `--target continue-hud` requires
+only the `gameplay_hud` milestone plus `title_card.png` and `gameplay_hud.png`, not NEW GAME
+character-creation milestones or `gp_<time>s.png` captures. The title card is the cross-arm image
+gate; the differently timed HUD frame is diagnostic only and still requires visual inspection.
+`test_continue_replay.sh` applies common recording/input CVARs, adds only the treatment CVAR in the
+treatment arm, and restores the real pre-run TOML. Two pairs are enough for an initial screen, but
+use at least four for confirmation or when the first pairs disagree materially.
+
 ### Option B — Manual touch capture
 
 1. Confirm `mnk_mode = true` and `bl_touch_input_log = true` in `/sdcard/Android/data/com.borderlands.recomp/files/home/borderlands.toml`.

@@ -153,6 +153,21 @@ inconclusive only because of that false negative. Performance is inconclusive be
 post-confirm target does not reach a gameplay HUD; no Bink CPU/FPS delta is claimed. The Bink gate is
 closed; the no-kick default is now false (promoted 2026-11-27).
 
+**Futex CONTINUE recheck (2026-12-06, inconclusive).** The first load-save ABBA for the new
+ring-progress futex variant used `--target continue-hud` on Odin3 `3961e6e`, APK `9e3914fd…`.
+After correcting `ab_test.py` so its own verifier pass uses the CONTINUE harness's requirements,
+all four recovered runs pass correctness, image, config, and infrastructure gates. The mechanical
+medians are mean frame +7.22% (5% guardrail), command CPU +6.64% (5%), and worst window +8.63%
+(10%), which makes the unmodified tool print performance `regressed` / screen `reject`. The two
+pairs are not consistent enough to support that as a stable CVAR conclusion: mean-frame deltas are
++13.72% and +0.72%, command-CPU deltas +11.68% and +1.61%, and worst-window deltas +23.44% and
+−6.19%. Treat the performance result as **inconclusive**, keep `bl_d3d9_ring_poll_yield`
+default-off, and use at least four pairs for the next campaign rather than promoting or rejecting
+on these medians. This is roughly 40 seconds of mostly idle post-load gameplay, not combat; neither
+this result nor a neutral screen is an FPS improvement. Original metadata, unchanged-source hash
+checks, the recovered summary, and the statistical caveat are under
+`/tmp/opencode/ring-futex-continue-abba-20261206*/`; see [VALIDATION.md](VALIDATION.md).
+
 ### Measured-profile acceptance
 
 - Reproduce the 30-second MAIN MENU profile after each candidate change with the same APK/driver/config identity and `tools/profile_menu.sh`.
@@ -861,6 +876,8 @@ Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T
 - [x] 30-second MAIN MENU CPU/memory/GPU/thermal profile captured with repo tooling and recorded in `docs/VALIDATION.md`.
 - [x] Ring-gate candidate: menu CPU/cadence gates pass; gameplay-HUD correctness/no-regression validation complete (2/2 pairs, mean frame no regression, command CPU −7.54%, worst frame −7.99%); not an FPS improvement.
 - [x] Ring-gate Bink validation closed 2026-11-27: 4/4 `post_confirm` passes and vision-checked movie frames.
+- [x] Ring-futex CONTINUE screen and `continue-hud` verifier recovery completed 2026-12-06: 4/4 valid runs, config/image/correctness/infrastructure pass, unchanged original-evidence hashes.
+- [ ] Ring-futex load-save confirmation: the two-pair mechanical medians are +7.22% mean frame / +6.64% command CPU / +8.63% worst window, but pair deltas are too dispersed for a stable verdict. Result is inconclusive, default remains off; run at least four pairs in mostly idle and combat scenarios before promotion or rejection.
 - [x] Save/load gate closed 2026-11-26: the load reaches the Claptrap's Place gameplay HUD
       (vision-verified `+90`, `LV 01`, `7/37`, minimap, objective). The earlier D3D9
       query-completion "hang" and unlocated spin function were a screen-classifier false positive;

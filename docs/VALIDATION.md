@@ -4,6 +4,21 @@ Dated run log for Borderlands 2 (ReXGlue). Every entry follows
 Evidence → Change → Checks → Not checked. Process mined from
 FulGerNet/rePOP (`VALIDATION.md`); see "Mined backlog" below.
 
+## 2026-12-06: `continue-hud` ring-futex ABBA — valid runs, performance inconclusive
+
+- **Evidence/change:** `tools/ab_test.py` deleted `REQUIRED_MILESTONES`, `REQUIRED_SCREENSHOTS`, and `REQUIRED_GP_TIMES` before its second verifier pass, so a valid CONTINUE run was checked against impossible NEW GAME milestones/screenshots and classified `infrastructure_error`. The verifier environment now explicitly uses `gameplay_hud`, `title_card.png gameplay_hud.png`, and no timed-GP requirement for `--target continue-hud`; `post-confirm` and `gameplay-hud` behavior is unchanged, with self-tests for both paths. The existing four runs in `/tmp/opencode/ring-futex-continue-abba-20261206/` were recovered offline rather than replayed: original result metadata is preserved in `/tmp/opencode/ring-futex-continue-abba-20261206-pre-recovery/`, and before/after SHA-256 checks prove the run logs, source screenshots, replay results, and configs were unchanged. `recovery_assessment.json` records the recovery and interpretation.
+- **Correctness/config/image:** on Odin3 `3961e6e`, APK `9e3914fd…`, recording `/tmp/opencode/continue-record-20261206/logs/borderlands_059.log`, all 4/4 runs now have harness `status=passed`, verifier `PASS`, `engine_hud_ready=true`, and classification `passed`; `gameplay_hud` is 2/2 in each arm and `infrastructure_ok=true`. Effective configs differ only in `bl_d3d9_ring_poll_yield=true` (control `f65fe8ae…`, treatment `d9fef38a…`). Every run restored and stopped correctly; final TOML SHA-256 is `e1c6a2ba…`. All four HUD screenshots visibly show first-person Southern Shelf gameplay with health/shield, ammo, level, minimap, and quest tracker. Required title-card images pass: pair 1 MAE 0.2713/RMSE 0.9101/dHash 0; pair 2 MAE 0.3152/RMSE 1.0306/dHash 0. `gameplay_hud.png` is diagnostic-only because pose/timing differs; its dHash was 30 in pair 1 and 3 in pair 2.
+- **Performance evidence:** each run has six post-warmup 5-second samples. Controls are listed in pair order; treatment follows the same pair order.
+
+  | Metric | Control | Treatment | Pair deltas | Paired median | Mechanical gate |
+  |---|---|---|---|---|---|
+  | Mean frame ms | 41.61, 43.17 | 47.32, 43.48 | +13.72%, +0.72% | +7.22% | regressed, 5% guardrail |
+  | Mean command CPU ms | 12.68, 13.43 | 14.16, 13.65 | +11.68%, +1.61% | +6.64% | regressed, 5% guardrail |
+  | Max window worst ms | 59.3, 61.4 | 73.2, 57.6 | +23.44%, −6.19% | +8.63% | no regression, 10% guardrail |
+
+  Both pair deltas for mean frame and command CPU are nonnegative, so the unmodified tool emits performance `regressed` and screen `reject`. That mechanical screen is not a defensible stable-treatment verdict at this sample size: the pair deltas disagree by 13.00 percentage points for frame time and 29.63 points for worst-window time, making the two-pair medians noise-dominated. The defensible performance conclusion is **inconclusive**; keep the gate default-off and run at least four pairs before either rejecting the CVAR or clearing it. This is not an FPS win and not `eligible_for_confirmation`; a neutral result would not be an FPS win either. The scenario is a short (~40 s), mostly idle post-load observation, not combat.
+- **Not checked:** no four-pair-or-wider confirmation, combat workload, loading-time, thermal, second-save, or second-device conclusion. Treatment logs do confirm activation of the ring-poll yield/futex path, but this screen does not establish its sustained effect.
+
 ## 2026-12-06: CONTINUE (load-save) manual recording and deterministic replay
 
 - **Evidence:** `tools/gameplay_watch.py` has no CONTINUE path; `move_off_continue()` deliberately steps CONTINUE down to NEW GAME, and `tools/start_new_game.sh` hard-codes `--target class-select`. The earlier save/load evidence (`/tmp/opencode/save-load-repro/load-run1/`) was a manual run, not a harness target. The NEW GAME gameplay-HUD ABBA of the same day ended each run within about a second of `hud_ready`, leaving 0-1 post-HUD FPS windows where the verdict layer needs 3, so it could not produce a performance verdict.
