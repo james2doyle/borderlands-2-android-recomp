@@ -37,6 +37,8 @@
 #endif
 #include "rex/graphics/pipeline/shader/published_value.h"
 #include "rex/graphics/pipeline/shader/spirv_translation_snapshot.h"
+#include "rex/graphics/vulkan/atalho_direct_eligibility.h"
+#include "rex/graphics/vulkan/rt_extent_align.h"
 #include "rex/graphics/vulkan/transfer_guest_pass.h"
 #include "rex/graphics/vulkan/transfer_load_coverage.h"
 #include "rex/ui/vulkan/pipeline_cache_storage.h"
@@ -2026,6 +2028,334 @@ void TestTransferGuestPassEligibility() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Atalho direct-to-texture imageStore (atalho_direct_eligibility.h,
+// gpu_atalho_direct_texture)
+// ---------------------------------------------------------------------------
+
+void TestAtalhoDirectEligibility() {
+  using rex::graphics::vulkan::AtalhoDirectEligibilityInput;
+  using rex::graphics::vulkan::AtalhoDirectEstado;
+  using rex::graphics::vulkan::AtalhoDirectStorageUsageInput;
+  using rex::graphics::vulkan::CanAtalhoDirectTexture;
+  using rex::graphics::vulkan::ShouldAddAtalhoStorageUsage;
+
+  auto BaseInput = [] {
+    AtalhoDirectEligibilityInput input;
+    input.cvar_enabled = true;
+    input.format_supports_storage_image = true;
+    input.texture_exists = true;
+    input.texture_has_storage_usage = true;
+    input.has_storage_view = true;
+    input.estado = AtalhoDirectEstado::kBom;
+    input.dest_base = 0x1F5F8000u;
+    input.texture_base = 0x1F5F8000u;
+    input.resolve_width = 1280;
+    input.resolve_height = 720;
+    input.resolve_host_width = 1280;
+    input.resolve_host_height = 720;
+    input.texture_width = 1280;
+    input.texture_height = 720;
+    input.texture_host_width = 1280;
+    input.texture_host_height = 720;
+    input.texture_mip_max_level = 0;
+    input.texture_mip_levels = 1;
+    input.texture_array_layers = 1;
+    input.texture_is_2d = true;
+    input.texture_is_single_layer = true;
+    input.texture_is_tiled = true;
+    input.dest_is_partial_rect = false;
+    input.blit_scaling_mismatch = false;
+    return input;
+  };
+  auto Rejects = [](AtalhoDirectEligibilityInput input) {
+    CHECK_EQ(CanAtalhoDirectTexture(input), false);
+  };
+
+  // Exact whole-texture 1:1 match with every precondition -> direct.
+  CHECK(CanAtalhoDirectTexture(BaseInput()));
+
+  // Feature/format/existence gates.
+  {
+    auto input = BaseInput();
+    input.cvar_enabled = false;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.format_supports_storage_image = false;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.texture_exists = false;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.texture_has_storage_usage = false;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.has_storage_view = false;
+    Rejects(input);
+  }
+
+  // Only a proven (kBom) destination may be written directly: unknown
+  // (first frame / forced take) and poisoned (kRuim) fall back.
+  {
+    auto input = BaseInput();
+    input.estado = AtalhoDirectEstado::kDesconhecido;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.estado = AtalhoDirectEstado::kRuim;
+    Rejects(input);
+  }
+
+  // Base-address and partial-rectangle gates: the shader writes at
+  // the origin, so any offset or sub-rectangle cannot be direct.
+  {
+    auto input = BaseInput();
+    input.dest_base = 0;
+    input.texture_base = 0;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.texture_base = 0x1F5F9000u;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.dest_is_partial_rect = true;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.blit_scaling_mismatch = true;
+    Rejects(input);
+  }
+
+  // Exact guest and host size match, both axes, no zero extents.
+  {
+    auto input = BaseInput();
+    input.resolve_width = 0;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.resolve_width = 640;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.resolve_height = 360;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.texture_width = 2560;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.texture_height = 719;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.resolve_host_width = 2560;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.texture_host_height = 1440;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.resolve_host_height = 0;
+    Rejects(input);
+  }
+
+  // Single-layer 2D, base mip only, tiled (mirrors PlanAtalho).
+  {
+    auto input = BaseInput();
+    input.texture_mip_max_level = 1;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.texture_mip_levels = 2;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.texture_array_layers = 2;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.texture_is_2d = false;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.texture_is_single_layer = false;
+    Rejects(input);
+  }
+  {
+    auto input = BaseInput();
+    input.texture_is_tiled = false;
+    Rejects(input);
+  }
+
+  // --- Storage-usage creation gate (the Turnip/UBWC guard) ---
+  // The gate is shape-only: no atalho-tracking/kBom state is an input,
+  // so a persistent RT texture created on frame 1 (before its base
+  // reaches kBom) gets storage usage. Block-compressed (DXT/BC) and
+  // mipmapped textures are the ones kept on the usual usage flags.
+  auto BaseStorageInput = [] {
+    AtalhoDirectStorageUsageInput input;
+    input.cvar_enabled = true;
+    input.texture_block_compressed = false;
+    input.format_supports_storage_image = true;
+    input.texture_base = 0x1F5F8000u;
+    input.texture_mip_max_level = 0;
+    input.texture_array_layers = 1;
+    input.texture_is_2d = true;
+    input.texture_is_single_layer = true;
+    input.texture_is_tiled = true;
+    input.texture_scaled_resolve = false;
+    input.texture_signed_separate = false;
+    return input;
+  };
+  auto RejectsStorage = [](AtalhoDirectStorageUsageInput input) {
+    CHECK_EQ(ShouldAddAtalhoStorageUsage(input), false);
+  };
+
+  CHECK(ShouldAddAtalhoStorageUsage(BaseStorageInput()));
+  {
+    auto input = BaseStorageInput();
+    input.cvar_enabled = false;  // default-off: never add storage usage
+    RejectsStorage(input);
+  }
+  {
+    auto input = BaseStorageInput();
+    input.texture_block_compressed = true;  // DXT/BC world texture
+    RejectsStorage(input);
+  }
+  {
+    auto input = BaseStorageInput();
+    input.format_supports_storage_image = false;
+    RejectsStorage(input);
+  }
+  {
+    auto input = BaseStorageInput();
+    input.texture_base = 0;
+    RejectsStorage(input);
+  }
+  {
+    auto input = BaseStorageInput();
+    input.texture_mip_max_level = 3;
+    RejectsStorage(input);
+  }
+  {
+    auto input = BaseStorageInput();
+    input.texture_array_layers = 6;  // cube / stacked layers
+    RejectsStorage(input);
+  }
+  {
+    auto input = BaseStorageInput();
+    input.texture_is_2d = false;
+    RejectsStorage(input);
+  }
+  {
+    auto input = BaseStorageInput();
+    input.texture_is_single_layer = false;
+    RejectsStorage(input);
+  }
+  {
+    auto input = BaseStorageInput();
+    input.texture_is_tiled = false;
+    RejectsStorage(input);
+  }
+  {
+    auto input = BaseStorageInput();
+    input.texture_scaled_resolve = true;
+    RejectsStorage(input);
+  }
+  {
+    auto input = BaseStorageInput();
+    input.texture_signed_separate = true;
+    RejectsStorage(input);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 16-pixel render-target extent padding (rt_extent_align.h,
+// gpu_rt_align_16, Phase 12.1)
+// ---------------------------------------------------------------------------
+
+void TestRenderTargetExtentAlign16() {
+  using rex::graphics::vulkan::AlignRenderTargetExtent16;
+  using rex::graphics::vulkan::RenderTargetExtent16;
+
+  // Generous device limits (real maxImageDimension2D / maxFramebuffer*
+  // values are far above every extent exercised here).
+  constexpr uint32_t kMax = 16384;
+
+  auto Expect = [](RenderTargetExtent16 actual, uint32_t expected_width,
+                   uint32_t expected_height) {
+    CHECK_EQ(actual.width, expected_width);
+    CHECK_EQ(actual.height, expected_height);
+  };
+
+  // CVAR off: passthrough, even for extents that are not 16-aligned.
+  Expect(AlignRenderTargetExtent16(360, 1824, kMax, kMax, false), 360, 1824);
+  Expect(AlignRenderTargetExtent16(680, 968, kMax, kMax, false), 680, 968);
+  Expect(AlignRenderTargetExtent16(1, 1, kMax, kMax, false), 1, 1);
+  Expect(AlignRenderTargetExtent16(1280, 2048, kMax, kMax, false), 1280, 2048);
+
+  // Already 16-aligned extents are unchanged when the CVAR is on.
+  Expect(AlignRenderTargetExtent16(1280, 2048, kMax, kMax, true), 1280, 2048);
+  Expect(AlignRenderTargetExtent16(16, 16, kMax, kMax, true), 16, 16);
+
+  // The four real non-16-aligned 4x MSAA targets from the [rt-align] probe
+  // on the Borderlands 2 MAIN MENU.
+  Expect(AlignRenderTargetExtent16(360, 1824, kMax, kMax, true), 368, 1824);
+  Expect(AlignRenderTargetExtent16(680, 968, kMax, kMax, true), 688, 976);
+  Expect(AlignRenderTargetExtent16(440, 1496, kMax, kMax, true), 448, 1504);
+  Expect(AlignRenderTargetExtent16(200, 3280, kMax, kMax, true), 208, 3280);
+
+  // Max-limit clamping: the padded extent never exceeds the max, and the
+  // dimension whose aligned size fits is still padded.
+  // Width clamps below its aligned size (368) but stays above the original.
+  Expect(AlignRenderTargetExtent16(360, 1824, 363, kMax, true), 363, 1824);
+  // Height clamps below its aligned size (976) but stays above the original.
+  Expect(AlignRenderTargetExtent16(680, 968, kMax, 970, true), 688, 970);
+  // A max exactly at the aligned size still allows full padding.
+  Expect(AlignRenderTargetExtent16(360, 968, 368, 976, true), 368, 976);
+  // A max equal to the original size leaves that dimension unpadded (never
+  // shrunk below min(value, max)) while the other dimension still pads.
+  Expect(AlignRenderTargetExtent16(360, 968, 360, kMax, true), 360, 976);
+  // An original already above the max clamps to min(value, max) per axis.
+  Expect(AlignRenderTargetExtent16(2000, 2000, 1024, 512, true), 1024, 512);
+  Expect(AlignRenderTargetExtent16(361, 1824, 360, kMax, true), 360, 1824);
+  // A zero max means no limit was supplied: padding is not clamped to zero.
+  Expect(AlignRenderTargetExtent16(360, 1824, 0, 0, true), 368, 1824);
+
+  // Zero dimensions pass through unchanged on either axis, CVAR on or off.
+  Expect(AlignRenderTargetExtent16(0, 720, kMax, kMax, true), 0, 720);
+  Expect(AlignRenderTargetExtent16(1280, 0, kMax, kMax, true), 1280, 0);
+  Expect(AlignRenderTargetExtent16(0, 0, kMax, kMax, true), 0, 0);
+  Expect(AlignRenderTargetExtent16(0, 17, kMax, kMax, false), 0, 17);
+  Expect(AlignRenderTargetExtent16(0, 17, kMax, kMax, true), 0, 17);
+}
+
 }  // namespace
 
 int main() {
@@ -2056,6 +2386,8 @@ int main() {
   TestTransferLoadDontCareCoverage();
   TestTransferRenderAreaAndTightCoverage();
   TestTransferGuestPassEligibility();
+  TestAtalhoDirectEligibility();
+  TestRenderTargetExtentAlign16();
 
   std::printf("%d passed, %d failed\n", g_passed, g_failed);
   return g_failed == 0 ? 0 : 1;

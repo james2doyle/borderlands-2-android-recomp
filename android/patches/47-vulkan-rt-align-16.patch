@@ -1,0 +1,195 @@
+diff -ruN '--exclude=out' '--exclude=build' a/include/rex/graphics/vulkan/rt_extent_align.h b/include/rex/graphics/vulkan/rt_extent_align.h
+--- a/include/rex/graphics/vulkan/rt_extent_align.h	1969-12-31 16:00:00.000000000 -0800
++++ b/include/rex/graphics/vulkan/rt_extent_align.h	2026-12-07 09:52:37.100892321 -0700
+@@ -0,0 +1,86 @@
++#pragma once
++// rex-free 16-pixel render-target extent padding (Phase 12.1,
++// gpu_rt_align_16).
++//
++// Adreno/Turnip prefers (and for some MSAA targets effectively requires)
++// render-target extents aligned to 16 pixels. The [rt-align] probe in
++// CreateRenderTarget found four non-16-aligned 4x MSAA targets on the
++// Borderlands 2 MAIN MENU: 360x1824, 680x968, 440x1496 (depth) and
++// 200x3280 (color). Padding the host Vulkan extent up to the next
++// multiple of 16 at *allocation* time gives those targets the alignment
++// Adreno wants (e.g. 680x968 -> 688x976), while every guest-visible size
++// stays exactly as the guest surface describes it.
++//
++// This padding MUST be applied only at the Vulkan allocation and
++// framebuffer layer (CreateRenderTarget's VkImageCreateInfo extent and
++// GetHostRenderTargetsFramebuffer's host_extent in render_target_cache.cpp).
++// It must NOT change GetWidth()/GetRenderTargetHeight() in
++// pipeline/render_target/cache.cpp: those feed EDRAM ownership, transfer
++// rectangles and resolve bounds, which all stay in unpadded guest texels.
++//
++// This header deliberately has no Vulkan/ReXGlue types so the exact
++// padding/clamping decisions can be unit-tested offline
++// (tests/tier_a_tests.cpp).
++
++#include <algorithm>
++#include <cstdint>
++#include <limits>
++
++namespace rex::graphics::vulkan {
++
++struct RenderTargetExtent16 {
++  uint32_t width = 0;
++  uint32_t height = 0;
++
++  bool operator==(const RenderTargetExtent16& other) const {
++    return width == other.width && height == other.height;
++  }
++};
++
++namespace rt_extent_align_detail {
++
++// Rounds `value` up to the next multiple of 16, clamped to `max_value`.
++// The result never shrinks below min(value, max_value): when the aligned
++// size would exceed the device limit, the limit itself is returned (which
++// is >= min(value, max_value) whenever max_value > 0). A zero `max_value`
++// means no limit was supplied and is treated as unbounded, so padding can
++// never clamp a nonzero extent down to a zero-sized (invalid) image; the
++// call sites pass real VkPhysicalDeviceLimits values, which are >= 1.
++// Computed in 64-bit so value + 15 cannot wrap for large extents.
++inline uint32_t AlignDimensionUpTo16Clamped(uint32_t value, uint32_t max_value) {
++  if (value == 0) {
++    return 0;
++  }
++  uint64_t aligned = (uint64_t(value) + 15u) & ~uint64_t(15u);
++  uint64_t floor_value = value;
++  if (max_value != 0) {
++    floor_value = std::min<uint64_t>(value, max_value);
++    aligned = std::min(aligned, uint64_t(max_value));
++  }
++  aligned =
++      std::min(aligned, uint64_t(std::numeric_limits<uint32_t>::max()));
++  aligned = std::max(aligned, floor_value);
++  return static_cast<uint32_t>(aligned);
++}
++
++}  // namespace rt_extent_align_detail
++
++// Pads (width, height) up to 16-pixel multiples when `align_16` is set,
++// each dimension clamped to its own max (maxImageDimension2D at image
++// creation, maxFramebufferWidth/Height at framebuffer creation). Returns
++// {width, height} unchanged when `align_16` is false or either dimension
++// is zero.
++inline RenderTargetExtent16 AlignRenderTargetExtent16(uint32_t width,
++                                                      uint32_t height,
++                                                      uint32_t max_width,
++                                                      uint32_t max_height,
++                                                      bool align_16) {
++  if (!align_16 || width == 0 || height == 0) {
++    return RenderTargetExtent16{width, height};
++  }
++  return RenderTargetExtent16{
++      rt_extent_align_detail::AlignDimensionUpTo16Clamped(width, max_width),
++      rt_extent_align_detail::AlignDimensionUpTo16Clamped(height, max_height)};
++}
++
++}  // namespace rex::graphics::vulkan
+diff -ruN '--exclude=out' '--exclude=build' a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
+--- a/src/graphics/vulkan/render_target_cache.cpp	2026-12-07 09:23:49.198996984 -0700
++++ b/src/graphics/vulkan/render_target_cache.cpp	2026-12-07 09:53:05.526012910 -0700
+@@ -38,6 +38,7 @@
+ #include <rex/graphics/vulkan/command_processor.h>
+ #include <rex/graphics/vulkan/deferred_command_buffer.h>
+ #include <rex/graphics/vulkan/render_target_cache.h>
++#include <rex/graphics/vulkan/rt_extent_align.h>
+ #include <rex/graphics/vulkan/transfer_load_coverage.h>
+ #include <rex/graphics/vulkan/transfer_render_pass.h>
+ #include <rex/graphics/xenos.h>
+@@ -206,6 +207,21 @@
+                     "pass on the first frame and the comparison then keeps the correct per-pixel winner. "
+                     "Set false to A/B.")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++// Phase 12.1 (Adreno 16-pixel render-target alignment padding): the [rt-align]
++// probe found four non-16-aligned 4x MSAA targets on the BL2 MAIN MENU
++// (360x1824, 680x968, 440x1496 depth, 200x3280 color). When on, host Vulkan
++// image and framebuffer extents are padded up to 16-pixel multiples at
++// allocation/framebuffer creation only (never in the guest
++// GetWidth()/GetRenderTargetHeight() sizes that feed EDRAM ownership,
++// transfer rectangles and resolve bounds), clamped to the device limits.
++REXCVAR_DEFINE_BOOL(gpu_rt_align_16, false, "GPU/Vulkan",
++                    "Phase 12.1: pad Vulkan render-target image and host-framebuffer extents up to "
++                    "16-pixel multiples for Adreno/Turnip alignment (see rt_extent_align.h). Applied "
++                    "only at image allocation and host framebuffer creation, clamped to "
++                    "maxImageDimension2D / maxFramebufferWidth / maxFramebufferHeight; guest EDRAM "
++                    "ownership, transfer rectangles and resolve bounds keep the unpadded extent. "
++                    "Default off for A/B.")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+ 
+ namespace rex::graphics::vulkan {
+ 
+@@ -4993,22 +5009,45 @@
+   image_create_info.pNext = nullptr;
+   image_create_info.flags = 0;
+   image_create_info.imageType = VK_IMAGE_TYPE_2D;
+-  image_create_info.extent.width = HostScaleX(key.GetWidth());
+-  image_create_info.extent.height =
++  const uint32_t unpadded_width = HostScaleX(key.GetWidth());
++  const uint32_t unpadded_height =
+       HostScaleY(GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples));
++  // Phase 12.1: optionally pad the host image extent to a 16-pixel multiple
++  // for Adreno alignment. This is allocation-only padding: the guest key /
++  // GetWidth() / GetRenderTargetHeight() sizes are unchanged, so EDRAM
++  // ownership, transfers and resolves keep working in guest texels. Clamped
++  // to maxImageDimension2D so the padded extent never exceeds the device
++  // image limit.
++  const uint32_t max_image_extent = vulkan_device->properties().maxImageDimension2D;
++  const auto padded_extent = AlignRenderTargetExtent16(
++      unpadded_width, unpadded_height, max_image_extent, max_image_extent,
++      REXCVAR_GET(gpu_rt_align_16));
++  image_create_info.extent.width = padded_extent.width;
++  image_create_info.extent.height = padded_extent.height;
+   image_create_info.extent.depth = 1;
+   // Phase 12.1 Adreno alignment inventory: log only the first 32 creations
+-  // whose extent is not 16-aligned in either dimension (creation-time only,
+-  // so this is bounded and off the frame path).
+-  if ((image_create_info.extent.width & 15) != 0 || (image_create_info.extent.height & 15) != 0) {
++  // whose (unpadded) extent is not 16-aligned in either dimension, or that
++  // gpu_rt_align_16 pads (creation-time only, so this is bounded and off the
++  // frame path).
++  if ((unpadded_width & 15) != 0 || (unpadded_height & 15) != 0 ||
++      padded_extent.width != unpadded_width || padded_extent.height != unpadded_height) {
+     static std::atomic<uint32_t> rt_align_logged{0};
+     if (rt_align_logged.load(std::memory_order_relaxed) < 32) {
+       const uint32_t n = rt_align_logged.fetch_add(1, std::memory_order_relaxed) + 1;
+       if (n <= 32) {
+-        REXGPU_INFO("[rt-align] n={} extent={}x{} depth={} fmt={} pitch_tiles={} msaa={}", n,
+-                    image_create_info.extent.width, image_create_info.extent.height,
+-                    uint32_t(key.is_depth), uint32_t(key.resource_format),
+-                    uint32_t(key.pitch_tiles_at_32bpp), uint32_t(key.msaa_samples));
++        if (padded_extent.width != unpadded_width ||
++            padded_extent.height != unpadded_height) {
++          REXGPU_INFO(
++              "[rt-align] n={} extent={}x{} padded={}x{} depth={} fmt={} pitch_tiles={} msaa={}",
++              n, unpadded_width, unpadded_height, padded_extent.width, padded_extent.height,
++              uint32_t(key.is_depth), uint32_t(key.resource_format),
++              uint32_t(key.pitch_tiles_at_32bpp), uint32_t(key.msaa_samples));
++        } else {
++          REXGPU_INFO("[rt-align] n={} extent={}x{} depth={} fmt={} pitch_tiles={} msaa={}", n,
++                      unpadded_width, unpadded_height, uint32_t(key.is_depth),
++                      uint32_t(key.resource_format), uint32_t(key.pitch_tiles_at_32bpp),
++                      uint32_t(key.msaa_samples));
++        }
+       }
+     }
+   }
+@@ -5470,6 +5509,16 @@
+   host_extent.width = std::min(HostScaleX(host_extent.width), device_properties.maxFramebufferWidth);
+   host_extent.height =
+       std::min(HostScaleY(host_extent.height), device_properties.maxFramebufferHeight);
++  // Phase 12.1: pad the host framebuffer extent to a 16-pixel multiple to
++  // match the padded image allocation in CreateRenderTarget (gpu_rt_align_16;
++  // see rt_extent_align.h). Clamped to maxFramebufferWidth/Height, applied
++  // after the device-limit clamp above. Guest pitch/MSAA sizes upstream are
++  // unchanged.
++  const auto aligned_host_extent = AlignRenderTargetExtent16(
++      host_extent.width, host_extent.height, device_properties.maxFramebufferWidth,
++      device_properties.maxFramebufferHeight, REXCVAR_GET(gpu_rt_align_16));
++  host_extent.width = aligned_host_extent.width;
++  host_extent.height = aligned_host_extent.height;
+   framebuffer_create_info.width = host_extent.width;
+   framebuffer_create_info.height = host_extent.height;
+   framebuffer_create_info.layers = 1;

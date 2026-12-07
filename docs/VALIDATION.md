@@ -5239,3 +5239,15 @@ The cold run's `[pipeline-pressure]` line is `stored_pipelines=1007 created=1007
 - **Device/patch/tests/build:** device `30c1f958` (`M2102K1AC`, Adreno 660, Turnip); patch `android/patches/44-vulkan-transfer-merge-guest-pass.patch` (`gpu_transfer_merge_guest_pass`); `tests/tier_a_tests.cpp` (`5071 passed, 0 failed`); APK `f351ed7e…` (`librexgpu-xenos.so` `a6d07920…`).
 - **Numbers:** `MAIN MENU` screen, T1 (`borderlands_088.log`) vs C1 (`borderlands_089.log`): merged `37.0 / 49.0` transfer passes/frame (75.5%) into the upcoming guest render pass, clean `MAIN MENU`, 0 `FATAL`/`DEVICE_LOST`; `transferencias` `12.8–13.1 ms` T vs `12.6–13.1 ms` C; total GPU `61.1–62.0 ms` T vs `59.5–62.4 ms` C.
 - **Verdict:** neutral — `gpu_transfer_merge_guest_pass` stays default `false`, confirming the ~12.9 ms `transferencias` cost is transfer-shader memory bandwidth rather than TBDR pass setup/reload.
+
+## 2026-12-07: Phase 2.5–2.6 SpirvShader atomic translation snapshot
+
+- **Patch/tests:** `android/patches/45-vulkan-spirv-translation-snapshot.patch` completes Phase 2.5; `5790 passed, 0 failed`.
+- **Numbers:** `borderlands_090.log` (`cache_on`) PASS/clean with `sync=0` vs `borderlands_091.log` (`cache_off`) missing menu text — cold-cache runs skipped Scaleform UI text draws.
+- **Verdict:** Phase 2.5 complete; Phase 2.6 blocked on cold-cache Scaleform text draws, so `async_shader_compilation` stays default `false`.
+
+## 2026-12-07: Atalho direct-to-texture imageStore (Candidate 3) rejected
+
+- **Patch/tests:** `android/patches/46-vulkan-atalho-direct-texture.patch` (`gpu_atalho_direct_texture`, default `false`); `5828 passed, 0 failed`.
+- **Numbers:** `borderlands_094.log` T1 `3.0 direct / 6.0 pool`, `desenho 26.9–27.7 ms`, total `58.6–59.6 ms` vs `borderlands_095.log` C1 `desenho 21.6 ms`, total `53.7 ms`.
+- **Verdict:** rejected — adding `VK_IMAGE_USAGE_STORAGE_BIT` to sampled 2D RT textures disabled Turnip UBWC and regressed `desenho` by +5.3 ms/frame; `gpu_atalho_direct_texture` stays default `false`.

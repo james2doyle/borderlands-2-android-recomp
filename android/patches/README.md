@@ -440,6 +440,27 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   but `transferencias` remained neutral; the default remains false. See
   `docs/VALIDATION.md`.
 
+## 45 SpirvShader atomic translation snapshot
+
+- `45-vulkan-spirv-translation-snapshot.patch` — completes Phase 2.5 by
+  publishing each `SpirvShader` translation result as one immutable atomic
+  snapshot (offline tests in `tests/tier_a_tests.cpp`: `5790 passed, 0 failed`).
+  Screened 2026-12-07: `cache_on` was clean with `sync=0`, but `cache_off`
+  skipped Scaleform UI text draws, so Phase 2.6 stays blocked and
+  `async_shader_compilation` remains default `false`. See
+  `docs/VALIDATION.md`.
+
+## 46 Atalho direct-to-texture imageStore
+
+- `46-vulkan-atalho-direct-texture.patch` — adds
+  `gpu_atalho_direct_texture` (default `false`, Candidate 3) to write the
+  atalho resolve directly to the destination texture via compute
+  `imageStore` (offline tests in `tests/tier_a_tests.cpp`:
+  `5828 passed, 0 failed`). Rejected on `30c1f958` (2026-12-07): adding
+  `VK_IMAGE_USAGE_STORAGE_BIT` to sampled 2D render-target textures disabled
+  Turnip UBWC and regressed `desenho` by +5.3 ms/frame. See
+  `docs/VALIDATION.md`.
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the

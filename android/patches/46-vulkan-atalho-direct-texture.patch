@@ -1,0 +1,997 @@
+diff -ruN '--exclude=out' '--exclude=build' a/include/rex/graphics/cp_times.h b/include/rex/graphics/cp_times.h
+--- a/include/rex/graphics/cp_times.h	2026-12-07 08:31:42.898184287 -0700
++++ b/include/rex/graphics/cp_times.h	2026-12-07 09:14:26.460917147 -0700
+@@ -44,6 +44,13 @@
+   std::atomic<uint32_t> atalho_resolves{0};
+   std::atomic<uint32_t> atalho_hits{0};
+   std::atomic<uint32_t> atalho_misses{0};
++  // gpu_atalho_direct_texture: resolves written straight into the
++  // destination texture by compute imageStore (no pooled AtalhoImage,
++  // no CmdVkBlitImage), and taken atalho resolves that fell back to
++  // the pooled path while the CVAR was on (no eligible texture yet,
++  // no storage view/format, size/mip/partial mismatch).
++  std::atomic<uint32_t> atalho_direct_hits{0};
++  std::atomic<uint32_t> atalho_pool_fallbacks{0};
+   // Ownership transfers between render targets: calls with transfers or clears, and transfer draws.
+   std::atomic<uint32_t> transfer_calls{0};
+   std::atomic<uint32_t> transfer_draws{0};
+diff -ruN '--exclude=out' '--exclude=build' a/include/rex/graphics/pipeline/texture/cache.h b/include/rex/graphics/pipeline/texture/cache.h
+--- a/include/rex/graphics/pipeline/texture/cache.h	2026-12-05 16:39:06.914631290 -0700
++++ b/include/rex/graphics/pipeline/texture/cache.h	2026-12-07 09:14:34.850956134 -0700
+@@ -526,6 +526,15 @@
+   // should be made.
+   Texture* FindOrCreateTexture(TextureKey key);
+ 
++  // Marks the texture up-to-date and arms its guest-memory watches,
++  // acquiring the global critical region (conventionally held by the
++  // load commit path). Used by implementations that fill the texture
++  // without loading from guest memory (the atalho direct-to-texture
++  // resolve shortcut), so a later LoadTextureData does not overwrite
++  // the filled image from the stale guest range. A subsequent guest
++  // write fires the watch and marks the texture outdated again.
++  void MarkTextureUpToDate(Texture& texture);
++
+   static const LoadShaderInfo& GetLoadShaderInfo(LoadShaderIndex load_shader_index) {
+     assert_true(load_shader_index < kLoadShaderCount);
+     return load_shader_info_[load_shader_index];
+diff -ruN '--exclude=out' '--exclude=build' a/include/rex/graphics/vulkan/atalho_direct_eligibility.h b/include/rex/graphics/vulkan/atalho_direct_eligibility.h
+--- a/include/rex/graphics/vulkan/atalho_direct_eligibility.h	1969-12-31 16:00:00.000000000 -0800
++++ b/include/rex/graphics/vulkan/atalho_direct_eligibility.h	2026-12-07 09:23:32.274894635 -0700
+@@ -0,0 +1,195 @@
++#pragma once
++// rex-free eligibility decisions for the atalho direct-to-texture
++// imageStore path (gpu_atalho_direct_texture, Candidate 3).
++//
++// Normally a taken gpu_atalho_resolve shortcut runs the conversion
++// compute shader (atalho_conversao_imagem.cs.glsl) with imageStore into
++// a pooled AtalhoImage, transitions it to TRANSFER_SRC, and
++// VulkanTextureCache::ApplyAtalho later blits it into the real
++// destination texture with CmdVkBlitImage: a second full-area copy per
++// atalho application. When this predicate passes, the same compute
++// shader writes directly into the destination texture's own image
++// (which must have been created with VK_IMAGE_USAGE_STORAGE_BIT and a
++// matching storage view), and ApplyAtalho has nothing left to blit.
++//
++// Turnip/UBWC guard: VK_IMAGE_USAGE_STORAGE_BIT must NOT be added to
++// every texture (it can disable UBWC/opted tiling on Turnip and
++// regress desenho). ShouldAddAtalhoStorageUsage is therefore consulted
++// only at texture creation, and only passes when the feature CVAR is
++// on, the format reports VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT, and the
++// texture shape matches the render-target shape PlanAtalho accepts:
++// uncompressed, single-mip, single-layer, tiled 2D, unscaled and not
++// signed-separate. It deliberately does NOT require the guest base to
++// already be tracked as an atalho destination: persistent render-target
++// textures are created on frame 1, before their base addresses reach
++// kBom (or before the first atalho resolve), and are then reused for
++// the whole session - gating creation on tracked/kBom left those
++// textures without STORAGE_BIT forever (`0.0 direct, 9.0 pool
++// fallback`). The shape is the guard instead: ordinary world/character
++// textures are DXT/BC block-compressed or carry mipmaps
++// (mip_max_level > 0), so they are excluded by `!block_compressed &&
++// mip_max_level == 0`, while uncompressed single-mip 2D render-target
++// textures get the storage usage up front. Direct writes remain gated
++// on kBom at acquire time (CanAtalhoDirectTexture below).
++//
++// Direct-write eligibility (CanAtalhoDirectTexture) is stricter: the
++// compute shader writes at the image origin with the resolve extent,
++// so it is only sound for an exact 1:1 whole-texture match - same
++// guest base address, same guest and host width/height, one mip, one
++// 2D layer, no partial rectangle, no blit/host scaling mismatch, and a
++// kBom state. Anything else falls back cleanly to the pooled
++// AtalhoImage + CmdVkBlitImage path.
++//
++// This header deliberately has no Vulkan/ReXGlue types so the exact
++// decisions can be unit-tested offline (tests/tier_a_tests.cpp).
++// AtalhoDirectEstado mirrors VulkanTextureCache::AtalhoEstado.
++
++#include <cstdint>
++
++namespace rex::graphics::vulkan {
++
++enum class AtalhoDirectEstado : int8_t { kDesconhecido = 0, kBom = 1, kRuim = 2 };
++
++struct AtalhoDirectEligibilityInput {
++  // gpu_atalho_direct_texture CVAR.
++  bool cvar_enabled = false;
++  // vkGetPhysicalDeviceFormatProperties reports
++  // VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT for the destination format.
++  bool format_supports_storage_image = false;
++  // A texture for this guest base address exists in the cache.
++  bool texture_exists = false;
++  // It was created with VK_IMAGE_USAGE_STORAGE_BIT ...
++  bool texture_has_storage_usage = false;
++  // ... and has a usable storage VkImageView for the base mip/layer.
++  bool has_storage_view = false;
++  // atalho_estados_ state for dest_base.
++  AtalhoDirectEstado estado = AtalhoDirectEstado::kDesconhecido;
++  // Guest base address of the resolve destination, and of the texture
++  // (key.base_page << 12). Must be equal and non-zero: the shader has
++  // no destination offset, so a sub-rectangle resolve can never be
++  // written directly.
++  uint32_t dest_base = 0;
++  uint32_t texture_base = 0;
++  // Resolve size in guest texels, and as stored in the pooled image
++  // (host-scaled).
++  uint32_t resolve_width = 0;
++  uint32_t resolve_height = 0;
++  uint32_t resolve_host_width = 0;
++  uint32_t resolve_host_height = 0;
++  // Destination texture size in guest texels, and its host image
++  // extent (guest size times the draw-resolution scale when
++  // scaled_resolve is set).
++  uint32_t texture_width = 0;
++  uint32_t texture_height = 0;
++  uint32_t texture_host_width = 0;
++  uint32_t texture_host_height = 0;
++  // Shape gates mirroring PlanAtalho's texture_ok.
++  uint32_t texture_mip_max_level = 0;
++  uint32_t texture_mip_levels = 1;
++  uint32_t texture_array_layers = 1;
++  bool texture_is_2d = false;
++  bool texture_is_single_layer = false;
++  bool texture_is_tiled = false;
++  // The resolve covers only part of the texture (offset dest_base or a
++  // smaller extent): direct imageStore would land at the wrong place.
++  bool dest_is_partial_rect = false;
++  // The pooled blit would have to scale/reinterpret between the stored
++  // host size and the texture extent; direct writes cannot.
++  bool blit_scaling_mismatch = false;
++};
++
++inline bool CanAtalhoDirectTexture(const AtalhoDirectEligibilityInput& input) {
++  if (!input.cvar_enabled) {
++    return false;
++  }
++  if (!input.format_supports_storage_image) {
++    return false;
++  }
++  if (!input.texture_exists || !input.texture_has_storage_usage ||
++      !input.has_storage_view) {
++    return false;
++  }
++  if (input.estado != AtalhoDirectEstado::kBom) {
++    return false;
++  }
++  if (input.dest_base == 0 || input.dest_base != input.texture_base ||
++      input.dest_is_partial_rect) {
++    return false;
++  }
++  if (input.blit_scaling_mismatch) {
++    return false;
++  }
++  // Exact whole-texture match, in both guest texels and host texels.
++  if (input.resolve_width == 0 || input.resolve_height == 0 ||
++      input.resolve_width != input.texture_width ||
++      input.resolve_height != input.texture_height ||
++      input.resolve_host_width == 0 || input.resolve_host_height == 0 ||
++      input.resolve_host_width != input.texture_host_width ||
++      input.resolve_host_height != input.texture_host_height) {
++    return false;
++  }
++  if (input.texture_mip_max_level != 0 || input.texture_mip_levels != 1) {
++    return false;
++  }
++  if (!input.texture_is_2d || !input.texture_is_single_layer ||
++      input.texture_array_layers != 1) {
++    return false;
++  }
++  if (!input.texture_is_tiled) {
++    return false;
++  }
++  return true;
++}
++
++struct AtalhoDirectStorageUsageInput {
++  // gpu_atalho_direct_texture CVAR.
++  bool cvar_enabled = false;
++  // VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT for the texture's host format.
++  bool format_supports_storage_image = false;
++  // The texture's format is block-compressed (host BC format, or a
++  // guest DXT/BC format decompressed on load). Block-compressed
++  // textures never receive storage usage: together with the
++  // single-mip requirement this keeps STORAGE_BIT off ordinary
++  // world/character textures (DXT/BC or mipmapped) and limits it to
++  // uncompressed single-mip 2D render-target/UI textures. No
++  // atalho-tracking state is consulted here (see the header comment):
++  // persistent RT textures are created before their bases reach kBom.
++  bool texture_block_compressed = false;
++  uint32_t texture_base = 0;
++  uint32_t texture_mip_max_level = 0;
++  uint32_t texture_array_layers = 1;
++  bool texture_is_2d = false;
++  bool texture_is_single_layer = false;
++  bool texture_is_tiled = false;
++  bool texture_scaled_resolve = false;
++  bool texture_signed_separate = false;
++};
++
++// Whether CreateTexture may add VK_IMAGE_USAGE_STORAGE_BIT (and create
++// the matching storage view) to a new texture. This is the Turnip/UBWC
++// guard: every input must hold, so storage usage stays limited to
++// uncompressed, single-mip, tiled, single-layer 2D textures whose
++// format supports storage images - the render-target shape. Whether a
++// given block-compressed/mipmapped texture could ever be an atalho
++// destination is irrelevant here; such textures keep their usual
++// usage flags and desenho/UBWC behaviour is unchanged.
++inline bool ShouldAddAtalhoStorageUsage(const AtalhoDirectStorageUsageInput& input) {
++  if (!input.cvar_enabled || input.texture_block_compressed ||
++      !input.format_supports_storage_image) {
++    return false;
++  }
++  if (input.texture_base == 0) {
++    return false;
++  }
++  if (input.texture_mip_max_level != 0 || input.texture_array_layers != 1 ||
++      !input.texture_is_2d || !input.texture_is_single_layer ||
++      !input.texture_is_tiled) {
++    return false;
++  }
++  if (input.texture_scaled_resolve || input.texture_signed_separate) {
++    return false;
++  }
++  return true;
++}
++
++}  // namespace rex::graphics::vulkan
+diff -ruN '--exclude=out' '--exclude=build' a/include/rex/graphics/vulkan/texture_cache.h b/include/rex/graphics/vulkan/texture_cache.h
+--- a/include/rex/graphics/vulkan/texture_cache.h	2026-12-05 16:39:07.133912742 -0700
++++ b/include/rex/graphics/vulkan/texture_cache.h	2026-12-07 09:23:41.980953283 -0700
+@@ -102,6 +102,12 @@
+     xenos::TextureFormat format = xenos::TextureFormat(0);
+     VkFormat vk_format = VK_FORMAT_UNDEFINED;
+     int32_t image = -1;  // atalho image pool index, -1 = only watching the readers
++    // gpu_atalho_direct_texture: the compute imageStore already wrote
++    // straight into the destination texture's own image, so there is
++    // no pool image (image stays -1) and ApplyAtalho must not blit.
++    // Unlike a watch-only entry, guest memory was left unwritten, so
++    // stale-range tracking applies exactly like a pooled entry.
++    bool direct_to_texture = false;
+     uint32_t host_width = 0;  // of the region stored in the image
+     uint32_t host_height = 0;
+     uint64_t frame = 0;
+@@ -124,6 +130,34 @@
+   // A resolve copied to guest memory the usual way: shortcuts over that memory are stale.
+   void AtalhoNormalWrite(uint32_t start, uint32_t length);
+ 
++  // gpu_atalho_direct_texture: an existing texture eligible to receive
++  // the atalho compute imageStore directly. `texture` is an opaque
++  // VulkanTexture* to be handed back to AtalhoDirectTextureWritten /
++  // AbortAtalhoDirectTexture. On success a barrier transitioning the
++  // texture image from its tracked usage layout to
++  // VK_IMAGE_LAYOUT_GENERAL has been pushed (the caller submits
++  // barriers before dispatching, like AcquireAtalhoImage) and the
++  // tracked usage is kGeneral. On failure nothing was pushed and the
++  // caller must use the pooled AtalhoImage path.
++  struct AtalhoDirectTarget {
++    void* texture = nullptr;
++    VkImage image = VK_NULL_HANDLE;
++    VkImageView storage_view = VK_NULL_HANDLE;
++  };
++  bool TryAcquireAtalhoDirectTexture(uint32_t dest_base, VkFormat vk_format,
++                                     uint32_t resolve_width, uint32_t resolve_height,
++                                     uint32_t resolve_host_width, uint32_t resolve_host_height,
++                                     AtalhoDirectTarget& target_out);
++  // After the direct imageStore dispatch: pushes the barrier back to
++  // SHADER_READ_ONLY_OPTIMAL, restores the tracked sampled usage, and
++  // marks the base mip up-to-date (arming its guest watch) so
++  // LoadTextureData does not overwrite it from stale guest memory.
++  void AtalhoDirectTextureWritten(const AtalhoDirectTarget& target);
++  // Same layout restore as AtalhoDirectTextureWritten, but the
++  // dispatch never happened: contents are whatever they were before
++  // the GENERAL transition and the texture is NOT marked up-to-date.
++  void AbortAtalhoDirectTexture(const AtalhoDirectTarget& target);
++
+   // Must be called within a frame - creates and untiles textures needed by
+   // shaders, and enqueues transitioning them into the sampled usage. This may
+   // bind compute pipelines (notifying the command processor about that), and
+@@ -238,6 +272,9 @@
+       kTransferDestination,
+       kGuestShaderSampled,
+       kSwapSampled,
++      // Transiently in VK_IMAGE_LAYOUT_GENERAL while a direct atalho
++      // imageStore writes the texture (see TryAcquireAtalhoDirectTexture).
++      kGeneral,
+     };
+ 
+     // Takes ownership of the image and its memory.
+@@ -247,6 +284,20 @@
+ 
+     VkImage image() const { return image_; }
+ 
++    // Host image format chosen at creation (formats[0] in CreateTexture).
++    VkFormat vk_format() const { return vk_format_; }
++    void SetVkFormat(VkFormat format) { vk_format_ = format; }
++
++    // Direct atalho imageStore support: the image was created with
++    // VK_IMAGE_USAGE_STORAGE_BIT and this is its identity-swizzle 2D
++    // base-mip/base-layer storage view (VK_NULL_HANDLE without the usage).
++    bool has_atalho_storage_usage() const { return has_atalho_storage_usage_; }
++    VkImageView atalho_storage_view() const { return atalho_storage_view_; }
++    void SetAtalhoStorage(VkImageView storage_view) {
++      atalho_storage_view_ = storage_view;
++      has_atalho_storage_usage_ = storage_view != VK_NULL_HANDLE;
++    }
++
+     // Doesn't transition (the caller must insert the barrier).
+     Usage SetUsage(Usage new_usage) {
+       Usage old_usage = usage_;
+@@ -307,6 +358,9 @@
+ 
+     VkImage image_;
+     VmaAllocation allocation_;
++    VkFormat vk_format_ = VK_FORMAT_UNDEFINED;
++    VkImageView atalho_storage_view_ = VK_NULL_HANDLE;
++    bool has_atalho_storage_usage_ = false;
+ 
+     Usage usage_ = Usage::kUndefined;
+ 
+@@ -412,6 +466,16 @@
+   std::unordered_map<uint32_t, AtalhoEstado> atalho_estados_;
+   std::unordered_map<VkFormat, bool> atalho_format_blit_;
+   std::unordered_map<VkFormat, bool> atalho_format_storage_;
++  // gpu_atalho_direct_texture registry: guest base address -> textures
++  // created with storage usage + view (see CreateTexture). Entries are
++  // removed by VulkanTexture's destructor; several keys can share a
++  // base address, and TryAcquireAtalhoDirectTexture re-validates the
++  // exact shape/format of each candidate before writing.
++  std::unordered_map<uint32_t, std::vector<VulkanTexture*>> atalho_direct_textures_;
++  void RegisterAtalhoDirectTexture(VulkanTexture* texture);
++  void UnregisterAtalhoDirectTexture(VulkanTexture* texture);
++  bool AtalhoFormatSupportsStorage(VkFormat format);
++  void FinishAtalhoDirectTexture(const AtalhoDirectTarget& target, bool written);
+   VkPipelineStageFlags guest_shader_pipeline_stages_;
+ 
+   // Using the Vulkan Memory Allocator because texture count in games is
+diff -ruN '--exclude=out' '--exclude=build' a/src/graphics/pipeline/texture/cache.cpp b/src/graphics/pipeline/texture/cache.cpp
+--- a/src/graphics/pipeline/texture/cache.cpp	2026-12-05 16:39:06.983282389 -0700
++++ b/src/graphics/pipeline/texture/cache.cpp	2026-12-07 09:14:37.143966840 -0700
+@@ -1110,6 +1110,11 @@
+   return texture;
+ }
+ 
++void TextureCache::MarkTextureUpToDate(Texture& texture) {
++  auto global_lock = global_critical_region_.Acquire();
++  texture.MakeUpToDateAndWatch(global_lock);
++}
++
+ bool TextureCache::LoadTextureData(Texture& texture) {
+   PendingTextureLoad pending_load;
+   PendingSharedMemoryRange pending_ranges[2];
+diff -ruN '--exclude=out' '--exclude=build' a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+--- a/src/graphics/vulkan/command_processor.cpp	2026-12-07 08:31:45.017181915 -0700
++++ b/src/graphics/vulkan/command_processor.cpp	2026-12-07 09:14:28.616927138 -0700
+@@ -3008,6 +3008,8 @@
+         REXGPU_INFO("atalho de resolve por quadro: {:.1f} resolves, {:.1f} texturas preenchidas, {:.2f} perdidos",
+                     count(g_cp_times.atalho_resolves), count(g_cp_times.atalho_hits),
+                     count(g_cp_times.atalho_misses));
++        REXGPU_INFO("atalho direct-to-texture por quadro: {:.1f} direct, {:.1f} pool fallback",
++                    count(g_cp_times.atalho_direct_hits), count(g_cp_times.atalho_pool_fallbacks));
+         REXGPU_INFO(
+             "tempos por quadro: {:.1f} ms = ocioso {:.1f} + WAIT_REG_MEM {:.1f} ({:.1f}) + draws {:.1f} "
+             "({:.0f}) + resolves {:.1f} ({:.0f}) + swap {:.1f} (ref {:.1f} sub {:.1f} exec {:.1f} endcb {:.1f}) + resto {:.1f} | de ello: espera GPU {:.1f} "
+diff -ruN '--exclude=out' '--exclude=build' a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
+--- a/src/graphics/vulkan/render_target_cache.cpp	2026-12-07 08:33:04.721165649 -0700
++++ b/src/graphics/vulkan/render_target_cache.cpp	2026-12-07 09:23:49.198996984 -0700
+@@ -92,6 +92,16 @@
+ REXCVAR_DEFINE_BOOL(gpu_atalho_image_store, true, "GPU",
+                     "Write resolve shortcut directly via compute imageStore instead of SSBO + CopyBufferToImage")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++REXCVAR_DEFINE_BOOL(gpu_atalho_direct_texture, false, "GPU/Vulkan",
++                    "Resolve shortcut: when the destination texture already exists with "
++                    "VK_IMAGE_USAGE_STORAGE_BIT (added at creation for uncompressed, "
++                    "single-mip, tiled, single-layer 2D textures whose format supports "
++                    "storage images - persistent RT textures are created on frame 1, "
++                    "before their bases reach kBom), write the atalho compute imageStore "
++                    "directly into that texture and skip the pooled AtalhoImage + "
++                    "CmdVkBlitImage copy. Ineligible resolves fall back to the pooled "
++                    "path. Default off for A/B")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ REXCVAR_DEFINE_BOOL(gpu_atalho_all_depth, true, "GPU/Vulkan",
+                     "Allow Atalho resolve shortcut for all k_24_8/k_24_8_FLOAT depth resolves")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+@@ -3643,11 +3653,40 @@
+                                   atalho_img_layout != VK_NULL_HANDLE;
+     VkImage atalho_image = VK_NULL_HANDLE;
+     VkImageView atalho_storage_view = VK_NULL_HANDLE;
+-    atalho.image = texture_cache.AcquireAtalhoImage(atalho.vk_format, atalho.host_width,
+-                                                    atalho.host_height, atalho_image,
+-                                                    want_image_store, &atalho_storage_view);
+-    const bool use_image_store = want_image_store && atalho.image >= 0 &&
+-                                 atalho_storage_view != VK_NULL_HANDLE;
++    // gpu_atalho_direct_texture: if an eligible destination texture
++    // already exists (exact format/size match, storage usage + view,
++    // kBom - see atalho_direct_eligibility.h), the imageStore below
++    // writes straight into it and ApplyAtalho has no blit left to do.
++    // Depth resolves keep the pooled path. Any ineligibility (texture
++    // not created yet, not created with storage usage, format without
++    // STORAGE_IMAGE_BIT, size/mip/partial mismatch, not kBom) falls
++    // back cleanly to the pooled AtalhoImage below. Textures are
++    // created with storage usage from their shape alone (see
++    // CreateTexture), including persistent RT textures created on
++    // frame 1 before their bases reached kBom.
++    VulkanTextureCache::AtalhoDirectTarget direct_target;
++    const bool direct_cvar = REXCVAR_GET(gpu_atalho_direct_texture);
++    bool use_direct = false;
++    if (direct_cvar && want_image_store && !atalho_depth) {
++      use_direct = texture_cache.TryAcquireAtalhoDirectTexture(
++          atalho.dest_base, atalho.vk_format, atalho.width, atalho.height, atalho.host_width,
++          atalho.host_height, direct_target);
++      if (use_direct) {
++        atalho_image = direct_target.image;
++        atalho_storage_view = direct_target.storage_view;
++        atalho.direct_to_texture = true;
++      }
++    }
++    if (!use_direct) {
++      if (direct_cvar) {
++        g_cp_times.atalho_pool_fallbacks.fetch_add(1, std::memory_order_relaxed);
++      }
++      atalho.image = texture_cache.AcquireAtalhoImage(atalho.vk_format, atalho.host_width,
++                                                      atalho.host_height, atalho_image,
++                                                      want_image_store, &atalho_storage_view);
++    }
++    const bool use_image_store = want_image_store && atalho_storage_view != VK_NULL_HANDLE &&
++                                 (use_direct || atalho.image >= 0);
+     const uint32_t texel_bytes = atalho_mode == 2 ? 8 : 4;
+     bool atalho_written = false;
+     if (use_image_store) {
+@@ -3703,7 +3742,14 @@
+         command_buffer.CmdVkPushConstants(atalho_img_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                                           sizeof(atalho_constants), &atalho_constants);
+         command_buffer.CmdVkDispatch((atalho.host_width + 7) / 8, (atalho.host_height + 7) / 8, 1);
+-        texture_cache.AtalhoImageWritten(atalho.image, true);
++        if (use_direct) {
++          // GENERAL -> SHADER_READ_ONLY_OPTIMAL, sampled usage
++          // restored, base mip marked up-to-date (see texture_cache).
++          texture_cache.AtalhoDirectTextureWritten(direct_target);
++          g_cp_times.atalho_direct_hits.fetch_add(1, std::memory_order_relaxed);
++        } else {
++          texture_cache.AtalhoImageWritten(atalho.image, true);
++        }
+         atalho_written = true;
+       }
+     } else if (atalho_mode != 4) {
+@@ -3791,6 +3837,13 @@
+       written_address_out = resolve_info.copy_dest_extent_start;
+       written_length_out = resolve_info.copy_dest_extent_length;
+       copied = true;
++    } else if (use_direct) {
++      // Descriptor allocation failed after the texture was
++      // transitioned to GENERAL: restore the sampled layout (the
++      // dispatch never ran, so nothing was marked up-to-date) and
++      // let the resolve fall through to the normal copy path.
++      texture_cache.AbortAtalhoDirectTexture(direct_target);
++      atalho.direct_to_texture = false;
+     } else if (atalho.image >= 0) {
+       texture_cache.ReleaseAtalhoImage(atalho.image);
+       atalho.image = -1;
+diff -ruN '--exclude=out' '--exclude=build' a/src/graphics/vulkan/texture_cache.cpp b/src/graphics/vulkan/texture_cache.cpp
+--- a/src/graphics/vulkan/texture_cache.cpp	2026-12-05 16:39:07.140567903 -0700
++++ b/src/graphics/vulkan/texture_cache.cpp	2026-12-07 09:24:07.883110440 -0700
+@@ -11,6 +11,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <atomic>
+ #include <chrono>
+ #include <cstddef>
+ #include <cstdio>
+@@ -34,6 +35,7 @@
+ #include <rex/graphics/flags.h>
+ #include <rex/graphics/pipeline/texture/info.h>
+ #include <rex/graphics/pipeline/texture/util.h>
++#include <rex/graphics/vulkan/atalho_direct_eligibility.h>
+ #include <rex/graphics/vulkan/command_processor.h>
+ #include <rex/graphics/vulkan/deferred_command_buffer.h>
+ #include <rex/graphics/vulkan/texture_cache.h>
+@@ -76,6 +78,11 @@
+ REXCVAR_DEFINE_INT32(gpu_log_cargas_texturas, 0, "GPU",
+                      "Debug: log this many texture loads from guest memory, after the first 20000 (so the game "
+                      "is in play), with address, size and format");
++// Defined in render_target_cache.cpp alongside the other atalho CVARs.
++REXCVAR_DECLARE(bool, gpu_atalho_direct_texture);
++// Defined in command_processor.cpp; gates the capped [atalho-direct]
++// fallback diagnostics in TryAcquireAtalhoDirectTexture below.
++REXCVAR_DECLARE(bool, gpu_cronometro);
+ 
+ #include <rex/platform.h>
+ #if REX_PLATFORM_SWITCH
+@@ -1753,7 +1760,59 @@
+   image_create_info.arrayLayers = is_3d ? 1 : depth_or_array_size;
+   image_create_info.samples = VK_SAMPLE_COUNT_1_BIT;
+   image_create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
++  // gpu_atalho_direct_texture (Turnip/UBWC guard): STORAGE usage is
++  // added when the CVAR is on, this format supports storage images,
++  // and the shape matches the render-target shape PlanAtalho accepts
++  // (below via ShouldAddAtalhoStorageUsage): uncompressed,
++  // single-mip, single-layer, tiled 2D, unscaled. It must NOT require
++  // the guest base to already be tracked as an atalho destination:
++  // BL2 creates its persistent render-target textures on frame 1,
++  // before their base addresses reach kBom (or before the first
++  // atalho resolve), and reuses those same VulkanTexture objects for
++  // the entire session, so a tracked-dest gate here was always false
++  // at creation and left all 9 persistent RT textures on the pool
++  // fallback forever. Regular world/character textures are DXT/BC
++  // block-compressed or have mipmaps (mip_max_level > 0), so they are
++  // excluded by the !block_compressed + single-mip conditions and
++  // keep their usual usage flags (UBWC intact); only uncompressed
++  // single-mip 2D render-target/UI textures get STORAGE_BIT.
++  const uint32_t guest_base = key.base_page << 12;
++  // Block-compression of the chosen host format, mirroring the
++  // formats[0] selection above, plus the guest format type so DXT/BC
++  // textures stay excluded even on devices where they are
++  // decompressed on load (host block_compressed == false there).
++  bool host_block_compressed = host_format.format_unsigned.block_compressed;
++  if (host_format.format_signed.format == VK_FORMAT_UNDEFINED) {
++    host_block_compressed = host_format.format_unsigned.block_compressed;
++  } else if (host_format.format_unsigned.format == VK_FORMAT_UNDEFINED) {
++    host_block_compressed = host_format.format_signed.block_compressed;
++  } else if (IsSignedVersionSeparateForFormat(key)) {
++    host_block_compressed = key.signed_separate
++                                ? host_format.format_signed.block_compressed
++                                : host_format.format_unsigned.block_compressed;
++  }
++  const FormatInfo* guest_format_info = FormatInfo::Get(key.format);
++  const bool guest_block_compressed =
++      guest_format_info != nullptr && guest_format_info->type == FormatType::kCompressed;
++  AtalhoDirectStorageUsageInput storage_input;
++  storage_input.cvar_enabled = REXCVAR_GET(gpu_atalho_direct_texture);
++  storage_input.texture_block_compressed = host_block_compressed || guest_block_compressed;
++  storage_input.format_supports_storage_image =
++      storage_input.cvar_enabled && AtalhoFormatSupportsStorage(formats[0]);
++  storage_input.texture_base = guest_base;
++  storage_input.texture_mip_max_level = key.mip_max_level;
++  storage_input.texture_array_layers = is_3d ? 1 : key.GetDepthOrArraySize();
++  storage_input.texture_is_2d = key.dimension == xenos::DataDimension::k2DOrStacked ||
++                                key.dimension == xenos::DataDimension::k2DOrStacked;
++  storage_input.texture_is_single_layer = storage_input.texture_array_layers == 1;
++  storage_input.texture_is_tiled = key.tiled != 0;
++  storage_input.texture_scaled_resolve = key.scaled_resolve != 0;
++  storage_input.texture_signed_separate = key.signed_separate != 0;
++  const bool want_atalho_storage = ShouldAddAtalhoStorageUsage(storage_input);
+   image_create_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
++  if (want_atalho_storage) {
++    image_create_info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
++  }
+   if (!REXCVAR_GET(gpu_probe_texread_bases).empty() ||
+       !REXCVAR_GET(gpu_probe_texload_base).empty()) {
+     // Both probes read level 0 back with vkCmdCopyImageToBuffer; the bit is
+@@ -1786,7 +1845,28 @@
+     return nullptr;
+   }
+ 
+-  return std::unique_ptr<Texture>(new VulkanTexture(*this, key, image, allocation));
++  auto vulkan_texture = std::unique_ptr<VulkanTexture>(new VulkanTexture(*this, key, image, allocation));
++  vulkan_texture->SetVkFormat(formats[0]);
++  if (want_atalho_storage) {
++    // Identity-swizzle 2D base-mip/base-layer view for the compute
++    // imageStore, mirroring the pooled AtalhoImage storage view. If
++    // creation fails the texture simply never qualifies for the
++    // direct path and atalho keeps using the pool.
++    VkImageViewCreateInfo view_info = {};
++    view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
++    view_info.image = image;
++    view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
++    view_info.format = formats[0];
++    view_info.subresourceRange = ui::vulkan::util::InitializeSubresourceRange();
++    view_info.subresourceRange.levelCount = 1;
++    view_info.subresourceRange.layerCount = 1;
++    VkImageView storage_view = VK_NULL_HANDLE;
++    if (dfn.vkCreateImageView(device, &view_info, nullptr, &storage_view) == VK_SUCCESS) {
++      vulkan_texture->SetAtalhoStorage(storage_view);
++      RegisterAtalhoDirectTexture(vulkan_texture.get());
++    }
++  }
++  return std::unique_ptr<Texture>(std::move(vulkan_texture));
+ }
+ 
+ bool VulkanTextureCache::EnsureScaledResolveMemoryCommitted(uint32_t start_unscaled,
+@@ -2966,12 +3046,18 @@
+ }
+ 
+ VulkanTextureCache::VulkanTexture::~VulkanTexture() {
+-  const VulkanTextureCache& vulkan_texture_cache =
+-      static_cast<const VulkanTextureCache&>(texture_cache());
++  VulkanTextureCache& vulkan_texture_cache = static_cast<VulkanTextureCache&>(texture_cache());
++  // Drop any direct-atalho registry entry before the image goes away.
++  // The cache outlives its textures (DestroyAllTextures runs in its
++  // destructor body, before its members are destroyed), so this is safe.
++  vulkan_texture_cache.UnregisterAtalhoDirectTexture(this);
+   const ui::vulkan::VulkanDevice* const vulkan_device =
+       vulkan_texture_cache.command_processor_.GetVulkanDevice();
+   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
+   const VkDevice device = vulkan_device->device();
++  if (atalho_storage_view_ != VK_NULL_HANDLE) {
++    dfn.vkDestroyImageView(device, atalho_storage_view_, nullptr);
++  }
+   for (const auto& view_pair : views_) {
+     dfn.vkDestroyImageView(device, view_pair.second, nullptr);
+   }
+@@ -4373,6 +4459,14 @@
+       access_mask = VK_ACCESS_SHADER_READ_BIT;
+       layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+       break;
++    case VulkanTexture::Usage::kGeneral:
++      // Transient atalho direct-to-texture imageStore state (see
++      // TryAcquireAtalhoDirectTexture): written by compute, then
++      // transitioned back to sampled by FinishAtalhoDirectTexture.
++      stage_mask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
++      access_mask = VK_ACCESS_SHADER_WRITE_BIT;
++      layout = VK_IMAGE_LAYOUT_GENERAL;
++      break;
+   }
+ }
+ 
+@@ -4399,6 +4493,246 @@
+   return it != atalho_estados_.end() ? it->second : AtalhoEstado::kDesconhecido;
+ }
+ 
++bool VulkanTextureCache::AtalhoFormatSupportsStorage(VkFormat format) {
++  auto it = atalho_format_storage_.find(format);
++  if (it != atalho_format_storage_.end()) {
++    return it->second;
++  }
++  const ui::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
++  VkFormatProperties properties;
++  vulkan_device->vulkan_instance()->functions().vkGetPhysicalDeviceFormatProperties(
++      vulkan_device->physical_device(), format, &properties);
++  const bool supported =
++      (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
++  atalho_format_storage_.emplace(format, supported);
++  return supported;
++}
++
++void VulkanTextureCache::RegisterAtalhoDirectTexture(VulkanTexture* texture) {
++  if (!texture || !texture->has_atalho_storage_usage()) {
++    return;
++  }
++  const uint32_t base = texture->key().base_page << 12;
++  std::vector<VulkanTexture*>& candidates = atalho_direct_textures_[base];
++  if (std::find(candidates.begin(), candidates.end(), texture) == candidates.end()) {
++    candidates.push_back(texture);
++  }
++}
++
++void VulkanTextureCache::UnregisterAtalhoDirectTexture(VulkanTexture* texture) {
++  if (!texture) {
++    return;
++  }
++  auto it = atalho_direct_textures_.find(texture->key().base_page << 12);
++  if (it == atalho_direct_textures_.end()) {
++    return;
++  }
++  std::vector<VulkanTexture*>& candidates = it->second;
++  candidates.erase(std::remove(candidates.begin(), candidates.end(), texture), candidates.end());
++  if (candidates.empty()) {
++    atalho_direct_textures_.erase(it);
++  }
++}
++
++bool VulkanTextureCache::TryAcquireAtalhoDirectTexture(uint32_t dest_base, VkFormat vk_format,
++                                                       uint32_t resolve_width,
++                                                       uint32_t resolve_height,
++                                                       uint32_t resolve_host_width,
++                                                       uint32_t resolve_host_height,
++                                                       AtalhoDirectTarget& target_out) {
++  target_out = {};
++  if (!REXCVAR_GET(gpu_atalho_direct_texture)) {
++    return false;
++  }
++  const AtalhoEstado estado = GetAtalhoEstado(dest_base);
++  // Fallback diagnostics: when gpu_cronometro is on, log the first 8
++  // fallbacks of kBom resolves (strictly capped, so a hot resolve loop
++  // cannot flood logcat) with the reason no candidate qualified, so a
++  // run can verify why any remaining resolves still take the pool.
++  // Non-kBom fallbacks are expected and stay silent.
++  const bool log_fallbacks = REXCVAR_GET(gpu_cronometro) && estado == AtalhoEstado::kBom;
++  static std::atomic<uint32_t> fallback_logs{0};
++  const char* fallback_reason = "no candidate";
++  VkFormat fallback_format = VK_FORMAT_UNDEFINED;
++  uint32_t fallback_width = 0;
++  uint32_t fallback_height = 0;
++  uint32_t fallback_host_width = 0;
++  uint32_t fallback_host_height = 0;
++  uint32_t fallback_mip_max_level = 0;
++  uint32_t fallback_layers = 0;
++  auto LogFallback = [&](size_t candidate_count) {
++    if (!log_fallbacks) {
++      return;
++    }
++    const uint32_t n = fallback_logs.fetch_add(1, std::memory_order_relaxed) + 1;
++    if (n > 8) {
++      return;
++    }
++    REXGPU_INFO(
++        "[atalho-direct] fallback #{} reason={} dest={:08X} fmt={} cand_fmt={} resolve={}x{} "
++        "host={}x{} tex={}x{} tex_host={}x{} mip={} layers={} candidates={}",
++        n, fallback_reason, dest_base, uint32_t(vk_format), uint32_t(fallback_format),
++        resolve_width, resolve_height, resolve_host_width, resolve_host_height, fallback_width,
++        fallback_height, fallback_host_width, fallback_host_height, fallback_mip_max_level,
++        fallback_layers, candidate_count);
++  };
++  auto it = atalho_direct_textures_.find(dest_base);
++  if (it == atalho_direct_textures_.end()) {
++    LogFallback(0);
++    return false;
++  }
++  for (VulkanTexture* candidate : it->second) {
++    if (!candidate) {
++      fallback_reason = "null candidate";
++      continue;
++    }
++    fallback_format = candidate->vk_format();
++    // Exact host-format match: a mismatched format would need the
++    // pooled conversion/blit instead.
++    if (candidate->vk_format() != vk_format) {
++      fallback_reason = "format mismatch";
++      continue;
++    }
++    if (candidate->atalho_storage_view() == VK_NULL_HANDLE) {
++      fallback_reason = "no storage view";
++      continue;
++    }
++    const TextureKey& key = candidate->key();
++    const uint32_t texture_base = key.base_page << 12;
++    uint32_t texture_host_width = key.GetWidth();
++    uint32_t texture_host_height = key.GetHeight();
++    if (key.scaled_resolve) {
++      texture_host_width *= draw_resolution_scale_x();
++      texture_host_height *= draw_resolution_scale_y();
++    }
++    AtalhoDirectEligibilityInput input;
++    input.cvar_enabled = true;
++    input.format_supports_storage_image = AtalhoFormatSupportsStorage(vk_format);
++    input.texture_exists = true;
++    input.texture_has_storage_usage = candidate->has_atalho_storage_usage();
++    input.has_storage_view = candidate->atalho_storage_view() != VK_NULL_HANDLE;
++    input.estado = static_cast<AtalhoDirectEstado>(estado);
++    input.dest_base = dest_base;
++    input.texture_base = texture_base;
++    input.resolve_width = resolve_width;
++    input.resolve_height = resolve_height;
++    input.resolve_host_width = resolve_host_width;
++    input.resolve_host_height = resolve_host_height;
++    input.texture_width = key.GetWidth();
++    input.texture_height = key.GetHeight();
++    input.texture_host_width = texture_host_width;
++    input.texture_host_height = texture_host_height;
++    input.texture_mip_max_level = key.mip_max_level;
++    input.texture_mip_levels = key.mip_max_level + 1;
++    input.texture_array_layers = key.GetDepthOrArraySize();
++    input.texture_is_2d = key.dimension == xenos::DataDimension::k2DOrStacked ||
++                          key.dimension == xenos::DataDimension::k2DOrStacked;
++    input.texture_is_single_layer = input.texture_array_layers == 1;
++    input.texture_is_tiled = key.tiled != 0;
++    input.dest_is_partial_rect = dest_base != texture_base;
++    input.blit_scaling_mismatch = false;
++    fallback_width = input.texture_width;
++    fallback_height = input.texture_height;
++    fallback_host_width = texture_host_width;
++    fallback_host_height = texture_host_height;
++    fallback_mip_max_level = key.mip_max_level;
++    fallback_layers = input.texture_array_layers;
++    if (!CanAtalhoDirectTexture(input)) {
++      // Name the first failing gate (mirrors CanAtalhoDirectTexture's
++      // checks) for the capped fallback log below.
++      if (!input.format_supports_storage_image) {
++        fallback_reason = "format lacks storage image";
++      } else if (!input.texture_has_storage_usage) {
++        fallback_reason = "no storage usage";
++      } else if (!input.has_storage_view) {
++        fallback_reason = "no storage view";
++      } else if (input.estado != AtalhoDirectEstado::kBom) {
++        fallback_reason = "estado not kBom";
++      } else if (input.dest_is_partial_rect || input.dest_base != input.texture_base) {
++        fallback_reason = "partial rect / base mismatch";
++      } else if (input.blit_scaling_mismatch) {
++        fallback_reason = "blit scaling mismatch";
++      } else if (input.resolve_width == 0 || input.resolve_height == 0 ||
++                 input.resolve_width != input.texture_width ||
++                 input.resolve_height != input.texture_height) {
++        fallback_reason = "extent mismatch (guest)";
++      } else if (input.resolve_host_width == 0 || input.resolve_host_height == 0 ||
++                 input.resolve_host_width != input.texture_host_width ||
++                 input.resolve_host_height != input.texture_host_height) {
++        fallback_reason = "extent mismatch (host)";
++      } else if (input.texture_mip_max_level != 0 || input.texture_mip_levels != 1) {
++        fallback_reason = "mip mismatch";
++      } else if (!input.texture_is_2d || !input.texture_is_single_layer ||
++                 input.texture_array_layers != 1) {
++        fallback_reason = "shape mismatch (dimension/layers)";
++      } else if (!input.texture_is_tiled) {
++        fallback_reason = "not tiled";
++      } else {
++        fallback_reason = "ineligible";
++      }
++      continue;
++    }
++    // Eligible: transition the texture image to GENERAL for the
++    // compute imageStore, mirroring AcquireAtalhoImage's barrier for
++    // the pooled image. The caller submits barriers before dispatch.
++    candidate->MarkAsUsed();
++    const VulkanTexture::Usage old_usage = candidate->SetUsage(VulkanTexture::Usage::kGeneral);
++    if (old_usage != VulkanTexture::Usage::kGeneral) {
++      VkPipelineStageFlags src_stage, dst_stage;
++      VkAccessFlags src_access, dst_access;
++      VkImageLayout old_layout, new_layout;
++      GetTextureUsageMasks(old_usage, src_stage, src_access, old_layout);
++      GetTextureUsageMasks(VulkanTexture::Usage::kGeneral, dst_stage, dst_access, new_layout);
++      command_processor_.PushImageMemoryBarrier(
++          candidate->image(), ui::vulkan::util::InitializeSubresourceRange(), src_stage, dst_stage,
++          src_access, dst_access, old_layout, new_layout);
++    }
++    target_out.texture = candidate;
++    target_out.image = candidate->image();
++    target_out.storage_view = candidate->atalho_storage_view();
++    return true;
++  }
++  LogFallback(it->second.size());
++  return false;
++}
++
++void VulkanTextureCache::FinishAtalhoDirectTexture(const AtalhoDirectTarget& target, bool written) {
++  auto* texture = static_cast<VulkanTexture*>(target.texture);
++  if (!texture) {
++    return;
++  }
++  VkPipelineStageFlags src_stage, dst_stage;
++  VkAccessFlags src_access, dst_access;
++  VkImageLayout old_layout, new_layout;
++  GetTextureUsageMasks(VulkanTexture::Usage::kGeneral, src_stage, src_access, old_layout);
++  GetTextureUsageMasks(VulkanTexture::Usage::kGuestShaderSampled, dst_stage, dst_access, new_layout);
++  command_processor_.PushImageMemoryBarrier(
++      texture->image(), ui::vulkan::util::InitializeSubresourceRange(), src_stage, dst_stage,
++      src_access, dst_access, old_layout, new_layout);
++  texture->SetUsage(VulkanTexture::Usage::kGuestShaderSampled);
++  texture->MarkAsUsed();
++  // Flush now: unlike the pooled path (whose TRANSFER_SRC barrier is
++  // flushed by ApplyAtalho's SubmitBarriers before the blit), a direct
++  // texture that is already up-to-date may be sampled next without
++  // any intervening texture-cache barrier submit.
++  command_processor_.SubmitBarriers(true);
++  if (written) {
++    // Guest memory was never written by the direct resolve, so mark
++    // the base mip up-to-date (arming its watch): LoadTextureData
++    // must not overwrite the image from the stale guest range, and a
++    // later guest write fires the watch to reload as usual.
++    MarkTextureUpToDate(*texture);
++  }
++}
++
++void VulkanTextureCache::AtalhoDirectTextureWritten(const AtalhoDirectTarget& target) {
++  FinishAtalhoDirectTexture(target, true);
++}
++
++void VulkanTextureCache::AbortAtalhoDirectTexture(const AtalhoDirectTarget& target) {
++  FinishAtalhoDirectTexture(target, false);
++}
++
+ int32_t VulkanTextureCache::AcquireAtalhoImage(VkFormat format, uint32_t width, uint32_t height,
+                                                VkImage& image_out, bool for_storage,
+                                                VkImageView* storage_view_out) {
+@@ -4547,7 +4881,9 @@
+   }
+   atalhos_.push_back(atalho);
+   atalhos_.back().frame = frame;
+-  if (atalho.image >= 0) {
++  // Direct entries also left guest memory unwritten (the data is in
++  // the texture), so they get the same stale tracking as pooled ones.
++  if (atalho.image >= 0 || atalho.direct_to_texture) {
+     const uint32_t stale_end = atalho.extent_start + atalho.extent_length;
+     atalho_stale_.erase(std::remove_if(atalho_stale_.begin(), atalho_stale_.end(),
+                                        [&](const AtalhoStale& s) {
+@@ -4568,7 +4904,7 @@
+   for (size_t i = atalhos_.size(); i-- > 0;) {
+     const Atalho& old = atalhos_[i];
+     if (old.extent_start < start + length && start < old.extent_start + old.extent_length) {
+-      if (old.image >= 0) {
++      if (old.image >= 0 || old.direct_to_texture) {
+         // Its memory was never written, and now part of it is: a reader of the whole range would mix both.
+         atalho_estados_[old.dest_base] = AtalhoEstado::kRuim;
+       }
+@@ -4650,9 +4986,11 @@
+     const uint32_t width = std::min(a.width, key.GetWidth() - offset_x);
+     const uint32_t height = std::min(a.height, key.GetHeight() - offset_y);
+     covered += uint64_t(width) * height;
+-    if (a.image < 0) {
++    if (a.image < 0 && !a.direct_to_texture) {
+       any_watch_only = true;
+     } else {
++      // Pooled parts are blitted by ApplyAtalho; direct parts already
++      // hold their data in this texture and ApplyAtalho skips them.
+       plan.parts.push_back({i, offset_x, offset_y, width, height});
+     }
+   }
+@@ -4669,7 +5007,7 @@
+       // 2026-11-14) — a reader-shape mismatch means the hosting geometry
+       // is misunderstood for that dest, not just transient. Stale hosted
+       // entries (image>=0) really are stale, so they still poison.
+-      const bool pitch_only_entry = texture_ok && a.image < 0 &&
++      const bool pitch_only_entry = texture_ok && a.image < 0 && !a.direct_to_texture &&
+                                     a.format == key.format &&
+                                     a.vk_format == image_format &&
+                                     a.dest_base >= start &&
+@@ -4689,7 +5027,7 @@
+                     overlapping.size());
+       }
+       atalho_estados_[a.dest_base] = AtalhoEstado::kRuim;
+-      if (a.image >= 0) {
++      if (a.image >= 0 || a.direct_to_texture) {
+         g_cp_times.atalho_misses.fetch_add(1, std::memory_order_relaxed);
+       }
+     }
+@@ -4705,6 +5043,33 @@
+   }
+   // Watched resolves were written to guest memory: the texture loads from it, the shortcuts go on top.
+   plan.full = !any_watch_only && covered >= uint64_t(key.GetWidth()) * key.GetHeight();
++  // Direct entries were already written into their texture at resolve
++  // time: a partial (kind 2) plan would load guest data over them and
++  // ApplyAtalho could not restore the region (there is no pool image
++  // to blit from). Direct eligibility requires an exact whole-texture
++  // match, so plan.full must hold whenever a direct part is present;
++  // if it ever does not, poison like any other mismatch (the load
++  // below overwrites from guest memory and the next resolve takes
++  // the normal path) instead of keeping a half-direct texture.
++  bool any_direct = false;
++  for (const AtalhoPart& part : plan.parts) {
++    any_direct = any_direct || atalhos_[part.atalho].direct_to_texture;
++  }
++  if (any_direct && !plan.full) {
++    for (size_t n = overlapping.size(); n-- > 0;) {
++      const Atalho& a = atalhos_[overlapping[n]];
++      if (a.direct_to_texture) {
++        atalho_estados_[a.dest_base] = AtalhoEstado::kRuim;
++        g_cp_times.atalho_misses.fetch_add(1, std::memory_order_relaxed);
++      }
++    }
++    std::sort(overlapping.begin(), overlapping.end());
++    for (size_t n = overlapping.size(); n-- > 0;) {
++      ReleaseAtalho(overlapping[n]);
++    }
++    plan.parts.clear();
++    return 0;
++  }
+   if (plan.parts.empty()) {
+     std::sort(overlapping.begin(), overlapping.end());
+     for (size_t n = overlapping.size(); n-- > 0;) {
+@@ -4717,13 +5082,20 @@
+ 
+ void VulkanTextureCache::ApplyAtalho(VulkanTexture& texture, const AtalhoPlan& plan, bool after_load) {
+   command_processor_.MarcarGpu(VulkanCommandProcessor::GpuEtapa::kAtalho);
+-  if (after_load) {
++  // Direct parts already hold their data in this texture (written by
++  // the resolve-time imageStore): no transfer-destination transition
++  // and no blit for them. Only transition when a pooled part blits.
++  bool has_blit = false;
++  for (const AtalhoPart& part : plan.parts) {
++    has_blit = has_blit || !atalhos_[part.atalho].direct_to_texture;
++  }
++  if (has_blit && after_load) {
+     // The blits overwrite parts of what the load just copied into the texture.
+     command_processor_.PushImageMemoryBarrier(
+         texture.image(), ui::vulkan::util::InitializeSubresourceRange(), VK_PIPELINE_STAGE_TRANSFER_BIT,
+         VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+-  } else {
++  } else if (has_blit) {
+     texture.MarkAsUsed();
+     VulkanTexture::Usage old_usage = texture.SetUsage(VulkanTexture::Usage::kTransferDestination);
+     if (old_usage != VulkanTexture::Usage::kTransferDestination) {
+@@ -4737,9 +5109,16 @@
+                                                 new_layout);
+     }
+   }
+-  command_processor_.SubmitBarriers(true);
++  if (has_blit) {
++    command_processor_.SubmitBarriers(true);
++  }
+   for (const AtalhoPart& part : plan.parts) {
+     const Atalho& a = atalhos_[part.atalho];
++    if (a.direct_to_texture) {
++      // Already in the texture; counted as atalho_direct_hits at
++      // resolve time, not as a blit hit here.
++      continue;
++    }
+     VkImageBlit region = {};
+     region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+     region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
