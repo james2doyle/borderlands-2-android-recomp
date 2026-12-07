@@ -9888,3 +9888,52 @@ name = "sub_834632D8"
 
 [entrypoint.functions.0x83464D28]
 name = "sub_83464D28"
+
+# 2026-12-06 device MISSING_FUNC closure (seed-only; vtable runs 93/5, 5/1, 587/11 not call-site bounded)
+[entrypoint.functions.0x82C56F18]
+name = "sub_82C56F18"
+
+[entrypoint.functions.0x82D6DC18]
+name = "sub_82D6DC18"
+
+[entrypoint.functions.0x8330EB90]
+name = "sub_8330EB90"
+
+# 2026-12-06 filtered tail-target batch: 4 multi-site forward cross-function b targets
+# 0x83270884 deferred: codegen unresolved 0x832706E0/0x832706FC
+[entrypoint.functions.0x830B9E7C]
+name = "sub_830B9E7C"
+
+[entrypoint.functions.0x830CBFEC]
+name = "sub_830CBFEC"
+
+[entrypoint.functions.0x831DA6B4]
+name = "sub_831DA6B4"
+
+[entrypoint.functions.0x82DA4954]
+name = "sub_82DA4954"
+
+# 2026-12-06 filtered tail-target batch, second wave: 8 single-site forward cross-function b targets
+[entrypoint.functions.0x82C0AAA4]
+name = "sub_82C0AAA4"
+
+[entrypoint.functions.0x82C5DFDC]
+name = "sub_82C5DFDC"
+
+[entrypoint.functions.0x82DA48D4]
+name = "sub_82DA48D4"
+
+[entrypoint.functions.0x83320CA0]
+name = "sub_83320CA0"
+
+[entrypoint.functions.0x83320CB0]
+name = "sub_83320CB0"
+
+[entrypoint.functions.0x83356570]
+name = "sub_83356570"
+
+[entrypoint.functions.0x833565F8]
+name = "sub_833565F8"
+
+[entrypoint.functions.0x833659BC]
+name = "sub_833659BC"
