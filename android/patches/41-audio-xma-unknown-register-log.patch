@@ -1,0 +1,8 @@
+--- a/src/audio/xma_decoder.cpp
++++ b/src/audio/xma_decoder.cpp
+@@ -36,0 +37,2 @@
++REXCVAR_DEFINE_BOOL(audio_xma_unknown_register_log, true, "Audio",
++                    "Log writes to unknown XMA registers; disable to avoid hot-loop log floods");
+@@ -618 +620 @@
+-        } else {
++        } else if (REXCVAR_GET(audio_xma_unknown_register_log)) {

@@ -97,7 +97,7 @@ REXCVAR_DEFINE_BOOL(bl_workqueue_kick, false, kCategory,
                     "Kick the TID11 work-queue wait on event 0x400088CC")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
-REXCVAR_DEFINE_BOOL(bl_d3d9_ring_poll_yield, false, kCategory,
+REXCVAR_DEFINE_BOOL(bl_d3d9_ring_poll_yield, true, kCategory,
                     "Backoff-yield after bounded busy runs in D3D9 ring poll sub_82E67CD8")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 

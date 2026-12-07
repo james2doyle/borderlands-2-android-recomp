@@ -1,12 +1,12 @@
 # Android Borderlands 2 Performance Improvement Plan
 
-- **Status:** Phase 0 complete; the 2026-11-26 MAIN MENU profile identifies generated guest/runtime CPU as the primary current bottleneck. Phase 1.2 remains default-off after a rejected ABBA and an inconclusive reliability smoke. The adaptive D3D9 ring-poll backoff is a default-off candidate with a reproducible menu CPU win and neutral/better cadence; it has now passed gameplay-HUD correctness/no-regression validation (mean frame −3.54% median, worst frame −7.99%, command CPU −7.54%) but is not an FPS improvement. The every-wait `bl_workqueue_kick` pre-signal is a large CPU regression: disabling it removes the work-queue thread from the hot table and improves gameplay-HUD mean frame, command CPU, and worst frame. A 2026-11-27 four-pair confirmation measured −9.50%, −16.93%, and −19.24% median deltas, and the no-kick default is promoted to false on 2026-11-27. The query-poll backoff is rejected. The 2026-11-27 ThinLTO and
+- **Status:** Phase 0 complete; the 2026-11-26 MAIN MENU profile identifies generated guest/runtime CPU as the primary current bottleneck. Phase 1.2 remains default-off after a rejected ABBA and an inconclusive reliability smoke. The adaptive D3D9 ring-poll backoff is enabled by default for CPU efficiency after matched profiles showed a 39.9% app-CPU reduction and neutral cadence; it is not an FPS improvement. The every-wait `bl_workqueue_kick` pre-signal is a large CPU regression: disabling it removes the work-queue thread from the hot table and improves gameplay-HUD mean frame, command CPU, and worst frame. A 2026-11-27 four-pair confirmation measured −9.50%, −16.93%, and −19.24% median deltas, and the no-kick default is promoted to false on 2026-11-27. The query-poll backoff is rejected. The 2026-11-27 ThinLTO and
 `armv8.2-a+dotprod+fp16+rcpc` target screens are both null on MAIN MENU and not
 promoted. The zero-timeout fence-poll screen shows no reproducible MAIN MENU win; its 4-pair
 gameplay follow-up was inconclusive, and it is not promoted.
 The Bink validation passed 4/4 with vision-checked movie frames. The no-kick work-queue default is promoted. The focused same-build menu A/B confirms the new
 default: app CPU −41.3% median, FPS +26.0%, mean frame −20.4%, command CPU −39.2%. The ring gate
-remains default-off. Save/load is
+is default-on for CPU efficiency, not an FPS improvement. Save/load is
 validated by the vision-checked HUD frames (see the 2026-11-26 correction in
 [VALIDATION.md](VALIDATION.md)); the earlier D3D9 query-completion stall and unlocated spin
 function were a screen-classifier false positive:
@@ -44,11 +44,11 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
    gate is closed: the 2026-11-26 load run reaches the Claptrap's Place gameplay HUD (`+90` health,
    `LV 01`, `7/37` ammo, minimap, objective, crosshair), and the earlier "dark/unknown level-load
    screen" was a classifier false positive. The ring gate is gameplay-HUD validated with no
-   regression and remains default-off. The no-kick work-queue candidate is four-pair confirmed on
+   regression and is now default-on for CPU efficiency. The no-kick work-queue candidate is four-pair confirmed on
    gameplay-HUD (2026-11-27: mean frame −9.50%, command CPU −16.93%, worst frame −19.24% median)
    and `bl_workqueue_kick` is default false (promoted 2026-11-27, new-build APK `2ea51dc1…`). The Bink gate is
    closed with 4/4 `post_confirm` passes and vision-checked Windshear movie frames.
-2. **Elevate generated-code and build work.** Phase 5.1 register localization is blocked by a call/ABI codegen defect (2026-11-27 screen); Phase 5.4 semantic interposition is a no-op on this build (2026-11-27 screen); Clang PGO's profile path is fixed but the first PGO build is null against a same-source-tree non-PGO control (2026-11-27 screen, see [Phase 5.2](ANDROID_PERFORMANCE_PLAN.md#52-clang-pgo)). ThinLTO was screened 2026-11-27 (0.53% smaller `.text`, null MENU CPU, gameplay-HUD pass, not promoted); the `armv8.2-a+dotprod+fp16+rcpc` screen was also null on MENU with no reproducible win (2026-11-27) and is not promoted. Either path stays an isolated, default-preserving experiment with hook and correctness gates.
+2. **Reduce GPU frame time and evaluate CPU/GPU overlap.** Corrected 2026-12-06 watchdog attribution shows guest tid 22 entering the D3D9 ring/query polls after movie playback, not a stale movie clock. Matched Perfetto profiles show `bl_d3d9_ring_poll_yield` cutting app CPU by 39.9% and the hottest ring thread by 69.2%, but cadence remains neutral because Vulkan timestamps report about 34.3 ms of GPU work per frame (17.9 ms drawing, 7.6 ms transfers, 3.9 ms resolve shortcut). `vulkan_max_frames_in_flight=2` is rejected (mean frame +8.79%, command CPU +5.42%, worst window +19.45%); keep default 1 and address the measured GPU stages rather than adding queueing. Do not treat ring-yield CPU savings as an FPS win. Phase 5.1 register localization remains blocked by a call/ABI codegen defect; Phase 5.4 semantic interposition is a no-op; PGO, ThinLTO, and ARM target tuning remain unpromoted after their 2026-11-27 screens. Either generated-code path stays an isolated, default-preserving experiment with hook and correctness gates.
 3. **Validate every gameplay claim before promotion.** MAIN MENU proves the current CPU ceiling
    but does not authorize a gameplay optimization. For each candidate, capture matched Bink and
    gameplay-HUD CPU, frame, image, audio, and thermal evidence. The ring gate's gameplay-HUD recheck
@@ -81,7 +81,7 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
 runs the original guest poll first and reads only `ctx.r3`; a zero result is a completed wait,
 while a nonzero result is still busy. The hook never writes guest registers or memory.
 
-- `bl_d3d9_ring_poll_yield=false` gates `sub_82E67CD8`.
+- `bl_d3d9_ring_poll_yield=true` gates `sub_82E67CD8` (enabled for efficiency, not FPS).
 - `bl_d3d9_query_poll_yield=false` gates `sub_82E68B08`.
 - `bl_d3d9_poll_yield_interval=16` is the busy-poll spin window (clamped to `1..4096`).
   Each site has its own thread-local state. A zero result clears the spin counter, the 16-yield
@@ -94,7 +94,7 @@ while a nonzero result is still busy. The hook never writes guest registers or m
   non-Linux builds retain the original `sleep_for` fallback. The query poll is unchanged.
 - `rex::thread::MaybeYield()` supplies the host scheduler yield and memory barrier.
 - Bounded `[borderlands][d3d9 ring poll]` / `[borderlands][d3d9 query poll]` logs record yield
-  and backoff activation; both remain default-off.
+  and backoff activation; ring yield defaults on, query yield remains off.
 
 The spin window and backoff were chosen from upstream ReXGlue's 16-yield/50-1000 us shape
 (commit `ecf56926f2b2efcb1622205c2be230e7b5674f02`). The fixed endless-yield policy was replaced
@@ -104,21 +104,22 @@ intervals, the 4096 clamp without counter overflow, and the full backoff sequenc
 2026-12-05 event-driven ring variant also has a real-futex timeout regression test; the prior
 menu/gameplay results below describe the older timed-backoff implementation, not this new variant.
 
-Screen one gate at a time with the other gate omitted (default false). The corrected tool cold-boots
-before applying the override, so the TOML is live when `title_watch.py` starts the app:
+When rescreening a gate, pin both arms explicitly; ring yield now defaults true and query yield
+false. The corrected tool cold-boots before applying the override, so the TOML is live when
+`title_watch.py` starts the app:
 
 ```sh
-# Ring poll treatment; control omits --cvar/--value.
+# Ring poll disabled treatment; control uses the new default-on behavior.
 python3 -B tools/menu_profile.py capture --serial 30c1f958 --duration 30 \
-  --cvar bl_d3d9_ring_poll_yield --value true --out /tmp/menu-ring-yield
+  --cvar bl_d3d9_ring_poll_yield --value false --out /tmp/menu-ring-no-yield
 
 # Query poll treatment; run only after the ring result is known.
 python3 -B tools/menu_profile.py capture --serial 30c1f958 --duration 30 \
   --cvar bl_d3d9_query_poll_yield --value true --out /tmp/menu-query-yield
 ```
 
-Both gates remain default-off until independent device evidence passes the correctness and
-performance gates below. The 2026-11-26 campaign accepted the ring gate as a promising
+Ring yield is now default-on for efficiency; query yield remains off. The 2026-11-26 campaign
+accepted the ring gate as a promising
 experimental candidate: reproducible 20–21% Perfetto app CPU reduction and neutral/better menu
 cadence, with ring busy-wait samples falling from 933 to 3–4. The query gate was rejected
 (FPS −3.2%, worst frame +5.2%, command CPU +7.4%) despite a 742→1 reduction in query
@@ -161,7 +162,7 @@ infrastructure all pass. Performance is `no_regression`: paired medians are mean
 (5% guardrail), command CPU **−2.25%** (5% improvement noise band), and worst window **+0.41%**
 (10% guardrail). Mean-frame pair deltas remain dispersed (+14.21%, +2.00%, −9.70%, −1.78%), so the
 neutral median is not an FPS improvement or a promotion signal. The screen verdict is
-`pass (keep_default_off)`; `bl_d3d9_ring_poll_yield` remains default-off. This covers the short,
+`pass (keep_default_off)`; `bl_d3d9_ring_poll_yield` was subsequently promoted to default-on for CPU efficiency, not FPS. This covers the short,
 mostly idle load-save scenario, not combat. See [VALIDATION.md](VALIDATION.md) for the full gate
 and per-pair evidence.
 
@@ -318,7 +319,7 @@ Use fresh output directories for every device campaign. `android/run_test.sh` fo
 
 A repeatable baseline exists, with device, hash, patch-stack, and config identity recorded. Performance and cross-arm image verdicts are available, and the no-fragment-stage inventory and descriptor/upload counters are captured before CPU-recording or shader-safety work. If BL2 emits no-fragment color pipelines, validate the Turnip empty-fragment fix before Phase 2 async compilation. No optimization phase starts before this baseline is captured.
 
-**Status:** Phase 0 baseline instrumentation is complete. The 2026-11-26 MAIN MENU system profile now supplies the steady-state CPU/memory/thermal baseline in Section 0. The no-kick work-queue default was promoted on 2026-11-27; the ring gate remains default-off. Save/load and Bink are validated, but no gameplay FPS improvement is claimed.
+**Status:** Phase 0 baseline instrumentation is complete. The 2026-11-26 MAIN MENU system profile now supplies the steady-state CPU/memory/thermal baseline in Section 0. The no-kick work-queue default was promoted on 2026-11-27; the ring gate is default-on for efficiency, not FPS. Save/load and Bink are validated, but no gameplay FPS improvement is claimed.
 
 ## 6. Phase 1 — Low-risk scheduling, UI, and audio wins
 
@@ -874,7 +875,9 @@ Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T
 - [x] Ring-gate candidate: menu CPU/cadence gates pass; gameplay-HUD correctness/no-regression validation complete (2/2 pairs, mean frame no regression, command CPU −7.54%, worst frame −7.99%); not an FPS improvement.
 - [x] Ring-gate Bink validation closed 2026-11-27: 4/4 `post_confirm` passes and vision-checked movie frames.
 - [x] Ring-futex CONTINUE screen and `continue-hud` verifier recovery completed 2026-12-06: 4/4 valid runs, config/image/correctness/infrastructure pass, unchanged original-evidence hashes.
-- [x] Ring-futex load-save confirmation completed 2026-12-06: four-pair ABBA, 8/8 valid runs, mean frame +0.11% / command CPU −2.25% / worst window +0.41% paired medians; correctness, image, config, and infrastructure pass. Performance is neutral, not an FPS improvement; default remains off. This covers mostly idle post-load gameplay, not combat.
+- [x] Ring-futex load-save confirmation completed 2026-12-06: four-pair ABBA, 8/8 valid runs, mean frame +0.11% / command CPU −2.25% / worst window +0.41% paired medians; correctness, image, config, and infrastructure pass. Performance is neutral, not an FPS improvement; the gate was subsequently promoted to default-on for CPU efficiency. This covers mostly idle post-load gameplay, not combat.
+- [x] XMA unknown-register log-suppression screen completed 2026-12-06: four-pair ABBA removes ~95% of post-HUD log volume but is neutral (mean frame −1.21% / command CPU +2.33% / worst window −0.90%); default remains true, no performance promotion.
+- [x] `vulkan_max_frames_in_flight=2` rejected on CONTINUE 2026-12-06: mean frame +8.79%, command CPU +5.42%, worst window +19.45%; keep default 1. Corrected evidence shows a D3D9 ring/query thread, not a stale movie clock; next work must reduce the measured drawing/transfer GPU cost rather than add queueing.
 - [x] Save/load gate closed 2026-11-26: the load reaches the Claptrap's Place gameplay HUD
       (vision-verified `+90`, `LV 01`, `7/37`, minimap, objective). The earlier D3D9
       query-completion "hang" and unlocated spin function were a screen-classifier false positive;
