@@ -51,6 +51,7 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
 
 | Priority | Next task |
 |---|---|
+| High | **Combat EDRAM resolve & descriptor throughput (Phase 8)** — Odin3 (`3961e6e`, Adreno 830) heavy combat runs at `12.5–18.9 FPS` (`52–80 ms/f`) with **~18.2 non-atalho resolves/frame** (`9.9/f` `RGBA16F` bloom, `3.9/f` `RG16F`, `2.5/f` `1280×720` `2_10_10_10`) and **7.3k–10.5k descriptor writes/frame** (`37–46 MB/s` constant uploads). |
 | Rejected (2026-12-07) | Atalho direct-to-texture `imageStore` (Candidate 3) — adding `STORAGE_BIT` disabled Turnip UBWC, regressing `desenho` by +5.3 ms/frame; `46-vulkan-atalho-direct-texture.patch` stays default-off. |
 | High (blocked) | Finish async shader compilation (Phase 2.5–2.6) — Phase 2.5 complete (`45-vulkan-spirv-translation-snapshot.patch`); Phase 2.6 blocked on cold-cache Scaleform text draws. Medium effort/risk. |
 | Closed (2026-12-07) | Verify `EXT_shader_stencil_export` on device (Candidate 5) — already enabled (`* VK_EXT_shader_stencil_export` in `borderlands_089.log` on `30c1f958`); single-draw export path is active. |
@@ -806,6 +807,41 @@ BioShock measured 22 → 46 FPS after aligning a 540p Adreno 710 target, but tha
 - [ ] Do not implement in the first performance pass.
 - [ ] Revisit only if Phase 4 leaves the port GPU-bound and profiling identifies fragment ALU as the limiter.
 - [ ] Treat BioShock's custom GLSL FP16/VRS work as a design reference, not portable code.
+
+## 12b. Phase 8 — Combat EDRAM resolve & descriptor throughput
+
+**Measured combat baseline (2026-12-07, Odin3 `3961e6e`, Adreno 830 / Mesa Turnip, `borderlands_118.log` & `borderlands_119.log`):**
+- Heavy combat runs at **`12.5–18.9 FPS`** (`ft_p50 = 52.3–79.8 ms`, `ft_p99 = 72.9–104.7 ms`, `in2pres_p50 = 14.9–32.9 ms`) with `0` `FATAL`/`MISSING_FUNC`/`VK_ERROR_DEVICE_LOST`.
+- Shader/pipeline compilation is **not** a combat bottleneck (`0–6` pipeline creates per 30 s window, `0` shader translations, `0` texture evictions).
+- The active per-frame workload is dominated by **~28 EDRAM resolves/frame** (**~18.2/f missing `gpu_atalho_resolve`**) and **5,016–10,523 descriptor writes/frame** with **29.4–46.1 MB/s** of constant-buffer uploads.
+
+### 8.1 Extend `gpu_atalho_resolve` coverage for combat post-processing & HDR resolves
+
+Target: `tools/rexglue-sdk-android/src/graphics/vulkan/render_target_cache.cpp` (`gpu_atalho_resolve` eligibility + `atalho_conversao_imagem.cs.glsl`).
+
+- [x] **8.1a `RGBA16` fixed-point bloom/downscale ping-pong (`9.9/f` combined: `8.9/f` `328×184` + `1.0/f` `640×360`, `rt=5 → dst=26`, `bias=-5`, plus `1.0/f` `rt=5 → dst=32`):** implemented in `android/patches/53-vulkan-atalho-rgba16f.patch` (`gpu_atalho_rgba16f=false` default, `6302 passed, 0 failed`). Verified on Odin3 (`3961e6e`, `borderlands_121.log`): cut `[atalho]` misses across 30 combat frames by **65%** (`533 → 186`), lifting combat to `15.4–22.3 FPS` (`p50 = 44.1–63.6 ms`, `0` `FATAL`/`DEVICE_LOST`).
+- [ ] **8.1b `RG16F` resolves (`3.9/f` `640×360`, `rt=6 → dst=31`, `bias=0`):** diagnose why `29-vulkan-atalho-r16g16f.patch` previously turned foreground geometry/Zer0 dark (`luma=29` vs `51` — likely signedness, channel swizzle, or exponent bias on `k_16_16_FLOAT`), fix behind a default-off CVAR, and verify exact luma/visual parity.
+- [ ] **8.1c `1280×720` `2_10_10_10` resolves (`2.5/f` combined: `1.5/f` `rt=10 → dst=7` + `1.0/f` `rt=2 → dst=7`):** inspect the `render target: formato, pitch ou posicao` rejection reason and evaluate whether a safe atalho path exists without EDRAM/pitch artifacts.
+- [ ] **8.1d `640×360` secondary misses (`1.0/f` `rt=5 → dst=32` `bias=0`, `1.0/f` `rt=12 → dst=7` `bias=-6`):** evaluate after 8.1a–8.1c if still material.
+
+### 8.2 Combat descriptor-write and constant-upload reduction
+
+Target: `tools/rexglue-sdk-android/src/graphics/vulkan/command_processor.cpp` (`UpdateBindings` / `vulkan_descriptor_memo` / constant-buffer upload path).
+
+- [ ] Profile why combat emits **7,291–10,523 descriptor writes/frame** (4–6× higher than `MAIN MENU`) despite `vulkan_descriptor_memo=true` and `vulkan_dynamic_constants_ubo=true` (check memo hit rate, cache size/eviction, and texture vs sampler write split).
+- [ ] Evaluate raising/tuning the per-frame descriptor-memo capacity or keying texture/sampler sets separately if combat thrashing is evicting hot tuples.
+- [ ] Profile the **37–46 MB/s** constant-buffer upload split (`upload_float_bytes` ~571 MB, `upload_fetch_bytes` ~511 MB, `upload_system_bytes` ~300 MB per 30 s) and evaluate dirty-range / partial uploads for `Fetch` and `System` constants.
+
+### 8.3 Combat CPU vs GPU attribution (`gpu_cronometro`)
+
+- [ ] Capture a combat run with `gpu_cronometro` enabled on Odin3 (`3961e6e`) to split the `52–80 ms` combat frame into `desenho`, `transferencias`, `atalho`, and CPU command-recording time.
+- [ ] Verify whether `android_performance_hints=true` activates an ADPF session on Odin3 (`sun`) and whether it reduces combat `p99` variance.
+
+### Phase 8 acceptance
+
+- Combat `ft_p50` and `1% low FPS` improve reproducibly on Odin3 (`3961e6e`) without visual regressions (bloom/HDR, character lighting, shadows, HUD, Bink).
+- Zero new `FATAL`, `MISSING_FUNC`, or `VK_ERROR_DEVICE_LOST`.
+- Every new atalho format or descriptor optimization ships behind a default-off CVAR with offline tests in `tests/tier_a_tests.cpp` before promotion.
 
 ## 13. Already implemented: do not duplicate
 

@@ -534,6 +534,19 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   `.old` rollback with 0 errors, `.vkspv_load_ms=22.10`, reached 30-frame
   milestone, clean `MAIN MENU`).
 
+## 53 Atalho resolve for fixed-point RGBA16 (Phase 8.1a)
+
+- `53-vulkan-atalho-rgba16f.patch` — implements Phase 8.1a
+  (`gpu_atalho_rgba16f=false`, hot-reload) via `atalho_fixed16_eligibility.h`,
+  `atalho_conversao_imagem.cs.glsl` (source kind 5 signed fixed-16 decode +
+  UNORM16 quantization modes 5/6 + new `rgba16` UNORM SPIR-V pipeline), and
+  8-byte texel sizing for `R16G16B16A16_UNORM` in `texture_cache.cpp`. Offline
+  tests in `tests/tier_a_tests.cpp`: `6302 passed, 0 failed`. Verified on Odin3
+  (`3961e6e`, Adreno 830 / Turnip, `borderlands_121.log`): eliminated all
+  `rt=5 → dst=26/32` misses (`533 → 186` total `[atalho]` misses across 30
+  combat frames, −65%), lifting combat to `15.4–22.3 FPS` (`p50 = 44.1–63.6 ms`,
+  `0` `FATAL`/`DEVICE_LOST`). Default remains `false` pending ABBA confirmation.
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the

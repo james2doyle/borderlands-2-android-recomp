@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -40,6 +41,7 @@
 #include "rex/graphics/pipeline/shader/spirv_translation_snapshot.h"
 #include "rex/graphics/pipeline/texture/eviction_budget.h"
 #include "rex/graphics/vulkan/atalho_direct_eligibility.h"
+#include "rex/graphics/vulkan/atalho_fixed16_eligibility.h"
 #include "rex/graphics/vulkan/cache_recovery.h"
 #include "rex/graphics/vulkan/pipeline_skip_policy.h"
 #include "rex/graphics/vulkan/rt_extent_align.h"
@@ -2573,6 +2575,189 @@ void TestAtalhoDirectEligibility() {
 }
 
 // ---------------------------------------------------------------------------
+// Fixed-point RGBA16 atalho resolves (atalho_fixed16_eligibility.h,
+// gpu_atalho_rgba16f, Phase 8.1a)
+// ---------------------------------------------------------------------------
+
+void TestAtalhoFixed16Eligibility() {
+  using rex::graphics::vulkan::AtalhoExpFactor;
+  using rex::graphics::vulkan::AtalhoFixed16EligibilityInput;
+  using rex::graphics::vulkan::Fixed16ComponentToGuestValue;
+  using rex::graphics::vulkan::Fixed16Dest26SampledValue;
+  using rex::graphics::vulkan::PlanAtalhoFixed16;
+  using rex::graphics::vulkan::QuantizeGuestValueToUnorm16;
+  using rex::graphics::vulkan::kAtalhoFixed16DestFormat;
+  using rex::graphics::vulkan::kAtalhoFixed16RtFormat;
+  using rex::graphics::vulkan::kAtalhoFloat16DestFormat;
+
+  // Verified xenos enum values (include/rex/graphics/xenos.h): rt 5 is
+  // the signed fixed-point k_16_16_16_16 (the FLOAT render target is
+  // 7), dest 26 is fixed k_16_16_16_16, dest 32 is k_16_16_16_16_FLOAT.
+  CHECK_EQ(kAtalhoFixed16RtFormat, 5u);
+  CHECK_EQ(kAtalhoFixed16DestFormat, 26u);
+  CHECK_EQ(kAtalhoFloat16DestFormat, 32u);
+
+  auto BaseInput = [] {
+    AtalhoFixed16EligibilityInput input;
+    input.cvar_enabled = true;
+    input.rt_format = kAtalhoFixed16RtFormat;
+    input.dest_format = kAtalhoFixed16DestFormat;
+    input.source_is_uint16x4 = true;
+    input.image_store_enabled = true;
+    input.dest_host_is_unorm16 = true;
+    input.sfloat_pipeline_available = true;
+    input.unorm16_pipeline_available = true;
+    return input;
+  };
+  auto Mode = [](const AtalhoFixed16EligibilityInput& input) {
+    return uint32_t(PlanAtalhoFixed16(input));
+  };
+
+  // Measured combat resolves: rt 5 -> dest 26 (UNORM16 host) -> mode 6,
+  // and the SFLOAT-fallback host format -> mode 5.
+  CHECK_EQ(Mode(BaseInput()), 6u);
+  {
+    auto input = BaseInput();
+    input.dest_host_is_unorm16 = false;
+    input.dest_host_is_sfloat = true;
+    CHECK_EQ(Mode(input), 5u);
+  }
+  // rt 5 -> dest 32 (half-float texture): unclamped SFLOAT store, mode 2.
+  {
+    auto input = BaseInput();
+    input.dest_format = kAtalhoFloat16DestFormat;
+    input.dest_host_is_unorm16 = false;
+    input.dest_host_is_sfloat = true;
+    CHECK_EQ(Mode(input), 2u);
+  }
+
+  // Default-off CVAR preserves the legacy rejection for every combo.
+  {
+    auto input = BaseInput();
+    input.cvar_enabled = false;
+    CHECK_EQ(Mode(input), 0u);
+    input.dest_format = kAtalhoFloat16DestFormat;
+    input.dest_host_is_unorm16 = false;
+    input.dest_host_is_sfloat = true;
+    CHECK_EQ(Mode(input), 0u);
+  }
+  // Depth, non-fixed render targets (incl. the FLOAT rt 7, which the
+  // legacy path already handles), and non-26/32 destinations (incl.
+  // EXPAND 29) are never admitted by this predicate.
+  {
+    auto input = BaseInput();
+    input.is_depth = true;
+    CHECK_EQ(Mode(input), 0u);
+  }
+  for (uint32_t rt : {0u, 6u, 7u, 10u, 12u}) {
+    auto input = BaseInput();
+    input.rt_format = rt;
+    CHECK_EQ(Mode(input), 0u);
+  }
+  for (uint32_t dest : {0u, 6u, 7u, 21u, 29u, 31u}) {
+    auto input = BaseInput();
+    input.dest_format = dest;
+    CHECK_EQ(Mode(input), 0u);
+  }
+  // The fixed bits must come through the UINT transfer view and
+  // take the imageStore path.
+  {
+    auto input = BaseInput();
+    input.source_is_uint16x4 = false;
+    CHECK_EQ(Mode(input), 0u);
+  }
+  {
+    auto input = BaseInput();
+    input.image_store_enabled = false;
+    CHECK_EQ(Mode(input), 0u);
+  }
+  // Odin3 regression (borderlands_120.log, gpu_atalho_rgba16f=true):
+  // 328x184 rt 5 -> dest 26 bias -5 and 640x360 rt 5 -> dest 32
+  // bias 0 still logged "formato do render target". Root cause was
+  // the removed copy_dest_endian==kNone gate: 16-bit-per-channel
+  // resolves carry k8in16/k8in32, which only orders guest-RAM bytes
+  // in the normal copy - the imageStore atalho writes a host-format
+  // Vulkan image directly (as the legacy rt 7 -> dest 32 path,
+  // which never consults the field, always did). PlanAtalhoFixed16
+  // therefore takes no endian input; the exact measured combos
+  // (biases ride exp_factor host-side, not this predicate) admit:
+  {
+    auto input = BaseInput();  // dest 26, UNORM16 host (328x184, bias -5)
+    CHECK_EQ(Mode(input), 6u);
+    input.dest_host_is_unorm16 = false;
+    input.dest_host_is_sfloat = true;  // dest 26, SFLOAT fallback host
+    CHECK_EQ(Mode(input), 5u);
+    input.dest_format = kAtalhoFloat16DestFormat;  // dest 32 (640x360, bias 0)
+    CHECK_EQ(Mode(input), 2u);
+  }
+  // Pipeline availability gates each host-format variant.
+  {
+    auto input = BaseInput();
+    input.unorm16_pipeline_available = false;
+    CHECK_EQ(Mode(input), 0u);
+  }
+  {
+    auto input = BaseInput();
+    input.dest_host_is_unorm16 = false;
+    input.dest_host_is_sfloat = true;
+    input.sfloat_pipeline_available = false;
+    CHECK_EQ(Mode(input), 0u);
+  }
+  {
+    auto input = BaseInput();
+    input.dest_format = kAtalhoFloat16DestFormat;
+    input.dest_host_is_unorm16 = false;
+    input.dest_host_is_sfloat = true;
+    input.sfloat_pipeline_available = false;
+    CHECK_EQ(Mode(input), 0u);
+  }
+  // A destination host format that is neither UNORM16 nor SFLOAT16
+  // (e.g. UNORM8) is never admitted.
+  {
+    auto input = BaseInput();
+    input.dest_host_is_unorm16 = false;
+    CHECK_EQ(Mode(input), 0u);
+  }
+
+  // Exponent-bias scaling: exact powers of two, including the
+  // measured bloom bias -5 (ldexp(val, -5) = val/32).
+  CHECK_EQ(AtalhoExpFactor(0), 1.0f);
+  CHECK_EQ(AtalhoExpFactor(-5), 1.0f / 32.0f);
+  CHECK_EQ(AtalhoExpFactor(5), 32.0f);
+  CHECK_EQ(AtalhoExpFactor(-1), 0.5f);
+  CHECK_EQ(AtalhoExpFactor(1), 2.0f);
+
+  // Fixed16 decode mirrors the resolve copy shader:
+  // max(int16 * (32/32767), -1).
+  CHECK_EQ(Fixed16ComponentToGuestValue(0), 0.0f);
+  CHECK(std::fabs(Fixed16ComponentToGuestValue(32767) - 32.0f) < 1e-3f);
+  CHECK(std::fabs(Fixed16ComponentToGuestValue(1024) - 1.0f) < 1e-3f);
+  CHECK(std::fabs(Fixed16ComponentToGuestValue(512) - 0.5f) < 1e-3f);
+  CHECK_EQ(Fixed16ComponentToGuestValue(-32768), -1.0f);
+  CHECK_EQ(Fixed16ComponentToGuestValue(-1024), -1.0f);
+
+  // dest-26 UNORM16 quantization: trunc(clamp(v,0,1)*65535 + 0.5).
+  CHECK_EQ(QuantizeGuestValueToUnorm16(0.0f), uint16_t(0));
+  CHECK_EQ(QuantizeGuestValueToUnorm16(1.0f), uint16_t(65535));
+  CHECK_EQ(QuantizeGuestValueToUnorm16(0.5f), uint16_t(32768));
+  CHECK_EQ(QuantizeGuestValueToUnorm16(0.25f), uint16_t(16384));
+  CHECK_EQ(QuantizeGuestValueToUnorm16(-1.0f), uint16_t(0));
+  CHECK_EQ(QuantizeGuestValueToUnorm16(2.0f), uint16_t(65535));
+
+  // End to end dest-26 sampled values (decode -> exp -> quantize):
+  // full-scale with the measured bias -5 lands at 1.0, a mid-scale
+  // component at bias 0 saturates through the [0,1] clamp, and a
+  // negative component clamps to the -1 FMax floor then to 0.
+  CHECK(std::fabs(Fixed16Dest26SampledValue(32767, -5) - 1.0f) < 1e-3f);
+  CHECK(std::fabs(Fixed16Dest26SampledValue(16384, 0) - 1.0f) < 1e-3f);
+  CHECK(std::fabs(Fixed16Dest26SampledValue(32767, 0) - 1.0f) < 1e-3f);
+  CHECK(std::fabs(Fixed16Dest26SampledValue(1024, -5) - (1.0f / 32.0f)) < 1e-4f);
+  CHECK_EQ(Fixed16Dest26SampledValue(-1024, 0), 0.0f);
+  CHECK_EQ(Fixed16Dest26SampledValue(-32768, -5), 0.0f);
+  CHECK_EQ(Fixed16Dest26SampledValue(0, -5), 0.0f);
+}
+
+// ---------------------------------------------------------------------------
 // 16-pixel render-target extent padding (rt_extent_align.h,
 // gpu_rt_align_16, Phase 12.1)
 // ---------------------------------------------------------------------------
@@ -3167,6 +3352,7 @@ int main() {
   TestTransferGuestPassEligibility();
   TestStencilPassEpoch();
   TestAtalhoDirectEligibility();
+  TestAtalhoFixed16Eligibility();
   TestRenderTargetExtentAlign16();
   TestPerformanceHintFrameWorkHelpers();
   TestPipelineSkipPolicy();
