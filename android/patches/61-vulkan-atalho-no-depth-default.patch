@@ -1,0 +1,24 @@
+diff -ruN '--exclude=out' '--exclude=build' '--exclude=.git' a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
+--- a/src/graphics/vulkan/render_target_cache.cpp	2026-12-07 14:01:28.492887666 -0700
++++ b/src/graphics/vulkan/render_target_cache.cpp	2026-12-07 17:32:13.438226865 -0700
+@@ -104,8 +104,8 @@
+                     "CmdVkBlitImage copy. Ineligible resolves fall back to the pooled "
+                     "path. Default off for A/B")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+-REXCVAR_DEFINE_BOOL(gpu_atalho_all_depth, true, "GPU/Vulkan",
+-                    "Allow Atalho resolve shortcut for all k_24_8/k_24_8_FLOAT depth resolves")
++REXCVAR_DEFINE_BOOL(gpu_atalho_all_depth, false, "GPU/Vulkan",
++                    "Allow Atalho resolve shortcut for k_24_8/k_24_8_FLOAT depth resolves (can cause sliding shadows)")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ REXCVAR_DEFINE_BOOL(gpu_probe_m44_native, false, "GPU/Vulkan",
+                     "BL2 M44: bracket the first frame-linked 132B0000 scene-color resolve")
+@@ -3471,8 +3471,7 @@
+   if (REXCVAR_GET(gpu_atalho_resolve) && atalho_pipeline_ != VK_NULL_HANDLE &&
+       resolve_info.copy_dest_extent_length && !skip_copies && GetPath() == Path::kHostRenderTargets &&
+       !draw_resolution_scaled &&
+-      (!resolve_info.IsCopyingDepth() || resolve_info.copy_dest_base == 0x139EE000u ||
+-       REXCVAR_GET(gpu_atalho_all_depth))) {
++      (!resolve_info.IsCopyingDepth() || REXCVAR_GET(gpu_atalho_all_depth))) {
+     const bool is_depth = resolve_info.IsCopyingDepth();
+     const draw_util::ResolveEdramInfo edram =
+         is_depth ? resolve_info.depth_edram_info : resolve_info.color_edram_info;

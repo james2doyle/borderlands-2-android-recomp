@@ -615,6 +615,15 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   `ConfigStore.java` Audio Latency modes (`Low`/`Balanced` → `true`, `Safe` →
   `false`) along with `audio_ganancia_pct=75` for gunshot headroom.
 
+## 61 Gate all depth resolves (including `0x139EE000`) behind `gpu_atalho_all_depth=false`
+
+- `61-vulkan-atalho-no-depth-default.patch` — flips `gpu_atalho_all_depth`
+  default from `true` to `false` and removes the hardcoded
+  `copy_dest_base == 0x139EE000u` bypass in `render_target_cache.cpp` so
+  scene-depth resolves use the exact Xenos depth resolve path instead of raw
+  `D32_SFLOAT` imageStore, fixing sliding/parallaxing ground shadows while
+  keeping color `gpu_atalho_resolve` (and `gpu_atalho_rgba16f`) active.
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the
