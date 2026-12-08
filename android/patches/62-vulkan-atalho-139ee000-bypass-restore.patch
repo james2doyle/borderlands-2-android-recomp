@@ -1,0 +1,18 @@
+--- a/src/graphics/vulkan/render_target_cache.cpp
++++ b/src/graphics/vulkan/render_target_cache.cpp
+@@ -3468,10 +3468,14 @@
+   float atalho_exp_factor = 1.0f;
+   const char* atalho_motivo = nullptr;  // why not, for the debug log
+   int32_t atalho_sample_index = 0;
++  // 0x139EE000 (menu DOF composite depth) keeps its atalho bypass even with
++  // gpu_atalho_all_depth=false: the legacy resolve path for it hangs KGSL
++  // (VK_ERROR_DEVICE_LOST) on Adreno 660/Rutabaga-v3 at the menu transition.
+   if (REXCVAR_GET(gpu_atalho_resolve) && atalho_pipeline_ != VK_NULL_HANDLE &&
+       resolve_info.copy_dest_extent_length && !skip_copies && GetPath() == Path::kHostRenderTargets &&
+       !draw_resolution_scaled &&
+-      (!resolve_info.IsCopyingDepth() || REXCVAR_GET(gpu_atalho_all_depth))) {
++      (!resolve_info.IsCopyingDepth() || resolve_info.copy_dest_base == 0x139EE000u ||
++       REXCVAR_GET(gpu_atalho_all_depth))) {
+     const bool is_depth = resolve_info.IsCopyingDepth();
+     const draw_util::ResolveEdramInfo edram =
+         is_depth ? resolve_info.depth_edram_info : resolve_info.color_edram_info;

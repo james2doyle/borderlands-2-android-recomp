@@ -624,6 +624,18 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   `D32_SFLOAT` imageStore, fixing sliding/parallaxing ground shadows while
   keeping color `gpu_atalho_resolve` (and `gpu_atalho_rgba16f`) active.
 
+## 62 Restore the `0x139EE000` depth-atalho bypass (Adreno 660 hang)
+
+- `62-vulkan-atalho-139ee000-bypass-restore.patch` — restores the hardcoded
+  `copy_dest_base == 0x139EE000u` bypass removed by 61, keeping
+  `gpu_atalho_all_depth=false` as the default for all other depth resolves.
+  Bisect on Xiaomi `30c1f958` (Adreno 660, Turnip-Rutabaga-v3) proved the
+  removal crashes deterministically at the title→menu transition
+  (`VK_ERROR_DEVICE_LOST`, KGSL timestamp wait) while pre-61 builds and
+  `gpu_atalho_all_depth=true` pass; the legacy resolve path for the menu DOF
+  composite depth dest hangs this driver/GPU. Scene-depth resolves elsewhere
+  keep 61's exact Xenos path (sliding-shadow fix).
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the
