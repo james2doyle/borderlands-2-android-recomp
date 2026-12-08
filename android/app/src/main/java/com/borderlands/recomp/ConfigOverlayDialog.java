@@ -46,6 +46,9 @@ public final class ConfigOverlayDialog {
     private static final String[] UE3_PARTICLE_LOD_BIAS_LABELS =
             {"Default", "High (0)", "Medium (1)", "Low (2)"};
     private static final int[] UE3_PARTICLE_LOD_BIAS_VALUES = {-1, 0, 1, 2};
+    private static final String[] AUDIO_LATENCY_VALUES = {"low", "balanced", "safe"};
+    private static final String[] AUDIO_LATENCY_LABELS = {
+            "Low (~80 ms, may crackle)", "Balanced (~130 ms)", "Safe (~300 ms, default)"};
 
     public interface InGameActions {
         void onEditTouchLayout();
@@ -136,6 +139,8 @@ public final class ConfigOverlayDialog {
                 indexOfInt(UE3_POST_PROCESSING_VALUES, store.ue3PostProcessing));
         Spinner spUe3ParticleLodBias = makeSpinner(themed, UE3_PARTICLE_LOD_BIAS_LABELS,
                 indexOfInt(UE3_PARTICLE_LOD_BIAS_VALUES, store.ue3ParticleLodBias));
+        Spinner spAudioLatency = makeSpinner(themed, AUDIO_LATENCY_LABELS,
+                indexOf(AUDIO_LATENCY_VALUES, store.getAudioLatencyMode()));
 
         Runnable syncUi = () -> {
             swRbSwap.setChecked(store.rbSwap);
@@ -163,6 +168,8 @@ public final class ConfigOverlayDialog {
                     indexOfInt(UE3_POST_PROCESSING_VALUES, store.ue3PostProcessing));
             spUe3ParticleLodBias.setSelection(
                     indexOfInt(UE3_PARTICLE_LOD_BIAS_VALUES, store.ue3ParticleLodBias));
+            spAudioLatency.setSelection(
+                    indexOf(AUDIO_LATENCY_VALUES, store.getAudioLatencyMode()));
         };
 
         presetRow.addView(smallButton(activity, "Balanced", 0xFF2A3440, v -> {
@@ -252,6 +259,14 @@ public final class ConfigOverlayDialog {
             @Override
             public void onNothingSelected(AdapterView<?> p) {}
         });
+        spAudioLatency.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                store.setAudioLatencyMode(AUDIO_LATENCY_VALUES[pos]);
+            }
+            @Override
+            public void onNothingSelected(AdapterView<?> p) {}
+        });
 
         panel.addView(settingRow(activity, "Turnip R/B color swap fix",
                 "Swaps red and blue channels at presentation to correct Turnip colors. "
@@ -315,6 +330,10 @@ public final class ConfigOverlayDialog {
                 "Sets UE3 particle detail via ParticleLODBias: High (0), "
                         + "Medium (1), or Low (2). Default keeps the game setting; "
                         + "Low reduces particle work.", spUe3ParticleLodBias));
+        panel.addView(settingRow(activity, "Audio Latency",
+                "Controls audio buffering: Low is most responsive but may crackle; "
+                        + "Safe uses larger buffers (~300 ms) and is best for low-end devices.",
+                spAudioLatency));
 
         AlertDialog.Builder builder = new AlertDialog.Builder(
                 activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)

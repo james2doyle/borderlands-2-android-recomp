@@ -39,6 +39,9 @@ public final class ConfigStore {
     public static final String KEY_UE3_DYNAMIC_SHADOWS = "bl_ue3_dynamic_shadows";
     public static final String KEY_UE3_POST_PROCESSING = "bl_ue3_post_processing";
     public static final String KEY_UE3_PARTICLE_LOD_BIAS = "bl_ue3_particle_lod_bias";
+    public static final String KEY_AUDIO_MAXQFRAMES = "audio_maxqframes";
+    public static final String KEY_AUDIO_BOMBA_COLA = "audio_sdl_bomba_cola";
+    public static final String KEY_AUDIO_DEVICE_FRAMES = "audio_sdl_tramas_dispositivo";
 
     public boolean rbSwap = true;
     public boolean noMsaa = true;
@@ -61,6 +64,11 @@ public final class ConfigStore {
     public int ue3DynamicShadows = -1;
     public int ue3PostProcessing = -1;
     public int ue3ParticleLodBias = -1;
+    // Audio latency profile (see getAudioLatencyMode/setAudioLatencyMode);
+    // defaults to "balanced" (8, 12, 1024).
+    public int audioMaxqframes = 8;
+    public int audioBombaCola = 12;
+    public int audioDeviceFrames = 1024;
 
     private final List<String> originalLines = new ArrayList<>();
 
@@ -92,6 +100,50 @@ public final class ConfigStore {
         return store;
     }
 
+    /**
+     * Audio latency profiles as (audioMaxqframes, audioBombaCola, audioDeviceFrames):
+     * "low" -&gt; (6, 8, 512), lowest latency (~70-90 ms);
+     * "balanced" -&gt; (8, 12, 1024), snappy + smooth (~130 ms);
+     * "safe" -&gt; (12, 32, 2048), SDK Android default (~300 ms, best for low-end devices).
+     * Unknown/null modes fall back to "balanced".
+     */
+    public String getAudioLatencyMode() {
+        if (audioMaxqframes == 6 && audioBombaCola == 8 && audioDeviceFrames == 512) {
+            return "low";
+        }
+        if (audioMaxqframes == 12 && audioBombaCola == 32 && audioDeviceFrames == 2048) {
+            return "safe";
+        }
+        if (audioMaxqframes == 8 && audioBombaCola == 12 && audioDeviceFrames == 1024) {
+            return "balanced";
+        }
+        // Custom/manual values: approximate by device buffer size for the UI.
+        if (audioDeviceFrames <= 512) {
+            return "low";
+        }
+        if (audioDeviceFrames <= 1024) {
+            return "balanced";
+        }
+        return "safe";
+    }
+
+    public void setAudioLatencyMode(String mode) {
+        if ("low".equals(mode)) {
+            audioMaxqframes = 6;
+            audioBombaCola = 8;
+            audioDeviceFrames = 512;
+        } else if ("safe".equals(mode)) {
+            audioMaxqframes = 12;
+            audioBombaCola = 32;
+            audioDeviceFrames = 2048;
+        } else {
+            // "balanced" (and any unknown/null mode).
+            audioMaxqframes = 8;
+            audioBombaCola = 12;
+            audioDeviceFrames = 1024;
+        }
+    }
+
     public void applyPreset(String preset) {
         if ("performance".equals(preset)) {
             rbSwap = true;
@@ -111,6 +163,7 @@ public final class ConfigStore {
             ue3DynamicShadows = 0;
             ue3PostProcessing = 0;
             ue3ParticleLodBias = 2;
+            setAudioLatencyMode("balanced");
         } else if ("compatibility".equals(preset)) {
             rbSwap = true;
             noMsaa = false;
@@ -129,6 +182,7 @@ public final class ConfigStore {
             ue3DynamicShadows = -1;
             ue3PostProcessing = -1;
             ue3ParticleLodBias = -1;
+            setAudioLatencyMode("safe");
         } else {
             // balanced (matches m11_presenta_rb.toml baseline)
             rbSwap = true;
@@ -148,6 +202,7 @@ public final class ConfigStore {
             ue3DynamicShadows = -1;
             ue3PostProcessing = -1;
             ue3ParticleLodBias = 1;
+            setAudioLatencyMode("balanced");
         }
     }
 
@@ -176,6 +231,9 @@ public final class ConfigStore {
         desired.put(KEY_UE3_DYNAMIC_SHADOWS, Integer.toString(ue3DynamicShadows));
         desired.put(KEY_UE3_POST_PROCESSING, Integer.toString(ue3PostProcessing));
         desired.put(KEY_UE3_PARTICLE_LOD_BIAS, Integer.toString(ue3ParticleLodBias));
+        desired.put(KEY_AUDIO_MAXQFRAMES, Integer.toString(audioMaxqframes));
+        desired.put(KEY_AUDIO_BOMBA_COLA, Integer.toString(audioBombaCola));
+        desired.put(KEY_AUDIO_DEVICE_FRAMES, Integer.toString(audioDeviceFrames));
 
         List<String> outLines = new ArrayList<>();
         Map<String, Boolean> written = new LinkedHashMap<>();
@@ -333,6 +391,24 @@ public final class ConfigStore {
             case KEY_UE3_PARTICLE_LOD_BIAS:
                 try {
                     ue3ParticleLodBias = Integer.parseInt(val);
+                } catch (NumberFormatException ignored) {
+                }
+                break;
+            case KEY_AUDIO_MAXQFRAMES:
+                try {
+                    audioMaxqframes = Integer.parseInt(val);
+                } catch (NumberFormatException ignored) {
+                }
+                break;
+            case KEY_AUDIO_BOMBA_COLA:
+                try {
+                    audioBombaCola = Integer.parseInt(val);
+                } catch (NumberFormatException ignored) {
+                }
+                break;
+            case KEY_AUDIO_DEVICE_FRAMES:
+                try {
+                    audioDeviceFrames = Integer.parseInt(val);
                 } catch (NumberFormatException ignored) {
                 }
                 break;
