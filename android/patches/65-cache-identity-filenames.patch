@@ -1,0 +1,119 @@
+--- a/include/rex/ui/vulkan/pipeline_cache_storage.h
++++ b/include/rex/ui/vulkan/pipeline_cache_storage.h
+@@ -236,6 +236,47 @@
+     return name;
+   }
+ 
++  // Identity-tagged names for the sibling persistent caches (cache hygiene):
++  // two devices/drivers sharing one cache directory each keep their own set,
++  // so neither quarantines the other's files. The tag is the same identity
++  // encoding as CacheFilename above.
++  static std::string TaggedCacheFilename(uint32_t title_id, const Identity& identity,
++                                         const char* extension) {
++    std::string name = fmt_title_id(title_id);
++    name += '.';
++    AppendIdentity(name, identity);
++    name += extension;
++    return name;
++  }
++
++  static std::string SpirvCacheFilename(uint32_t title_id, const Identity& identity) {
++    return TaggedCacheFilename(title_id, identity, ".vkspv");
++  }
++
++  static std::string UcodeCacheFilename(uint32_t title_id, const Identity& identity) {
++    return TaggedCacheFilename(title_id, identity, ".xsh");
++  }
++
++  static std::string PipelineStorageFilename(uint32_t title_id, const Identity& identity,
++                                             bool fsi_path) {
++    return TaggedCacheFilename(title_id, identity, fsi_path ? ".fsi.vk.xpso" : ".fbo.vk.xpso");
++  }
++
++  // Pre-tag names, kept as read fallbacks so existing caches migrate lazily:
++  // the tagged file is preferred; when it is missing the legacy file is
++  // adopted (renamed) instead of quarantined.
++  static std::string LegacySpirvCacheFilename(uint32_t title_id) {
++    return fmt_title_id(title_id) + ".vkspv";
++  }
++
++  static std::string LegacyUcodeCacheFilename(uint32_t title_id) {
++    return fmt_title_id(title_id) + ".xsh";
++  }
++
++  static std::string LegacyPipelineStorageFilename(uint32_t title_id, bool fsi_path) {
++    return fmt_title_id(title_id) + (fsi_path ? ".fsi.vk.xpso" : ".fbo.vk.xpso");
++  }
++
+   // Short identity tag used in filename construction and logs: renderer ABI,
+   // API version, vendor ID, device ID and driver version (the 16-byte UUID is
+   // deliberately not in the name; filename matching uses the Header identity
+--- a/src/graphics/vulkan/pipeline_cache.cpp
++++ b/src/graphics/vulkan/pipeline_cache.cpp
+@@ -629,12 +629,60 @@
+   bool edram_fragment_shader_interlock =
+       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
+ 
+-  pipeline_storage_file_path_ =
+-      shader_storage_shareable_root /
+-      fmt::format("{:08X}.{}.vk.xpso", title_id, edram_fragment_shader_interlock ? "fsi" : "fbo");
+-  shader_storage_file_path_ = shader_storage_shareable_root / fmt::format("{:08X}.xsh", title_id);
+-  spirv_cache_file_path_ =
+-      shader_storage_shareable_root / fmt::format("{:08X}.vkspv", title_id);
++  // Cache hygiene: key every persistent cache file by the pipeline-cache
++  // identity (renderer ABI + API/vendor/device/driver), the same tag the
++  // driver cache filename already uses. Two devices or drivers sharing one
++  // cache directory then keep separate file sets instead of quarantining
++  // each other's caches every boot. When the tagged file is missing but a
++  // legacy unqualified file exists, adopt it by rename (one-time migration);
++  // the fingerprint/header checks still gate its contents.
++  {
++    ui::vulkan::VulkanDevice* const device_for_cache = command_processor_.GetVulkanDevice();
++    auto adopt_legacy = [&](const std::filesystem::path& tagged,
++                            const std::filesystem::path& legacy) {
++      std::error_code ec;
++      if (!std::filesystem::exists(tagged, ec) && std::filesystem::exists(legacy, ec)) {
++        std::filesystem::rename(legacy, tagged, ec);
++        if (!ec) {
++          REXGPU_INFO("VulkanPipelineCache: adopted legacy cache {} -> {}", legacy.filename().string(),
++                      tagged.filename().string());
++        }
++      }
++    };
++    if (device_for_cache) {
++      const auto cache_identity = device_for_cache->MakePipelineCacheIdentity();
++      pipeline_storage_file_path_ =
++          shader_storage_shareable_root /
++          ui::vulkan::PipelineCacheFile::PipelineStorageFilename(
++              title_id, cache_identity, edram_fragment_shader_interlock);
++      shader_storage_file_path_ =
++          shader_storage_shareable_root /
++          ui::vulkan::PipelineCacheFile::UcodeCacheFilename(title_id, cache_identity);
++      spirv_cache_file_path_ =
++          shader_storage_shareable_root /
++          ui::vulkan::PipelineCacheFile::SpirvCacheFilename(title_id, cache_identity);
++      adopt_legacy(pipeline_storage_file_path_,
++                   shader_storage_shareable_root /
++                       ui::vulkan::PipelineCacheFile::LegacyPipelineStorageFilename(
++                           title_id, edram_fragment_shader_interlock));
++      adopt_legacy(shader_storage_file_path_,
++                   shader_storage_shareable_root /
++                       ui::vulkan::PipelineCacheFile::LegacyUcodeCacheFilename(title_id));
++      adopt_legacy(spirv_cache_file_path_,
++                   shader_storage_shareable_root /
++                       ui::vulkan::PipelineCacheFile::LegacySpirvCacheFilename(title_id));
++    } else {
++      // No device (host tooling): fall back to the legacy names.
++      pipeline_storage_file_path_ =
++          shader_storage_shareable_root /
++          fmt::format("{:08X}.{}.vk.xpso", title_id,
++                      edram_fragment_shader_interlock ? "fsi" : "fbo");
++      shader_storage_file_path_ =
++          shader_storage_shareable_root / fmt::format("{:08X}.xsh", title_id);
++      spirv_cache_file_path_ =
++          shader_storage_shareable_root / fmt::format("{:08X}.vkspv", title_id);
++    }
++  }
+   cache_recovery_dir_ = shader_storage_shareable_root;
+ 
+   // Phase 2.7 safe-start recovery, before any cache file is opened: a

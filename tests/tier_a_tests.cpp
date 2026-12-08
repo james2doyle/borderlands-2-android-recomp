@@ -47,6 +47,7 @@
 #include "rex/graphics/vulkan/descriptor_upload_cache.h"
 #include "rex/graphics/vulkan/desenho_breakdown.h"
 #include "rex/graphics/vulkan/pipeline_skip_policy.h"
+#include "rex/graphics/vulkan/presentation_hold.h"
 #include "rex/graphics/vulkan/rt_extent_align.h"
 #include "rex/graphics/vulkan/stencil_pass_epoch.h"
 #include "rex/graphics/vulkan/transfer_guest_pass.h"
@@ -1383,6 +1384,25 @@ void TestPipelineCacheStorage() {
     std::string tag;
     PipelineCacheFile::AppendIdentity(tag, other);
     CHECK(tag != name.substr(name.find('.') + 1, tag.size()));
+
+    // Cache hygiene: the SPIR-V / ucode / pipeline-description files carry
+    // the SAME identity tag, so two devices or drivers sharing one cache
+    // directory never quarantine each other's files.
+    CHECK(PipelineCacheFile::SpirvCacheFilename(0x5454087Cu, identity) ==
+          "5454087C.0001-01030000-5143-0660-06802063.vkspv");
+    CHECK(PipelineCacheFile::UcodeCacheFilename(0x5454087Cu, identity) ==
+          "5454087C.0001-01030000-5143-0660-06802063.xsh");
+    CHECK(PipelineCacheFile::PipelineStorageFilename(0x5454087Cu, identity, false) ==
+          "5454087C.0001-01030000-5143-0660-06802063.fbo.vk.xpso");
+    CHECK(PipelineCacheFile::PipelineStorageFilename(0x5454087Cu, identity, true) ==
+          "5454087C.0001-01030000-5143-0660-06802063.fsi.vk.xpso");
+    CHECK(PipelineCacheFile::SpirvCacheFilename(0x5454087Cu, other) !=
+          PipelineCacheFile::SpirvCacheFilename(0x5454087Cu, identity));
+    // Legacy (pre-tag) names remain the read fallback.
+    CHECK(PipelineCacheFile::LegacySpirvCacheFilename(0x5454087Cu) == "5454087C.vkspv");
+    CHECK(PipelineCacheFile::LegacyUcodeCacheFilename(0x5454087Cu) == "5454087C.xsh");
+    CHECK(PipelineCacheFile::LegacyPipelineStorageFilename(0x5454087Cu, false) ==
+          "5454087C.fbo.vk.xpso");
   }
 
   const auto dir = std::filesystem::temp_directory_path() / "bl2-pipeline-cache-test";
@@ -3101,6 +3121,31 @@ void TestPerformanceHintFrameWorkHelpers() {
 }
 
 // ---------------------------------------------------------------------------
+// Warm-boot presentation hold (presentation_hold.h,
+// vulkan_hold_present_while_creating)
+// ---------------------------------------------------------------------------
+
+void TestPresentationHoldPolicy() {
+  using rex::graphics::vulkan::PresentationHoldInput;
+  using rex::graphics::vulkan::ShouldHoldPresentWhileCreating;
+
+  // Feature on (default) + creating: hold. Feature on + idle: present.
+  CHECK(ShouldHoldPresentWhileCreating(PresentationHoldInput{true, true, false}));
+  CHECK(ShouldHoldPresentWhileCreating(PresentationHoldInput{true, true, true}));
+  CHECK(!ShouldHoldPresentWhileCreating(PresentationHoldInput{true, false, false}));
+  // Feature off: never hold, even while creating (legacy behaviour).
+  CHECK(!ShouldHoldPresentWhileCreating(PresentationHoldInput{false, true, false}));
+  CHECK(!ShouldHoldPresentWhileCreating(PresentationHoldInput{false, false, false}));
+  // Pending-pipeline frame alone does not extend this hold (handled by
+  // ShouldHoldIncompleteFrame under async modes).
+  CHECK(!ShouldHoldPresentWhileCreating(PresentationHoldInput{true, false, true}));
+  // Default-constructed input holds while creating (feature default on).
+  PresentationHoldInput input;
+  input.creating_pipelines = true;
+  CHECK(ShouldHoldPresentWhileCreating(input));
+}
+
+// ---------------------------------------------------------------------------
 // Async pipeline-miss skip policy (Phase 2.6 cold-cache glyph loss)
 // ---------------------------------------------------------------------------
 
@@ -3311,6 +3356,13 @@ void TestCacheRecoverySafeStart() {
   CHECK(cr::IsSuspectCacheFilename(xsh_file));
   CHECK(cr::IsSuspectCacheFilename(dir / "5454087C.fbo.vk.xpso"));
   CHECK(cr::IsSuspectCacheFilename(dir / "5454087C.0001.vkpipeline_cache"));
+  // Identity-tagged filenames (cache hygiene) stay suspect-classified.
+  CHECK(cr::IsSuspectCacheFilename(
+      dir / "5454087C.0001-01030000-5143-0660-06802063.vkspv"));
+  CHECK(cr::IsSuspectCacheFilename(
+      dir / "5454087C.0001-01030000-5143-0660-06802063.xsh"));
+  CHECK(cr::IsSuspectCacheFilename(
+      dir / "5454087C.0001-01030000-5143-0660-06802063.fbo.vk.xpso"));
   CHECK_EQ(cr::IsSuspectCacheFilename(cr::OldPathFor(spirv_file)), false);
   CHECK_EQ(cr::IsSuspectCacheFilename(dir / cr::kStartupPendingFilename), false);
   CHECK_EQ(cr::IsSuspectCacheFilename(dir / "notes.txt"), false);
@@ -3913,6 +3965,7 @@ int main() {
   TestRenderTargetExtentAlign16();
   TestPerformanceHintFrameWorkHelpers();
   TestPipelineSkipPolicy();
+  TestPresentationHoldPolicy();
   TestTextureEvictionBudget();
   TestCacheRecoverySafeStart();
   TestCacheRecoveryCompaction();

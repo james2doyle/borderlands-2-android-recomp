@@ -660,6 +660,32 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   aligned to 80/1/-1/-1/1); `ConfigStoreTest` locks default==balanced parity.
   Explicit TOML values always override these defaults.
 
+## 65 Cache identity filenames (per-device/driver separation)
+
+- `65-cache-identity-filenames.patch` — keys `.vkspv`/`.xsh`/`.vk.xpso`
+  filenames by the same pipeline-cache identity tag the driver cache
+  already uses (`<title>.<ABI>-<API>-<vendor>-<device>-<driver>.<ext>`),
+  via `PipelineCacheFile::SpirvCacheFilename` /
+  `UcodeCacheFilename` / `PipelineStorageFilename` in
+  `pipeline_cache_storage.h`. Two devices or drivers sharing one cache
+  directory (e.g. Odin3 Turnip + mars Rutabaga over USB) keep separate
+  file sets instead of quarantining each other's caches every boot.
+  Missing tagged files adopt the legacy unqualified name by rename
+  (one-time migration; fingerprint/header checks still gate contents).
+  `tests/tier_a_tests.cpp` covers the filename encoding and
+  suspect-classification of tagged names.
+
+## 66 Warm-boot presentation hold (no black/smeared first frames)
+
+- `66-warm-boot-present-hold.patch` — adds the rex-free
+  `presentation_hold.h` policy and `vulkan_hold_present_while_creating`
+  (default true): while stored-pipeline preload/creation is in flight
+  (`IsCreatingPipelines()`), presentation is held instead of showing
+  partial draws (black vista, missing characters) that snap in as
+  pipelines publish. Guest command processing continues; only the swap
+  is deferred. Offline tests in `tests/tier_a_tests.cpp`
+  (`TestPresentationHoldPolicy`).
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the
