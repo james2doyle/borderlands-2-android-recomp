@@ -607,6 +607,14 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   4.8 ms (31)` + `depth_only 4.5 ms (987)` + `other 1.3 ms (255, cpu_vs=255)`
   vs. ground/corner (`827` draws, `25.9 ms` GPU, `desenho=12.5 ms`).
 
+## 60 Configurable Android AAudio low-latency hint
+
+- `60-audio-android-low-latency-cvar.patch` — adds
+  `audio_android_low_latency=false` CVAR in `sdl_audio_driver.cpp` to control
+  `SDL_HINT_ANDROID_LOW_LATENCY_AUDIO` (`"1"` vs `"0"`), wired into
+  `ConfigStore.java` Audio Latency modes (`Low`/`Balanced` → `true`, `Safe` →
+  `false`) along with `audio_ganancia_pct=75` for gunshot headroom.
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the

@@ -42,6 +42,8 @@ public final class ConfigStore {
     public static final String KEY_AUDIO_MAXQFRAMES = "audio_maxqframes";
     public static final String KEY_AUDIO_BOMBA_COLA = "audio_sdl_bomba_cola";
     public static final String KEY_AUDIO_DEVICE_FRAMES = "audio_sdl_tramas_dispositivo";
+    public static final String KEY_AUDIO_LOW_LATENCY = "audio_android_low_latency";
+    public static final String KEY_AUDIO_GAIN_PCT = "audio_ganancia_pct";
 
     public boolean rbSwap = true;
     public boolean noMsaa = true;
@@ -69,6 +71,8 @@ public final class ConfigStore {
     public int audioMaxqframes = 8;
     public int audioBombaCola = 12;
     public int audioDeviceFrames = 1024;
+    public boolean audioLowLatency = true;
+    public int audioGainPct = 75;
 
     private final List<String> originalLines = new ArrayList<>();
 
@@ -132,15 +136,21 @@ public final class ConfigStore {
             audioMaxqframes = 6;
             audioBombaCola = 8;
             audioDeviceFrames = 512;
+            audioLowLatency = true;
+            audioGainPct = 75;
         } else if ("safe".equals(mode)) {
             audioMaxqframes = 12;
             audioBombaCola = 32;
             audioDeviceFrames = 2048;
+            audioLowLatency = false;
+            audioGainPct = 75;
         } else {
             // "balanced" (and any unknown/null mode).
             audioMaxqframes = 8;
             audioBombaCola = 12;
             audioDeviceFrames = 1024;
+            audioLowLatency = true;
+            audioGainPct = 75;
         }
     }
 
@@ -234,6 +244,8 @@ public final class ConfigStore {
         desired.put(KEY_AUDIO_MAXQFRAMES, Integer.toString(audioMaxqframes));
         desired.put(KEY_AUDIO_BOMBA_COLA, Integer.toString(audioBombaCola));
         desired.put(KEY_AUDIO_DEVICE_FRAMES, Integer.toString(audioDeviceFrames));
+        desired.put(KEY_AUDIO_LOW_LATENCY, Boolean.toString(audioLowLatency));
+        desired.put(KEY_AUDIO_GAIN_PCT, Integer.toString(audioGainPct));
 
         List<String> outLines = new ArrayList<>();
         Map<String, Boolean> written = new LinkedHashMap<>();
@@ -409,6 +421,15 @@ public final class ConfigStore {
             case KEY_AUDIO_DEVICE_FRAMES:
                 try {
                     audioDeviceFrames = Integer.parseInt(val);
+                } catch (NumberFormatException ignored) {
+                }
+                break;
+            case KEY_AUDIO_LOW_LATENCY:
+                audioLowLatency = Boolean.parseBoolean(val);
+                break;
+            case KEY_AUDIO_GAIN_PCT:
+                try {
+                    audioGainPct = Integer.parseInt(val);
                 } catch (NumberFormatException ignored) {
                 }
                 break;
