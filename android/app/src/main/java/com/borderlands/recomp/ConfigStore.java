@@ -52,7 +52,7 @@ public final class ConfigStore {
     public boolean introSkip = false;
     public boolean newGameIntroSkip = false;
     public boolean perfBaseline = false;
-    public boolean atalhoResolve = false;
+    public boolean atalhoResolve = true;
     public boolean performanceHints = false;
     public boolean rtAlign16 = false;
     public boolean atalhoRgba16f = true;
