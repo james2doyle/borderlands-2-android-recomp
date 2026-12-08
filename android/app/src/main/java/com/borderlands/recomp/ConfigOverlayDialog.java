@@ -311,23 +311,24 @@ public final class ConfigOverlayDialog {
         panel.addView(settingRow(activity, "Constant upload dedup cache (faster)",
                 "Caches repeated System+Fetch constant uploads within a frame "
                         + "to reduce upload work.", swConstantDedupCache));
-        panel.addView(settingRow(activity, "UE3 draw distance scale",
-                "Scales UE3 MaxDrawDistanceScale (and the foliage draw radius). "
+        panel.addView(settingRow(activity, "UE3 draw distance scale (experimental)",
+                "Experimental: scales UE3 MaxDrawDistanceScale (and the foliage draw radius). "
                         + "Default keeps the game setting; lower percentages can "
                         + "improve performance.", spUe3DrawDistance));
-        panel.addView(settingRow(activity, "UE3 detail mode",
-                "Sets UE3 DetailMode to Low, Medium, or High. Default keeps "
+        panel.addView(settingRow(activity, "UE3 detail mode (experimental)",
+                "Experimental: sets UE3 DetailMode to Low, Medium, or High. Default keeps "
                         + "the game setting.", spUe3DetailMode));
-        panel.addView(settingRow(activity, "UE3 dynamic shadows",
-                "Turns UE3 dynamic shadows off or on. Default keeps the game "
-                        + "setting; Off can improve performance.", spUe3DynamicShadows));
-        panel.addView(settingRow(activity, "Post-Processing",
-                "Turns UE3 post-processing effects (motion blur, depth of field, "
+        panel.addView(settingRow(activity, "UE3 dynamic shadows (experimental)",
+                "Experimental: turns UE3 dynamic shadows off or on. Default keeps the game "
+                        + "setting; Off can improve performance but may cause crashes or "
+                        + "visual issues on some drivers.", spUe3DynamicShadows));
+        panel.addView(settingRow(activity, "UE3 Post-Processing (experimental)",
+                "Experimental: turns UE3 post-processing effects (motion blur, depth of field, "
                         + "ambient occlusion, bloom, light shafts, distortion, and "
                         + "fog volumes) off or on. Default keeps the game setting; "
                         + "Off can improve performance.", spUe3PostProcessing));
-        panel.addView(settingRow(activity, "Particle Detail",
-                "Sets UE3 particle detail via ParticleLODBias: High (0), "
+        panel.addView(settingRow(activity, "UE3 Particle Detail (experimental)",
+                "Experimental: sets UE3 particle detail via ParticleLODBias: High (0), "
                         + "Medium (1), or Low (2). Default keeps the game setting; "
                         + "Low reduces particle work.", spUe3ParticleLodBias));
         panel.addView(settingRow(activity, "Audio Latency",

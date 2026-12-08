@@ -152,20 +152,26 @@ creates (or updates) the GitHub Release via `gh`. Override defaults with
 
 ## GPU
 
-The game starts with `--gpu_plugin=xenos` (the emulated Xbox 360 GPU). The
-stock Vulkan driver is used unless a Turnip package is present:
+The game starts with `--gpu_plugin=xenos` (the emulated Xbox 360 GPU). On
+Adreno GPUs, install a custom Mesa Turnip driver `.zip` (for example from
+[Banners-Turnip Releases](https://github.com/The412Banner/Banners-Turnip/releases),
+such as `Turnip-v27.0.0-20261208-r3.zip`) via the first-run prompt, the in-app
+Settings overlay, or `adb`:
 
 ```sh
-adb push Turnip-Rutabaga-v3.zip \
+adb push Turnip-v27.0.0-20261208-r3.zip \
   /sdcard/Android/data/com.borderlands.recomp/files/drivers/
 ```
 
-On the next launch the activity extracts `libvulkan_freedreno.so` into
-app-private storage and passes the SDK's `--android_gpu_driver_*` cvars. An
-already extracted driver takes precedence over the ZIP check. For a reversible
-stock comparison, stop the app, back up and temporarily move both the ZIP and
-the private `files/drivers/turnip/libvulkan_freedreno.so`, and verify the loaded
-driver in the Vulkan log. Do not clear app data to switch drivers.
+On the next launch the activity extracts `libvulkan_freedreno.so` from the
+newest `.zip` under `files/drivers/` into app-private storage and passes the
+SDK's `--android_gpu_driver_*` cvars. Avoid older Rutabaga Mesa 26.3 builds
+(`Turnip-Rutabaga-v3.zip`), which hit `VK_ERROR_DEVICE_LOST` and broken visuals
+under the experimental UE3 overrides. An already extracted driver takes
+precedence over the ZIP check. For a reversible stock comparison, stop the app,
+back up and temporarily move both any driver `.zip` and the private
+`files/drivers/turnip/libvulkan_freedreno.so`, and verify the loaded driver in
+the Vulkan log. Do not clear app data to switch drivers.
 
 **Mobile Vulkan compatibility pins.** The activity pins
 `--no-vulkan_require_geometry_shader` and

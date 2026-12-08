@@ -1,10 +1,14 @@
 package com.borderlands.recomp;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.opengl.GLES20;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.os.StatFs;
@@ -17,6 +21,12 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+
+import javax.microedition.khronos.egl.EGL10;
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.egl.EGLContext;
+import javax.microedition.khronos.egl.EGLDisplay;
+import javax.microedition.khronos.egl.EGLSurface;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -38,12 +48,15 @@ public final class LauncherActivity extends Activity {
     private static final int REQ_PICK_TURNIP = 1002;
     private static final int REQ_EXPORT_SAVES = 1003;
     private static final int REQ_IMPORT_SAVES = 1004;
+    private static final String PREFS_NAME = "borderlands_launcher";
+    private static final String PREF_FIRST_RUN_GPU_HANDLED = "first_run_gpu_prompt_handled";
     private static final long FREE_SPACE_HEADROOM_BYTES = 256L * 1024 * 1024;
     public static final String EXTRA_REIMPORT = "reimport";
 
     private File baseDir;
     private File gameDir;
     private File stagingDir;
+    private AlertDialog firstRunDialog;
 
     private TextView statusText;
     private TextView detailText;
@@ -88,6 +101,139 @@ public final class LauncherActivity extends Activity {
         deleteRecursive(stagingDir);
 
         setContentView(buildLayout());
+        maybeShowFirstRunDialog(forceReimport);
+    }
+
+    private void maybeShowFirstRunDialog(boolean forceReimport) {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        boolean alreadyHandled = prefs.getBoolean(PREF_FIRST_RUN_GPU_HANDLED, false);
+        boolean hasKgsl = new File(GpuSupport.KGSL_DEVICE_PATH).exists();
+        String[] gpuInfo = hasKgsl ? new String[] { null, null } : queryEglGpuInfo();
+        boolean isAdreno = GpuSupport.isAdrenoDevice(hasKgsl, gpuInfo[0], gpuInfo[1]);
+        boolean turnipInstalled = TurnipDriverManager.isInstalled(getFilesDir());
+
+        GpuSupport.FirstRunPrompt prompt = GpuSupport.decideFirstRunPrompt(
+                forceReimport, alreadyHandled, isAdreno, turnipInstalled);
+        if (prompt == GpuSupport.FirstRunPrompt.UNSUPPORTED_GPU) {
+            showUnsupportedGpuDialog(gpuInfo[0]);
+        } else if (prompt == GpuSupport.FirstRunPrompt.ADRENO_DRIVER_SETUP) {
+            showAdrenoDriverDialog();
+        }
+    }
+
+    private void markFirstRunGpuHandled() {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putBoolean(PREF_FIRST_RUN_GPU_HANDLED, true)
+                .apply();
+    }
+
+    private void showUnsupportedGpuDialog(String renderer) {
+        String gpuLine = (renderer != null && !renderer.trim().isEmpty())
+                ? "\n\nDetected GPU: " + renderer.trim()
+                : "";
+        firstRunDialog = new AlertDialog.Builder(
+                this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Device Not Yet Supported")
+                .setMessage("Borderlands 2 currently requires a Qualcomm Adreno GPU with a custom "
+                        + "Mesa Turnip Vulkan driver. Your device is not yet supported and may "
+                        + "crash or fail to render." + gpuLine)
+                .setCancelable(false)
+                .setPositiveButton("Exit", (d, which) -> finish())
+                .setNegativeButton("Continue Anyway", (d, which) -> markFirstRunGpuHandled())
+                .show();
+    }
+
+    private void showAdrenoDriverDialog() {
+        AlertDialog dialog = new AlertDialog.Builder(
+                this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Select Custom Vulkan Driver")
+                .setMessage("Adreno devices require a custom Mesa Turnip Vulkan driver (.zip) "
+                        + "for proper rendering and stability. Not all driver versions work "
+                        + "properly.\n\nYou can download a compatible Turnip release from:\n"
+                        + GpuSupport.TURNIP_RELEASES_URL)
+                .setCancelable(false)
+                .setPositiveButton("Select Driver (.zip)", null)
+                .setNeutralButton("Get Turnip Driver", null)
+                .setNegativeButton("Skip for Now", (d, which) -> markFirstRunGpuHandled())
+                .create();
+        dialog.show();
+        firstRunDialog = dialog;
+
+        Button selectBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (selectBtn != null) {
+            selectBtn.setOnClickListener(v -> openTurnipPicker());
+        }
+        Button linkBtn = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+        if (linkBtn != null) {
+            linkBtn.setOnClickListener(v -> openTurnipReleasesUrl());
+        }
+    }
+
+    private void openTurnipReleasesUrl() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW,
+                    Uri.parse(GpuSupport.TURNIP_RELEASES_URL));
+            startActivity(intent);
+        } catch (ActivityNotFoundException e) {
+            android.widget.Toast.makeText(this,
+                    "No browser found. Open: " + GpuSupport.TURNIP_RELEASES_URL,
+                    android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /**
+     * Queries GL_RENDERER and GL_VENDOR via a tiny offscreen EGL pbuffer so GPU
+     * detection works even if /dev/kgsl-3d0 is hidden by SELinux or absent.
+     */
+    private static String[] queryEglGpuInfo() {
+        String[] result = new String[] { null, null };
+        EGL10 egl = null;
+        EGLDisplay display = EGL10.EGL_NO_DISPLAY;
+        EGLSurface surface = EGL10.EGL_NO_SURFACE;
+        EGLContext context = EGL10.EGL_NO_CONTEXT;
+        try {
+            egl = (EGL10) EGLContext.getEGL();
+            display = egl.eglGetDisplay(EGL10.EGL_DEFAULT_DISPLAY);
+            if (display == EGL10.EGL_NO_DISPLAY || !egl.eglInitialize(display, new int[2])) {
+                return result;
+            }
+            int[] configAttribs = {
+                    EGL10.EGL_SURFACE_TYPE, EGL10.EGL_PBUFFER_BIT,
+                    EGL10.EGL_RENDERABLE_TYPE, 4, // EGL_OPENGL_ES2_BIT
+                    EGL10.EGL_NONE
+            };
+            EGLConfig[] configs = new EGLConfig[1];
+            int[] numConfigs = new int[1];
+            if (!egl.eglChooseConfig(display, configAttribs, configs, 1, numConfigs)
+                    || numConfigs[0] <= 0) {
+                return result;
+            }
+            int[] ctxAttribs = { 0x3098 /* EGL_CONTEXT_CLIENT_VERSION */, 2, EGL10.EGL_NONE };
+            context = egl.eglCreateContext(display, configs[0], EGL10.EGL_NO_CONTEXT, ctxAttribs);
+            int[] surfAttribs = { EGL10.EGL_WIDTH, 1, EGL10.EGL_HEIGHT, 1, EGL10.EGL_NONE };
+            surface = egl.eglCreatePbufferSurface(display, configs[0], surfAttribs);
+            if (context != EGL10.EGL_NO_CONTEXT && surface != EGL10.EGL_NO_SURFACE
+                    && egl.eglMakeCurrent(display, surface, surface, context)) {
+                result[0] = GLES20.glGetString(GLES20.GL_RENDERER);
+                result[1] = GLES20.glGetString(GLES20.GL_VENDOR);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "EGL GPU query failed", t);
+        } finally {
+            if (egl != null && display != EGL10.EGL_NO_DISPLAY) {
+                egl.eglMakeCurrent(display, EGL10.EGL_NO_SURFACE, EGL10.EGL_NO_SURFACE,
+                        EGL10.EGL_NO_CONTEXT);
+                if (surface != EGL10.EGL_NO_SURFACE) {
+                    egl.eglDestroySurface(display, surface);
+                }
+                if (context != EGL10.EGL_NO_CONTEXT) {
+                    egl.eglDestroyContext(display, context);
+                }
+                egl.eglTerminate(display);
+            }
+        }
+        return result;
     }
 
     private View buildLayout() {
@@ -302,6 +448,11 @@ public final class LauncherActivity extends Activity {
                 throw new IllegalStateException("Could not open selected .zip");
             }
             String driverName = TurnipDriverManager.installFromZip(in, getFilesDir());
+            markFirstRunGpuHandled();
+            if (firstRunDialog != null && firstRunDialog.isShowing()) {
+                firstRunDialog.dismiss();
+                firstRunDialog = null;
+            }
             android.widget.Toast.makeText(this,
                     "Turnip driver installed (" + driverName + "). It will be used on launch.",
                     android.widget.Toast.LENGTH_LONG).show();

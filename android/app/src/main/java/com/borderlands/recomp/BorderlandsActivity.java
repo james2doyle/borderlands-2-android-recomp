@@ -33,8 +33,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
 
 /**
  * User-editable driver environment overrides, loaded from
@@ -134,15 +132,15 @@ final class DriverEnvLoader {
  * in those folders (an app process has no /tmp and its executable is
  * app_process64).
  *
- * If a Mesa Turnip package is present at
- * files/drivers/Turnip-Rutabaga-v3.zip, its libvulkan_freedreno.so is copied
- * into app-private storage and loaded through the SDK's libadrenotools
- * integration. Without it the stock Vulkan driver is used.
+ * If a Mesa Turnip driver has been installed via the Settings / first-run
+ * picker (or pushed as a `.zip` under files/drivers/), its
+ * libvulkan_freedreno.so is copied into app-private storage and loaded through
+ * the SDK's libadrenotools integration. Without it the stock Vulkan driver is
+ * used.
  */
 public final class BorderlandsActivity extends SDLActivity
         implements TouchControlsView.Host, InputManager.InputDeviceListener {
     private static final String TAG = "Borderlands";
-    private static final String TURNIP_ZIP = "Turnip-Rutabaga-v3.zip";
     private static final String TURNIP_LIB = "libvulkan_freedreno.so";
     private static final int REQ_PICK_TURNIP = 1002;
     private static final int REQ_EXPORT_SAVES = 1003;
@@ -340,58 +338,44 @@ public final class BorderlandsActivity extends SDLActivity
 
     /** Extracts the user-supplied Turnip package into app-private storage. */
     private File prepareTurnip(File base) {
-        File dir = new File(getFilesDir(), "drivers/turnip");
-        File library = new File(dir, TURNIP_LIB);
-        if (library.isFile()) {
+        File dir = new File(getFilesDir(), TurnipDriverManager.TURNIP_REL_DIR);
+        if (TurnipDriverManager.isInstalled(getFilesDir())) {
             return dir;
         }
-        File zip = new File(new File(base, "drivers"), TURNIP_ZIP);
-        if (!zip.isFile()) {
+        File driversDir = new File(base, "drivers");
+        File zip = findTurnipZip(driversDir);
+        if (zip == null) {
             Log.i(TAG, "No Turnip package; using the stock Vulkan driver");
             return null;
         }
-        if (!dir.mkdirs() && !dir.isDirectory()) {
-            Log.w(TAG, "Could not create " + dir);
-            return null;
-        }
-        try (ZipFile archive = new ZipFile(zip)) {
-            ZipEntry entry = archive.getEntry(TURNIP_LIB);
-            if (entry == null) {
-                Log.e(TAG, TURNIP_ZIP + " has no " + TURNIP_LIB);
-                return null;
-            }
-            try (InputStream in = archive.getInputStream(entry);
-                 FileOutputStream out = new FileOutputStream(library)) {
-                byte[] buffer = new byte[1 << 20];
-                int count;
-                while ((count = in.read(buffer)) > 0) {
-                    out.write(buffer, 0, count);
-                }
-            }
-            Log.i(TAG, "Turnip driver installed at " + library);
-            if (!isUsableVulkanDriver(library)) {
-                Log.e(TAG, "Turnip driver rejected (not an ARM64 Vulkan driver); using stock");
-                library.delete();
-                return null;
-            }
+        try (java.io.InputStream in = new java.io.FileInputStream(zip)) {
+            String name = TurnipDriverManager.installFromZip(in, getFilesDir());
+            Log.i(TAG, "Turnip driver installed from " + zip.getName() + " (" + name + ")");
             return dir;
         } catch (Exception e) {
-            Log.e(TAG, "Could not import " + TURNIP_ZIP, e);
-            library.delete();
+            Log.e(TAG, "Could not import " + zip.getName(), e);
             return null;
         }
     }
 
-    private static boolean isUsableVulkanDriver(File so) {
-        // GearsRecomp DriverProblem() equivalent: ELF64/EM_AARCH64/ET_DYN.
-        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(so, "r")) {
-            if (raf.length() < 64) return false;
-            byte[] hdr = new byte[64]; raf.readFully(hdr);
-            if (!(hdr[0]==0x7F && hdr[1]=='E' && hdr[2]=='L' && hdr[3]=='F')) return false;
-            if (hdr[4] != 2 || hdr[5] != 1) return false;          // ELF64, little-endian
-            int machine = (hdr[18] & 0xFF) | ((hdr[19] & 0xFF) << 8);
-            return machine == 183;                                 // EM_AARCH64
-        } catch (Exception e) { return false; }
+    /** Picks the most recently modified .zip in files/drivers/ (if any). */
+    private static File findTurnipZip(File driversDir) {
+        if (driversDir == null || !driversDir.isDirectory()) {
+            return null;
+        }
+        File[] entries = driversDir.listFiles();
+        if (entries == null) {
+            return null;
+        }
+        File newest = null;
+        for (File f : entries) {
+            if (f.isFile() && f.getName().toLowerCase(Locale.US).endsWith(".zip")) {
+                if (newest == null || f.lastModified() > newest.lastModified()) {
+                    newest = f;
+                }
+            }
+        }
+        return newest;
     }
 
     @Override

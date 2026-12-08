@@ -73,11 +73,24 @@ The manifest (`borderlands_goty_manifest.toml`), gap file (`functions_gaps_goty.
 
 ## Troubleshooting & Reporting Crashes
 
+### GPU Driver & Experimental UE3 Settings
+- **Adreno + custom Mesa Turnip required:** Non-Adreno GPUs are not yet supported. On Adreno devices, install a custom Mesa Turnip `.zip` from [Banners-Turnip Releases](https://github.com/The412Banner/Banners-Turnip/releases) (e.g. `Turnip-v27.0.0-20261208-r3.zip`).
+- **Not all driver versions work properly:** Older Turnip/Rutabaga builds (such as Mesa 26.3 `git-b00479181d` on Adreno 660) can hit `VK_ERROR_DEVICE_LOST` (`tu_knl_kgsl.cc`) crashes and missing sky/crushed-black visuals when experimental UE3 overrides (especially `UE3 dynamic shadows = Off` or the *Performance* preset) are enabled. Updating to Turnip `v27.0.0-20261208-r3` or leaving the experimental UE3 settings at **Default** resolves both.
+
+### Resetting Settings (Bad Config Recovery)
+If a setting causes boot crashes or broken graphics, you can reset your config without wiping game data or saves:
+- **In-app:** Open **Settings**, select the **Balanced** preset, and tap **Save & Restart** (or switch/remove the custom Turnip driver under **GPU Driver**).
+- **If the app crashes before Settings opens:** Delete `borderlands.toml` using a file manager or `adb`:
+  ```sh
+  adb shell rm /sdcard/Android/data/com.borderlands.recomp/files/home/borderlands.toml
+  ```
+  The next launch boots with clean Balanced defaults while keeping your extracted game files and saves intact. Avoid Android's **Clear Storage** (`pm clear`), which deletes extracted game data and saves.
+
 ### `MISSING_FUNC` (unregistered function)
 Because ReXGlue statically recompiles PowerPC functions ahead of time, entering an untested area, menu, skill, or cutscene can hit a function address not yet registered in `borderlands_goty_manifest.toml`. When that happens, the app logs a `MISSING_FUNC` / `unregistered function` line with the 32-bit guest address (e.g. `0x82XXXXXX`).
 
 ### Collecting logs
-- **On-device log file:** `/sdcard/Android/data/com.borderlands.recomp/files/home/borderlands.log`
+- **On-device log files:** `/sdcard/Android/data/com.borderlands.recomp/files/home/borderlands/logs/borderlands_*.log`
 - **Via `adb`:**
   ```sh
   adb logcat -d | grep -E "MISSING_FUNC|unregistered function|FATAL|VK_ERROR_DEVICE_LOST"
