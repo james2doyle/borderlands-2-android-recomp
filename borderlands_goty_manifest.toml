@@ -3022,6 +3022,20 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-12-07 ANR freeze seeds (borderlands_154.log): runtime-proven MISSING_FUNCs first seen 21:51:54-21:52:23, 4368 calls before 18.7s stall + ANR kill of pid 19876. Seed-only; vtable closure skipped (4 vtables, 147 candidates).
+[entrypoint.functions.0x82BC5C00]
+name = "sub_82BC5C00"
+
+[entrypoint.functions.0x82D4FE80]
+name = "sub_82D4FE80"
+
+[entrypoint.functions.0x82D50A40]
+name = "sub_82D50A40"
+
+[entrypoint.functions.0x82D50A68]
+name = "sub_82D50A68"
+
+
 # Combat MISSING_FUNC 0x823C1918: 582x in borderlands_121.log on Odin3 3961e6e, lr=0x82A57DB8. Closure via register_closure.py (vtable slots in 0x820DB450..0x820DCAA0, 0 tail targets).
 [entrypoint.functions.0x82364788]
 name = "sub_82364788"
