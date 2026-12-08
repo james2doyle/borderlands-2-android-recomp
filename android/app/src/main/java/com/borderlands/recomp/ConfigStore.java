@@ -191,7 +191,7 @@ public final class ConfigStore {
             asyncShaders = false;
             pipelineThreads = -1;
             threadPlacement = false;
-            atalhoResolve = false;
+            atalhoResolve = true;
             performanceHints = false;
             rtAlign16 = false;
             atalhoRgba16f = true;
