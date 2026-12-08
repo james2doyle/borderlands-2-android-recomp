@@ -214,21 +214,21 @@ public final class XdvdfsExtractorTest {
         assertEq(false, loaded.noMsaa, "parsed gpu_sin_msaa");
 
         loaded.applyPreset("performance");
-        assertEq("none", loaded.readbackResolve, "perf preset readback");
-        assertEq(true, loaded.asyncShaders, "perf preset asyncShaders");
-        assertEq(2, loaded.pipelineThreads, "perf preset pipelineThreads");
-        assertEq(true, loaded.threadPlacement, "perf preset threadPlacement");
+        assertEq("fast", loaded.readbackResolve, "perf preset readback");
+        assertEq(false, loaded.asyncShaders, "perf preset asyncShaders");
+        assertEq(-1, loaded.pipelineThreads, "perf preset pipelineThreads");
+        assertEq(false, loaded.threadPlacement, "perf preset threadPlacement");
 
         loaded.save(home);
         String saved = Files.readString(toml.toPath(), StandardCharsets.UTF_8);
         assertTrue(saved.contains("# Custom user comment"), "comment preserved");
         assertTrue(saved.contains("custom_cvar = 42"), "custom key preserved");
-        assertTrue(saved.contains("readback_resolve = \"none\""), "updated readback saved");
+        assertTrue(saved.contains("readback_resolve = \"fast\""), "updated readback saved");
 
         ConfigStore reloaded = ConfigStore.load(home);
-        assertEq("none", reloaded.readbackResolve, "reloaded readback");
-        assertEq(true, reloaded.asyncShaders, "reloaded asyncShaders");
-        assertEq(2, reloaded.pipelineThreads, "reloaded pipelineThreads");
+        assertEq("fast", reloaded.readbackResolve, "reloaded readback");
+        assertEq(false, reloaded.asyncShaders, "reloaded asyncShaders");
+        assertEq(-1, reloaded.pipelineThreads, "reloaded pipelineThreads");
     }
 
     /**

@@ -86,10 +86,10 @@ public final class ConfigStoreTest {
         s.applyPreset("performance");
         assertEq(true, s.rbSwap, "perf rbSwap");
         assertEq(true, s.noMsaa, "perf noMsaa");
-        assertEq("none", s.readbackResolve, "perf readback");
-        assertEq(true, s.asyncShaders, "perf asyncShaders");
-        assertEq(2, s.pipelineThreads, "perf threads");
-        assertEq(true, s.threadPlacement, "perf threadPlacement");
+        assertEq("fast", s.readbackResolve, "perf readback");
+        assertEq(false, s.asyncShaders, "perf asyncShaders");
+        assertEq(-1, s.pipelineThreads, "perf threads");
+        assertEq(false, s.threadPlacement, "perf threadPlacement");
 
         s.applyPreset("compatibility");
         assertEq(true, s.rbSwap, "compat rbSwap");

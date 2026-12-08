@@ -726,6 +726,10 @@ class TestAndroidPerformanceAndManifestLocks(unittest.TestCase):
                 "REXCVAR_DEFINE_BOOL(gpu_atalho_all_depth, true",
                 "REXCVAR_GET(gpu_atalho_all_depth)",
             ],
+            "61-vulkan-atalho-no-depth-default.patch": [
+                "REXCVAR_DEFINE_BOOL(gpu_atalho_all_depth, false",
+                "can cause sliding shadows",
+            ],
         }
         for patch_name, needles in expected.items():
             patch_path = patches_dir / patch_name
@@ -744,11 +748,13 @@ class TestAndroidPerformanceAndManifestLocks(unittest.TestCase):
             pres_cpp = (sdk_dir / "src/ui/presenter.cpp").read_text(encoding="utf-8")
             self.assertIn("#define REX_PRESENT_HILO_PROPIO_DEFAULT true", pres_cpp)
             rt_cpp = (sdk_dir / "src/graphics/vulkan/render_target_cache.cpp").read_text(encoding="utf-8")
-            self.assertIn("REXCVAR_DEFINE_BOOL(gpu_atalho_all_depth, true", rt_cpp)
+            self.assertIn("REXCVAR_DEFINE_BOOL(gpu_atalho_all_depth, false", rt_cpp)
+            # 61 supersedes 34's gpu_atalho_all_depth default lines, so 34 no
+            # longer reverse-applies alone; 61 reverse-checked here instead.
             for patch_name in (
                 "32-vulkan-pipeline-cache-save-debounce.patch",
                 "33-vulkan-nonblocking-readback-fif2-paint-thread.patch",
-                "34-vulkan-atalho-all-depth.patch",
+                "61-vulkan-atalho-no-depth-default.patch",
             ):
                 res = subprocess.run(
                     ["patch", "-d", str(sdk_dir), "-p1", "-R", "--dry-run"],
