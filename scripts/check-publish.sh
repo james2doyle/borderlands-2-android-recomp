@@ -31,6 +31,7 @@ cmd = ["git", "ls-files", "--cached"] if mode == "all" else [
 files = [f for f in subprocess.check_output(cmd, text=True).splitlines() if f]
 
 large_allow = re.compile(r"^(borderlands(_goty)?_manifest|functions_gaps(_goty)?)\.toml$")
+binary_allow = re.compile(r"^android/app/src/main/res/.*\.(png|webp)$")
 deny_path = [
     (re.compile(r"^game/(?!README\.md$)"), "game files (user supplies their own)"),
     (re.compile(r"\.(xex|pe)$", re.I), "game executable / extracted image"),
@@ -63,6 +64,8 @@ for f in files:
         if magic == b"XEX2" or magic[:2] == b"MZ":
             bad.append(f"{f} : binary executable content ({magic[:2].decode('ascii', 'replace')})")
     if b"\x00" in data:
+        if binary_allow.search(f):
+            continue
         bad.append(f"{f} : binary (NUL bytes)")
         continue
     if f in ("scripts/check-publish.ps1", "scripts/check-publish.sh"):

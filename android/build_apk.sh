@@ -20,6 +20,7 @@ BUILD=$ROOT/build/android
 NATIVE=$BUILD/game
 STAGE=$BUILD/stage
 APK=$BUILD/borderlands.apk
+RES=$ROOT/android/app/src/main/res
 JOBS=${JOBS:-16}
 
 for f in "$NDK/build/cmake/android.toolchain.cmake" "$JAR" "$BT/aapt2" \
@@ -76,13 +77,14 @@ STRIP=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip
     "$STAGE"/lib/arm64-v8a/libgsl_alloc_hook.so
 
 echo "== java + package =="
-rm -rf "$BUILD/classes" "$BUILD/dex" "$BUILD/gen" "$STAGE/classes.dex"
+rm -rf "$BUILD/classes" "$BUILD/dex" "$BUILD/gen" "$BUILD/res.zip" "$STAGE/classes.dex"
 mkdir -p "$BUILD/classes" "$BUILD/dex" "$BUILD/gen"
 
+"$BT/aapt2" compile --dir "$RES" -o "$BUILD/res.zip"
 "$BT/aapt2" link -o "$BUILD/base.apk" \
     --manifest "$ROOT/android/app/src/main/AndroidManifest.xml" \
     -I "$JAR" --min-sdk-version 29 --target-sdk-version 36 \
-    --java "$BUILD/gen"
+    --java "$BUILD/gen" "$BUILD/res.zip"
 
 SDL_JAVA=$REXSDK/thirdparty/sdl3/android-project/app/src/main/java
 javac --release 17 -nowarn -classpath "$JAR" -d "$BUILD/classes" \
