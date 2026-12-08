@@ -636,6 +636,30 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   composite depth dest hangs this driver/GPU. Scene-depth resolves elsewhere
   keep 61's exact Xenos path (sliding-shadow fix).
 
+## 63 Render-eighths helper extraction (behavior-preserving)
+
+- `63-render-eighths-helper.patch` — moves the percent->eighths conversion
+  out of `RenderTargetCache::GetConfigRenderEighths` into the rex-free
+  `include/rex/graphics/render_eighths.h` (`PercentToRenderEighths`,
+  64-bit intermediates, clamped [1,8] with the 4x-MSAA even-eighths rule).
+  Integer-identical results; offline tests in `tests/tier_a_tests.cpp`.
+  Required by the Phase 9.5 launcher render-scale wiring.
+
+## 64 Balanced SDK defaults (no-TOML working state)
+
+- `64-balanced-sdk-defaults.patch` — aligns five SDK CVAR defaults with the
+  launcher Balanced preset so a fresh home (no `borderlands.toml`) boots in
+  the same working state as a saved Balanced config:
+  `gpu_cor_presenta_rb_swap=false->true` (M53 present compensation),
+  `readback_resolve="none"->"fast"`, `async_shader_compilation=true->false`
+  (first-use draws stay correct instead of skipped),
+  `gpu_sin_msaa=false->true`, and
+  `execute_unclipped_draw_vs_on_cpu=false->true` (upstream Xenia default;
+  prevents unclipped clears claiming whole EDRAM).
+  `ConfigStore` field defaults mirror Balanced the same way (UE3 fields
+  aligned to 80/1/-1/-1/1); `ConfigStoreTest` locks default==balanced parity.
+  Explicit TOML values always override these defaults.
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the

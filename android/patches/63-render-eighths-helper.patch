@@ -1,0 +1,66 @@
+--- a/include/rex/graphics/render_eighths.h
++++ b/include/rex/graphics/render_eighths.h
+@@ -0,0 +1,38 @@
++#pragma once
++// rex-free percent -> render-eighths conversion for gpu_escala_render
++// (Phase 9.5: launcher render_scale_pct; SDK RenderTargetCache downscale).
++//
++// Below 100% the 3D scene is drawn into smaller host render targets (in
++// eighths of the guest size, 8 = 1x) and stretched back at resolve time.
++// Eighths granularity keeps EDRAM tiles a whole number of host pixels.
++// 64-bit intermediate math: percent is an int32 CVAR and callers may pass
++// arbitrary (even negative) values during bring-up; the result is clamped
++// to [1, 8] before the 4x-MSAA even-eighths adjustment, so no caller can
++// produce a zero or oversized extent from bad input.
++//
++// This header deliberately has no Vulkan/ReXGlue types so the exact
++// conversion can be unit-tested offline (tests/tier_a_tests.cpp) and the
++// result keyed into pipeline-cache fingerprints by callers.
++
++#include <algorithm>
++#include <cstdint>
++
++namespace rex::graphics {
++
++// Converts a percent scale (100 = native) to render eighths, rounded to
++// nearest and clamped into [1, 8]. When `msaa4x_enforced` is true (the game
++// draws 4x MSAA and gpu_sin_msaa / the samples cap didn't reduce it) and
++// the scale is below native, eighths are rounded down to an even number
++// (min 2): a 64bpp render target with 4x MSAA has 20-pixel-wide tiles, so
++// odd eighths would leave fractional host pixels.
++inline uint32_t PercentToRenderEighths(int32_t percent, bool msaa4x_enforced) {
++  int64_t pct = percent;
++  int64_t eighths = (pct * 8 + 50) / 100;
++  eighths = std::clamp<int64_t>(eighths, 1, 8);
++  if (eighths < 8 && msaa4x_enforced) {
++    eighths = std::max<int64_t>(eighths & ~int64_t(1), 2);
++  }
++  return static_cast<uint32_t>(eighths);
++}
++
++}  // namespace rex::graphics
+--- a/src/graphics/pipeline/render_target/cache.cpp
++++ b/src/graphics/pipeline/render_target/cache.cpp
+@@ -21,6 +21,7 @@
+ #include <rex/cvar.h>
+ #include <rex/graphics/flags.h>
+ #include <rex/graphics/pipeline/render_target/cache.h>
++#include <rex/graphics/render_eighths.h>
+ #include <rex/graphics/register_file.h>
+ #include <rex/graphics/registers.h>
+ #include <rex/graphics/util/draw.h>
+@@ -61,12 +62,9 @@
+ 
+ uint32_t RenderTargetCache::GetConfigRenderEighths() {
+   int32_t percent = REXCVAR_GET(gpu_escala_render);
+-  uint32_t eighths = uint32_t(std::clamp((percent * 8 + 50) / 100, 1, 8));
++  bool msaa4x_enforced = !REXCVAR_GET(gpu_sin_msaa) && REXCVAR_GET(gpu_msaa_muestras) >= 4;
+   // A 64bpp render target with 4x MSAA has 20-pixel-wide tiles: whole host pixels only with even eighths.
+-  if (eighths < 8 && !REXCVAR_GET(gpu_sin_msaa) && REXCVAR_GET(gpu_msaa_muestras) >= 4) {
+-    eighths = std::max(eighths & ~UINT32_C(1), UINT32_C(2));
+-  }
+-  return eighths;
++  return PercentToRenderEighths(percent, msaa4x_enforced);
+ }
+ 
+ void RenderTargetCache::GetPSIColorFormatInfo(xenos::ColorRenderTargetFormat format,

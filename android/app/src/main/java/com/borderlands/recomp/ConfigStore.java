@@ -60,12 +60,14 @@ public final class ConfigStore {
     public boolean atalhoRgba16f = true;
     public int descriptorMemoCapacity = 4096;
     public boolean constantDedupCache = true;
-    // UE3 GSystemSettings overrides; sentinels keep the game defaults.
-    public int ue3DrawDistanceScale = 0;
-    public int ue3DetailMode = -1;
+    // UE3 GSystemSettings overrides. Field defaults mirror the Balanced
+    // preset (see applyPreset) so a missing TOML boots in the Balanced
+    // state; sentinels (-1/0-off) remain available via the presets.
+    public int ue3DrawDistanceScale = 80;
+    public int ue3DetailMode = 1;
     public int ue3DynamicShadows = -1;
     public int ue3PostProcessing = -1;
-    public int ue3ParticleLodBias = -1;
+    public int ue3ParticleLodBias = 1;
     // Audio latency profile (see getAudioLatencyMode/setAudioLatencyMode);
     // defaults to "balanced" (8, 12, 1024).
     public int audioMaxqframes = 8;

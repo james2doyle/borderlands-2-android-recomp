@@ -38,6 +38,40 @@ public final class ConfigStoreTest {
         assertEq(false, s.introSkip, "default introSkip");
         assertEq(false, s.newGameIntroSkip, "default newGameIntroSkip");
         assertEq(false, s.perfBaseline, "default perfBaseline");
+        // No-TOML defaults must equal the Balanced preset field-for-field, so
+        // a fresh home boots in the same working state as a saved Balanced
+        // config (launcher field defaults vs the "balanced" applyPreset branch).
+        ConfigStore balanced = new ConfigStore();
+        balanced.applyPreset("balanced");
+        assertEq(balanced.rbSwap, s.rbSwap, "default==balanced rbSwap");
+        assertEq(balanced.noMsaa, s.noMsaa, "default==balanced noMsaa");
+        assertEq(balanced.readbackResolve, s.readbackResolve, "default==balanced readback");
+        assertEq(balanced.asyncShaders, s.asyncShaders, "default==balanced asyncShaders");
+        assertEq(balanced.pipelineThreads, s.pipelineThreads, "default==balanced pipelineThreads");
+        assertEq(balanced.threadPlacement, s.threadPlacement, "default==balanced threadPlacement");
+        assertEq(balanced.atalhoResolve, s.atalhoResolve, "default==balanced atalhoResolve");
+        assertEq(balanced.performanceHints, s.performanceHints, "default==balanced performanceHints");
+        assertEq(balanced.rtAlign16, s.rtAlign16, "default==balanced rtAlign16");
+        assertEq(balanced.atalhoRgba16f, s.atalhoRgba16f, "default==balanced atalhoRgba16f");
+        assertEq(balanced.descriptorMemoCapacity, s.descriptorMemoCapacity,
+                "default==balanced descriptorMemoCapacity");
+        assertEq(balanced.constantDedupCache, s.constantDedupCache,
+                "default==balanced constantDedupCache");
+        assertEq(balanced.ue3DrawDistanceScale, s.ue3DrawDistanceScale,
+                "default==balanced ue3DrawDistanceScale");
+        assertEq(balanced.ue3DetailMode, s.ue3DetailMode, "default==balanced ue3DetailMode");
+        assertEq(balanced.ue3DynamicShadows, s.ue3DynamicShadows,
+                "default==balanced ue3DynamicShadows");
+        assertEq(balanced.ue3PostProcessing, s.ue3PostProcessing,
+                "default==balanced ue3PostProcessing");
+        assertEq(balanced.ue3ParticleLodBias, s.ue3ParticleLodBias,
+                "default==balanced ue3ParticleLodBias");
+        assertEq(balanced.audioMaxqframes, s.audioMaxqframes, "default==balanced audioMaxqframes");
+        assertEq(balanced.audioBombaCola, s.audioBombaCola, "default==balanced audioBombaCola");
+        assertEq(balanced.audioDeviceFrames, s.audioDeviceFrames,
+                "default==balanced audioDeviceFrames");
+        assertEq(balanced.audioLowLatency, s.audioLowLatency, "default==balanced audioLowLatency");
+        assertEq(balanced.audioGainPct, s.audioGainPct, "default==balanced audioGainPct");
     }
 
     private static void testParseAllKeysAndInlineComments(File tmpRoot) throws Exception {
