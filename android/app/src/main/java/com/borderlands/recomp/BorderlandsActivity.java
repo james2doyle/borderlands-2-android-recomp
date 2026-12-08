@@ -148,6 +148,12 @@ public final class BorderlandsActivity extends SDLActivity
     private static final int REQ_EXPORT_SAVES = 1003;
     private static final int REQ_IMPORT_SAVES = 1004;
 
+    // True while a BorderlandsActivity instance exists in this process.
+    // LauncherActivity checks it on re-entry (launcher icon tap while the
+    // game is running) so it returns to the running game instead of
+    // stacking a second BorderlandsActivity and restarting the engine.
+    static volatile boolean gameRunning;
+
     public static native void pgoChdir(String path);
 
     private File gameRoot;
@@ -195,6 +201,7 @@ public final class BorderlandsActivity extends SDLActivity
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        gameRunning = true;
         File base = getExternalFilesDir(null);
         if (base == null) {
             base = getFilesDir();
@@ -443,6 +450,7 @@ public final class BorderlandsActivity extends SDLActivity
 
     @Override
     protected void onDestroy() {
+        gameRunning = false;
         try {
             rex_sdl_unregister_shader_toast_activity();
         } catch (UnsatisfiedLinkError ignored) {

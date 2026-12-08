@@ -70,6 +70,15 @@ public final class LauncherActivity extends Activity {
         boolean forceReimport = getIntent() != null
                 && getIntent().getBooleanExtra(EXTRA_REIMPORT, false);
 
+        // Re-entry via the launcher icon while the game is already running
+        // in this process (e.g. after pressing Home): do not launch a
+        // second BorderlandsActivity (that restarts the engine). Finish
+        // so the running game's task/activity comes back to the front.
+        if (!forceReimport && BorderlandsActivity.gameRunning) {
+            finish();
+            return;
+        }
+
         if (!forceReimport && XdvdfsExtractor.isGameInstalled(gameDir)) {
             launchGame();
             return;
@@ -409,6 +418,10 @@ public final class LauncherActivity extends Activity {
     }
 
     private void launchGame() {
+        if (BorderlandsActivity.gameRunning) {
+            finish();
+            return;
+        }
         Intent intent = new Intent(this, BorderlandsActivity.class);
         startActivity(intent);
         finish();
