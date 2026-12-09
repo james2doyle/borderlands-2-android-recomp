@@ -3022,6 +3022,43 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-12-09 borderlands_169 MISSING_FUNC closure (bounded 83-slot vtable 0x8218DC40, slots 77-79)
+[entrypoint.functions.0x827C4190]
+name = "sub_827C4190"
+
+[entrypoint.functions.0x827C41B0]
+name = "sub_827C41B0"
+
+[entrypoint.functions.0x827C41C8]
+name = "sub_827C41C8"
+
+
+# 2026-12-09 borderlands_169 MISSING_FUNC closure (seed-only; wide merged vtable runs 631/643/587 slots skipped, 133-slot run had seed as only unreg)
+[entrypoint.functions.0x82C4A2F8]
+name = "sub_82C4A2F8"
+
+[entrypoint.functions.0x82C56F08]
+name = "sub_82C56F08"
+
+[entrypoint.functions.0x82C5F5A0]
+name = "sub_82C5F5A0"
+
+[entrypoint.functions.0x82D3BA60]
+name = "sub_82D3BA60"
+
+[entrypoint.functions.0x82D3BE68]
+name = "sub_82D3BE68"
+
+[entrypoint.functions.0x82D3BEA0]
+name = "sub_82D3BEA0"
+
+[entrypoint.functions.0x82D3BED8]
+name = "sub_82D3BED8"
+
+[entrypoint.functions.0x82DC5558]
+name = "sub_82DC5558"
+
+
 # 2026-12-07 ANR freeze seeds (borderlands_154.log): runtime-proven MISSING_FUNCs first seen 21:51:54-21:52:23, 4368 calls before 18.7s stall + ANR kill of pid 19876. Seed-only; vtable closure skipped (4 vtables, 147 candidates).
 [entrypoint.functions.0x82BC5C00]
 name = "sub_82BC5C00"
