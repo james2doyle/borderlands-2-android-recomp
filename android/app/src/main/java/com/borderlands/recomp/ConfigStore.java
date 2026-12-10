@@ -32,6 +32,7 @@ public final class ConfigStore {
     public static final String KEY_PERFORMANCE_HINTS = "android_performance_hints";
     public static final String KEY_RT_ALIGN_16 = "gpu_rt_align_16";
     public static final String KEY_ATALHO_RGBA16F = "gpu_atalho_rgba16f";
+    public static final String KEY_ATALHO_PARTIAL_STAMP_ONLY = "gpu_atalho_partial_stamp_only";
     public static final String KEY_DESCRIPTOR_MEMO_CAPACITY = "vulkan_descriptor_memo_capacity";
     public static final String KEY_CONSTANT_DEDUP_CACHE = "vulkan_constant_dedup_cache";
     public static final String KEY_RENDER_SCALE_PCT = "gpu_escala_render";
@@ -59,6 +60,7 @@ public final class ConfigStore {
     public boolean performanceHints = false;
     public boolean rtAlign16 = false;
     public boolean atalhoRgba16f = true;
+    public boolean atalhoPartialStampOnly = true;
     public int descriptorMemoCapacity = 4096;
     public boolean constantDedupCache = true;
     // Render resolution in percent of the guest size (gpu_escala_render,
@@ -178,6 +180,7 @@ public final class ConfigStore {
             performanceHints = true;
             rtAlign16 = false;
             atalhoRgba16f = true;
+            atalhoPartialStampOnly = true;
             descriptorMemoCapacity = 4096;
             constantDedupCache = true;
             renderScalePct = 75;
@@ -198,6 +201,7 @@ public final class ConfigStore {
             performanceHints = false;
             rtAlign16 = false;
             atalhoRgba16f = false;
+            atalhoPartialStampOnly = false;
             descriptorMemoCapacity = 0;
             constantDedupCache = false;
             renderScalePct = 100;
@@ -219,6 +223,7 @@ public final class ConfigStore {
             performanceHints = false;
             rtAlign16 = false;
             atalhoRgba16f = true;
+            atalhoPartialStampOnly = true;
             descriptorMemoCapacity = 4096;
             constantDedupCache = true;
             renderScalePct = 100;
@@ -249,6 +254,7 @@ public final class ConfigStore {
         desired.put(KEY_PERFORMANCE_HINTS, Boolean.toString(performanceHints));
         desired.put(KEY_RT_ALIGN_16, Boolean.toString(rtAlign16));
         desired.put(KEY_ATALHO_RGBA16F, Boolean.toString(atalhoRgba16f));
+        desired.put(KEY_ATALHO_PARTIAL_STAMP_ONLY, Boolean.toString(atalhoPartialStampOnly));
         desired.put(KEY_DESCRIPTOR_MEMO_CAPACITY, Integer.toString(descriptorMemoCapacity));
         desired.put(KEY_CONSTANT_DEDUP_CACHE, Boolean.toString(constantDedupCache));
         desired.put(KEY_RENDER_SCALE_PCT, Integer.toString(sanitizeRenderScalePct(renderScalePct)));
@@ -382,6 +388,9 @@ public final class ConfigStore {
                 break;
             case KEY_ATALHO_RGBA16F:
                 atalhoRgba16f = Boolean.parseBoolean(val);
+                break;
+            case KEY_ATALHO_PARTIAL_STAMP_ONLY:
+                atalhoPartialStampOnly = Boolean.parseBoolean(val);
                 break;
             case KEY_DESCRIPTOR_MEMO_CAPACITY:
                 try {

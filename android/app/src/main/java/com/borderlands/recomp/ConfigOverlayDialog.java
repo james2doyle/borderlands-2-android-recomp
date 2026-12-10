@@ -123,6 +123,8 @@ public final class ConfigOverlayDialog {
                 "16-px render target alignment (experimental)", store.rtAlign16);
         Switch swAtalhoRgba16f = makeSwitch(themed,
                 "RGBA16F fixed-point GPU resolve (faster)", store.atalhoRgba16f);
+        Switch swAtalhoPartialStamp = makeSwitch(themed,
+                "Partial resolve stamp (faster)", store.atalhoPartialStampOnly);
         Switch swDescriptorMemo = makeSwitch(themed,
                 "Expanded Descriptor Memo (4096)", store.descriptorMemoCapacity != 0);
         Switch swConstantDedupCache = makeSwitch(themed,
@@ -159,6 +161,7 @@ public final class ConfigOverlayDialog {
             swPerformanceHints.setChecked(store.performanceHints);
             swRtAlign16.setChecked(store.rtAlign16);
             swAtalhoRgba16f.setChecked(store.atalhoRgba16f);
+            swAtalhoPartialStamp.setChecked(store.atalhoPartialStampOnly);
             swDescriptorMemo.setChecked(store.descriptorMemoCapacity != 0);
             swConstantDedupCache.setChecked(store.constantDedupCache);
             spRenderScale.setSelection(
@@ -205,6 +208,7 @@ public final class ConfigOverlayDialog {
         swPerformanceHints.setOnCheckedChangeListener((b, on) -> store.performanceHints = on);
         swRtAlign16.setOnCheckedChangeListener((b, on) -> store.rtAlign16 = on);
         swAtalhoRgba16f.setOnCheckedChangeListener((b, on) -> store.atalhoRgba16f = on);
+        swAtalhoPartialStamp.setOnCheckedChangeListener((b, on) -> store.atalhoPartialStampOnly = on);
         swDescriptorMemo.setOnCheckedChangeListener(
                 (b, on) -> store.descriptorMemoCapacity = on ? 4096 : 0);
         swConstantDedupCache.setOnCheckedChangeListener(
@@ -325,6 +329,10 @@ public final class ConfigOverlayDialog {
         panel.addView(settingRow(activity, "RGBA16F fixed-point GPU resolve (faster)",
                 "Uses the fixed-point RGBA16F resolve path for bloom/downscale "
                         + "effects; can reduce presentation stalls in combat.", swAtalhoRgba16f));
+        panel.addView(settingRow(activity, "Partial resolve stamp (faster)",
+                "For partial GPU resolve shortcuts, stamps the pooled parts onto the "
+                        + "resident texture instead of reloading the whole guest texture; "
+                        + "removes full-frame reloads in the inventory screen.", swAtalhoPartialStamp));
         panel.addView(settingRow(activity, "Expanded Descriptor Memo (4096)",
                 "Expands the texture descriptor memo from the legacy 512 entries "
                         + "to 4096 entries; can reduce descriptor writes in combat.", swDescriptorMemo));

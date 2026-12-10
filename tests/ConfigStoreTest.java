@@ -54,6 +54,8 @@ public final class ConfigStoreTest {
         assertEq(balanced.performanceHints, s.performanceHints, "default==balanced performanceHints");
         assertEq(balanced.rtAlign16, s.rtAlign16, "default==balanced rtAlign16");
         assertEq(balanced.atalhoRgba16f, s.atalhoRgba16f, "default==balanced atalhoRgba16f");
+        assertEq(balanced.atalhoPartialStampOnly, s.atalhoPartialStampOnly,
+                "default==balanced atalhoPartialStampOnly");
         assertEq(balanced.descriptorMemoCapacity, s.descriptorMemoCapacity,
                 "default==balanced descriptorMemoCapacity");
         assertEq(balanced.constantDedupCache, s.constantDedupCache,

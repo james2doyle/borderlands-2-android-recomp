@@ -700,6 +700,24 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   BL2. Kept default-off; do not enable. See `docs/VALIDATION.md`
   (2026-12-10 cheap-wins screen).
 
+## 68 Partial-coverage atalho stamp-only (default on)
+
+- `68-vulkan-atalho-partial-stamp-only.patch` — adds the rex-free
+  `atalho_partial_stamp.h` decision and `gpu_atalho_partial_stamp_only`
+  (default `true`, hot-reload): for partial-coverage atalho plans (kind 2)
+  whose parts are all pooled shortcut images and whose host texture was
+  already filled, stamp the parts onto the resident host image instead of
+  reloading the whole guest texture. Kills the two 1280x720 RGBA16F
+  (`cargas de textura` 2.4 → 0.8 ms/f) reloads BL2's inventory icons force
+  when they resolve 128x128 subrects into the shared scene texture
+  (`132B0000`). Offline tests in `tests/tier_a_tests.cpp`
+  (`TestAtalhoPartialStampDecision`); overlay switch in
+  `ConfigOverlayDialog` (Compatibility preset off, mirroring
+  `gpu_atalho_resolve`). **Device screen 2026-12-10 (`3961e6e`): adopted
+  default-on by maintainer decision** — `cargas` −1.6 ms/f deterministic,
+  frame −1.7% (inside the 5% noise band), Inventory/Skills visuals clean.
+  See `docs/VALIDATION.md` (2026-12-10 atalho partial stamp-only entry).
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the

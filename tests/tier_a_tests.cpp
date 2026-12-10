@@ -42,6 +42,7 @@
 #include "rex/graphics/pipeline/shader/spirv_translation_snapshot.h"
 #include "rex/graphics/pipeline/texture/eviction_budget.h"
 #include "rex/graphics/vulkan/atalho_direct_eligibility.h"
+#include "rex/graphics/vulkan/atalho_partial_stamp.h"
 #include "rex/graphics/vulkan/atalho_fixed16_eligibility.h"
 #include "rex/graphics/vulkan/cache_recovery.h"
 #include "rex/graphics/vulkan/descriptor_upload_cache.h"
@@ -3678,6 +3679,39 @@ void TestCacheRecoveryCompaction() {
 }
 
 // ---------------------------------------------------------------------------
+// gpu_atalho_partial_stamp_only decision (atalho_partial_stamp.h)
+// ---------------------------------------------------------------------------
+
+void TestAtalhoPartialStampDecision() {
+  using namespace rex::graphics::vulkan;
+
+  auto decide = [](bool cvar, int kind, bool watch, bool parts, bool filled) {
+    AtalhoPartialStampInput input;
+    input.cvar_enabled = cvar;
+    input.plan_kind = kind;
+    input.any_watch_only = watch;
+    input.has_parts = parts;
+    input.image_filled = filled;
+    return ShouldStampOnlyPartialAtalho(input);
+  };
+
+  // Inventory icon pattern: kind2 (partial coverage), one pooled 128x128
+  // part, no watch-only resolves, host image filled by an earlier load.
+  CHECK(decide(true, 2, false, true, true));
+  // CVAR off preserves the historic load+stamp path.
+  CHECK(!decide(false, 2, false, true, true));
+  // Kind1 (full coverage) and kind0 (no plan) never route through stamp-only.
+  CHECK(!decide(true, 1, false, true, true));
+  CHECK(!decide(true, 0, false, true, true));
+  // Watch-only parts carry pixels only in guest memory: the load must run.
+  CHECK(!decide(true, 2, true, true, true));
+  // No pooled parts to stamp.
+  CHECK(!decide(true, 2, false, false, true));
+  // Never-filled host image has no resident base content to keep.
+  CHECK(!decide(true, 2, false, true, false));
+}
+
+// ---------------------------------------------------------------------------
 // gpu_desenho_breakdown bucket classification (desenho_breakdown.h)
 // ---------------------------------------------------------------------------
 
@@ -4020,6 +4054,7 @@ int main() {
   TestCacheRecoverySafeStart();
   TestCacheRecoveryCompaction();
   TestDesenhoBreakdownClassification();
+  TestAtalhoPartialStampDecision();
   TestUe3SystemSettingsOverrides();
 
   std::printf("%d passed, %d failed\n", g_passed, g_failed);

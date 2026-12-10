@@ -1,0 +1,126 @@
+--- a/include/rex/graphics/vulkan/texture_cache.h
++++ b/include/rex/graphics/vulkan/texture_cache.h
+@@ -284,6 +284,8 @@
+ 
+     VkImage image() const { return image_; }
+ 
++    Usage usage() const { return usage_; }
++
+     // Host image format chosen at creation (formats[0] in CreateTexture).
+     VkFormat vk_format() const { return vk_format_; }
+     void SetVkFormat(VkFormat format) { vk_format_ = format; }
+@@ -448,6 +450,9 @@
+   struct AtalhoPlan {
+     std::vector<AtalhoPart> parts;
+     bool full = false;
++    // True when any overlapping resolve was watch-only (its pixels exist
++    // only in guest memory, so a partial plan must load the guest texture).
++    bool any_watch_only = false;
+   };
+   int PlanAtalho(VulkanTexture& texture, bool load_base, bool load_mips, VkFormat image_format,
+                  AtalhoPlan& plan);
+--- a/src/graphics/vulkan/texture_cache.cpp
++++ b/src/graphics/vulkan/texture_cache.cpp
+@@ -36,6 +36,7 @@
+ #include <rex/graphics/pipeline/texture/info.h>
+ #include <rex/graphics/pipeline/texture/util.h>
+ #include <rex/graphics/vulkan/atalho_direct_eligibility.h>
++#include <rex/graphics/vulkan/atalho_partial_stamp.h>
+ #include <rex/graphics/vulkan/command_processor.h>
+ #include <rex/graphics/vulkan/deferred_command_buffer.h>
+ #include <rex/graphics/vulkan/texture_cache.h>
+@@ -80,6 +81,7 @@
+                      "is in play), with address, size and format");
+ // Defined in render_target_cache.cpp alongside the other atalho CVARs.
+ REXCVAR_DECLARE(bool, gpu_atalho_direct_texture);
++REXCVAR_DECLARE(bool, gpu_atalho_partial_stamp_only);
+ // Defined in command_processor.cpp; gates the capped [atalho-direct]
+ // fallback diagnostics in TryAcquireAtalhoDirectTexture below.
+ REXCVAR_DECLARE(bool, gpu_cronometro);
+@@ -1977,6 +1979,13 @@
+   // Resolve shortcuts covering the whole texture replace the load; covering part of it, they go on top of it.
+   AtalhoPlan atalho_plan;
+   const int atalho_kind = PlanAtalho(vulkan_texture, load_base, load_mips, host_format.format, atalho_plan);
++  // gpu_atalho_partial_stamp_only: a partial plan whose parts are all
++  // pooled shortcut images stamps onto the resident host image instead
++  // of reloading the whole guest texture (see atalho_partial_stamp.h).
++  const bool stamp_only_partial = ShouldStampOnlyPartialAtalho(
++      {REXCVAR_GET(gpu_atalho_partial_stamp_only), atalho_kind, atalho_plan.any_watch_only,
++       !atalho_plan.parts.empty(),
++       vulkan_texture.usage() != VulkanTexture::Usage::kUndefined});
+   // TEMP PROBE (swap shortcut triage): which path does the frontbuffer
+   // texture take — kind 0 (normal), 1 (shortcut only), 2 (load+stamp)?
+   {
+@@ -2024,7 +2033,7 @@
+       }
+     }
+   }
+-  if (atalho_kind == 1) {
++  if (atalho_kind == 1 || stamp_only_partial) {
+     // TEMP PROBE (atalho tiling triage): the ONLY present-side transform
+     // that can stamp 4 clean tiles is a multi-part plan. Log parts.
+     {
+@@ -5049,6 +5058,7 @@
+     atalho_estados_[atalhos_[i].dest_base] = AtalhoEstado::kBom;
+   }
+   // Watched resolves were written to guest memory: the texture loads from it, the shortcuts go on top.
++  plan.any_watch_only = any_watch_only;
+   plan.full = !any_watch_only && covered >= uint64_t(key.GetWidth()) * key.GetHeight();
+   // Direct entries were already written into their texture at resolve
+   // time: a partial (kind 2) plan would load guest data over them and
+--- a/src/graphics/vulkan/render_target_cache.cpp
++++ b/src/graphics/vulkan/render_target_cache.cpp
+@@ -104,6 +104,13 @@
+                     "CmdVkBlitImage copy. Ineligible resolves fall back to the pooled "
+                     "path. Default off for A/B")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
++REXCVAR_DEFINE_BOOL(gpu_atalho_partial_stamp_only, true, "GPU/Vulkan",
++                    "Resolve shortcut: for partial-coverage atalho plans (kind 2) whose parts are all "
++                    "pooled shortcut images and whose host texture was already filled, stamp the parts "
++                    "onto the resident host image instead of reloading the whole guest texture. Kills "
++                    "the 1280x720 RGBA16F reloads BL2's inventory icons force when they resolve into "
++                    "the shared scene texture")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ REXCVAR_DEFINE_BOOL(gpu_atalho_all_depth, false, "GPU/Vulkan",
+                     "Allow Atalho resolve shortcut for k_24_8/k_24_8_FLOAT depth resolves (can cause sliding shadows)")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+--- a/include/rex/graphics/vulkan/atalho_partial_stamp.h
++++ b/include/rex/graphics/vulkan/atalho_partial_stamp.h
+@@ -0,0 +1,37 @@
++#pragma once
++// rex-free decision for gpu_atalho_partial_stamp_only.
++//
++// A partial-coverage atalho plan (kind 2) normally loads the whole guest
++// texture and stamps the shortcut parts on top. When every part is a
++// pooled shortcut image (no watch-only resolves, whose pixels exist only
++// in guest memory) and the host image was already filled by an earlier
++// load, the uncovered region is already resident in the host image:
++// BL2's inventory icons resolve 128x128 subrects into the shared
++// 1280x720 RGBA16F texture 132B0000 and sampling it right after forced
++// two full-frame reloads per frame (cargas de textura 2.4 ms vs 0.8 ms
++// in neighbouring panels). Stamping the pooled parts onto the resident
++// image skips those reloads. Guest writes since the fill are tracked by
++// the atalho machinery itself: pooled resolves never write guest memory,
++// and normal-copy resolves release overlapping shortcut entries, so a
++// still-registered pooled part set plus a filled host image means the
++// uncovered region still matches guest memory.
++
++#include <cstdint>
++
++namespace rex::graphics::vulkan {
++
++struct AtalhoPartialStampInput {
++  bool cvar_enabled = false;
++  // PlanAtalho result: 0 = no shortcut, 1 = full coverage, 2 = partial.
++  int plan_kind = 0;
++  bool any_watch_only = false;
++  bool has_parts = false;
++  bool image_filled = false;
++};
++
++inline bool ShouldStampOnlyPartialAtalho(const AtalhoPartialStampInput& input) {
++  return input.cvar_enabled && input.plan_kind == 2 && !input.any_watch_only &&
++         input.has_parts && input.image_filled;
++}
++
++}  // namespace rex::graphics::vulkan
