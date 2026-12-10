@@ -13,6 +13,7 @@ public final class ConfigStoreTest {
         try {
             testDefaultsWhenMissing(tmpRoot);
             testParseAllKeysAndInlineComments(tmpRoot);
+            testRenderScaleSanitize();
             testInvalidValuesFallback(tmpRoot);
             testAllPresets();
             testSaveCreatesHomeDir(tmpRoot);
@@ -57,6 +58,8 @@ public final class ConfigStoreTest {
                 "default==balanced descriptorMemoCapacity");
         assertEq(balanced.constantDedupCache, s.constantDedupCache,
                 "default==balanced constantDedupCache");
+        assertEq(balanced.renderScalePct, s.renderScalePct, "default==balanced renderScalePct");
+        assertEq(100, s.renderScalePct, "default renderScalePct is native 100");
         assertEq(balanced.ue3DrawDistanceScale, s.ue3DrawDistanceScale,
                 "default==balanced ue3DrawDistanceScale");
         assertEq(balanced.ue3DetailMode, s.ue3DetailMode, "default==balanced ue3DetailMode");
@@ -86,7 +89,8 @@ public final class ConfigStoreTest {
                 + "bl_thread_placement = true\n"
                 + "bl_intro_skip = false\n"
                  + "bl_intro_frameskip = true\n"
-                + "perf_baseline = true\n",
+                + "perf_baseline = true\n"
+                + "gpu_escala_render = 75 # percent\n",
                 StandardCharsets.UTF_8);
 
         ConfigStore s = ConfigStore.load(home);
@@ -99,6 +103,18 @@ public final class ConfigStoreTest {
         assertEq(false, s.introSkip, "introSkip");
         assertEq(true, s.newGameIntroSkip, "newGameIntroSkip");
         assertEq(true, s.perfBaseline, "perfBaseline");
+        assertEq(75, s.renderScalePct, "renderScalePct parses gpu_escala_render");
+    }
+
+    private static void testRenderScaleSanitize() {
+        assertEq(100, ConfigStore.sanitizeRenderScalePct(100), "100 stays native");
+        assertEq(100, ConfigStore.sanitizeRenderScalePct(200), "above-native snaps to 100");
+        assertEq(75, ConfigStore.sanitizeRenderScalePct(75), "75 stays");
+        assertEq(75, ConfigStore.sanitizeRenderScalePct(80), "80 snaps to 75");
+        assertEq(50, ConfigStore.sanitizeRenderScalePct(50), "50 stays");
+        assertEq(50, ConfigStore.sanitizeRenderScalePct(62), "62 snaps to 50");
+        assertEq(100, ConfigStore.sanitizeRenderScalePct(0), "0 falls back to native");
+        assertEq(100, ConfigStore.sanitizeRenderScalePct(-25), "negative falls back to native");
     }
 
     private static void testInvalidValuesFallback(File tmpRoot) throws Exception {
@@ -118,6 +134,7 @@ public final class ConfigStoreTest {
         ConfigStore s = new ConfigStore();
 
         s.applyPreset("performance");
+        assertEq(75, s.renderScalePct, "perf renderScalePct uses 75 after menu re-screen");
         assertEq(true, s.rbSwap, "perf rbSwap");
         assertEq(true, s.noMsaa, "perf noMsaa");
         assertEq("fast", s.readbackResolve, "perf readback");

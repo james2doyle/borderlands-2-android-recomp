@@ -46,6 +46,9 @@ public final class ConfigOverlayDialog {
     private static final String[] UE3_PARTICLE_LOD_BIAS_LABELS =
             {"Default", "High (0)", "Medium (1)", "Low (2)"};
     private static final int[] UE3_PARTICLE_LOD_BIAS_VALUES = {-1, 0, 1, 2};
+    private static final String[] RENDER_SCALE_LABELS =
+            {"100% (native)", "75%", "50% (fastest, blurry)"};
+    private static final int[] RENDER_SCALE_VALUES = {100, 75, 50};
     private static final String[] AUDIO_LATENCY_VALUES = {"low", "balanced", "safe"};
     private static final String[] AUDIO_LATENCY_LABELS = {
             "Low (~80 ms, may crackle)", "Balanced (~130 ms)", "Safe (~300 ms, default)"};
@@ -125,6 +128,8 @@ public final class ConfigOverlayDialog {
         Switch swConstantDedupCache = makeSwitch(themed,
                 "Constant upload dedup cache (faster)", store.constantDedupCache);
 
+        Spinner spRenderScale = makeSpinner(themed, RENDER_SCALE_LABELS,
+                indexOfInt(RENDER_SCALE_VALUES, store.renderScalePct));
         Spinner spReadback = makeSpinner(themed, READBACK_OPTIONS,
                 indexOf(READBACK_OPTIONS, store.readbackResolve));
         Spinner spPipeThreads = makeSpinner(themed, THREAD_LABELS,
@@ -156,6 +161,8 @@ public final class ConfigOverlayDialog {
             swAtalhoRgba16f.setChecked(store.atalhoRgba16f);
             swDescriptorMemo.setChecked(store.descriptorMemoCapacity != 0);
             swConstantDedupCache.setChecked(store.constantDedupCache);
+            spRenderScale.setSelection(
+                    indexOfInt(RENDER_SCALE_VALUES, store.renderScalePct));
             spReadback.setSelection(indexOf(READBACK_OPTIONS, store.readbackResolve));
             spPipeThreads.setSelection(indexOfInt(THREAD_VALUES, store.pipelineThreads));
             spUe3DrawDistance.setSelection(
@@ -203,6 +210,14 @@ public final class ConfigOverlayDialog {
         swConstantDedupCache.setOnCheckedChangeListener(
                 (b, on) -> store.constantDedupCache = on);
 
+        spRenderScale.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                store.renderScalePct = RENDER_SCALE_VALUES[pos];
+            }
+            @Override
+            public void onNothingSelected(AdapterView<?> p) {}
+        });
         spReadback.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
@@ -274,6 +289,11 @@ public final class ConfigOverlayDialog {
         panel.addView(settingRow(activity, "Disable MSAA",
                 "Turns off multisample anti-aliasing to reduce GPU work; edges can look more jagged.",
                 swNoMsaa));
+        panel.addView(settingRow(activity, "Render resolution (experimental, restart to apply)",
+                "Experimental: draws the 3D scene at 75% or 50% and stretches it back: much less GPU work, "
+                        + "softer image. 100% is native. Effects that read the scene (post-processing) "
+                        + "may look smeared at lower scales.",
+                spRenderScale));
         panel.addView(settingRow(activity, "Readback resolve",
                 "Controls GPU readback resolution: Fast is optimized, None skips it, "
                         + "and Full uses the conservative path.", spReadback));

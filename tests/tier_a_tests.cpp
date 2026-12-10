@@ -52,6 +52,7 @@
 #include "rex/graphics/vulkan/stencil_pass_epoch.h"
 #include "rex/graphics/vulkan/transfer_guest_pass.h"
 #include "rex/graphics/vulkan/transfer_load_coverage.h"
+#include "rex/graphics/vulkan/transfer_skip_eligibility.h"
 #include "rex/ui/vulkan/pipeline_cache_storage.h"
 #include "spirv_cache_format.h"
 #include "ue3_system_settings_logic.h"
@@ -1991,6 +1992,54 @@ void TestTransferRenderAreaAndTightCoverage() {
     CHECK(
         DecideTransferLoadDontCare(halves, halves_area, false, true, false).stencil);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Skipping ownership-transfer copies whose layouts mismatch
+// (transfer_skip_eligibility.h, gpu_transfer_skip_layout_mismatch)
+// ---------------------------------------------------------------------------
+
+void TestTransferSkipEligibility() {
+  using rex::graphics::vulkan::LayoutsMatch;
+  using rex::graphics::vulkan::ShouldSkipLayoutMismatchTransfer;
+  using rex::graphics::vulkan::TransferLayoutKey;
+
+  const TransferLayoutKey base{16, 1, false, false, 5};
+  CHECK(LayoutsMatch(base, base));
+  CHECK_EQ(ShouldSkipLayoutMismatchTransfer(base, base, false, false), false);
+
+  // Format-only difference: the transfer shader reinterprets bits at a
+  // matched layout, so this must still transfer.
+  TransferLayoutKey fmt_only = base;
+  fmt_only.format = 7;
+  CHECK(LayoutsMatch(base, fmt_only));
+  CHECK_EQ(ShouldSkipLayoutMismatchTransfer(base, fmt_only, false, false), false);
+
+  // Pitch / MSAA / bpp / depth mismatches cannot carry the dest's picture.
+  TransferLayoutKey pitch = base;
+  pitch.pitch_tiles = 13;
+  CHECK_EQ(LayoutsMatch(base, pitch), false);
+  CHECK_EQ(ShouldSkipLayoutMismatchTransfer(base, pitch, false, false), true);
+
+  TransferLayoutKey msaa = base;
+  msaa.msaa_samples = 4;
+  CHECK_EQ(ShouldSkipLayoutMismatchTransfer(base, msaa, false, false), true);
+  // MSAA view pairs (D3D9 clear path) are exempt.
+  CHECK_EQ(ShouldSkipLayoutMismatchTransfer(base, msaa, true, false), false);
+
+  TransferLayoutKey wide = base;
+  wide.is_64bpp = true;
+  wide.pitch_tiles = 32;
+  CHECK_EQ(ShouldSkipLayoutMismatchTransfer(base, wide, false, false), true);
+
+  TransferLayoutKey depth = base;
+  depth.is_depth = true;
+  CHECK_EQ(ShouldSkipLayoutMismatchTransfer(base, depth, false, false), true);
+
+  // A float32 host-depth source feeding this dest blocks the skip: that
+  // reinterpretation copy must run even when layouts mismatch.
+  CHECK_EQ(ShouldSkipLayoutMismatchTransfer(base, pitch, false, true), false);
+  CHECK_EQ(ShouldSkipLayoutMismatchTransfer(base, pitch, true, true), false);
 }
 
 // ---------------------------------------------------------------------------
@@ -3957,6 +4006,7 @@ int main() {
   TestSpirvCacheHeaderGates();
   TestTransferLoadDontCareCoverage();
   TestTransferRenderAreaAndTightCoverage();
+  TestTransferSkipEligibility();
   TestTransferGuestPassEligibility();
   TestStencilPassEpoch();
   TestDescriptorUploadCache();

@@ -686,6 +686,20 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   is deferred. Offline tests in `tests/tier_a_tests.cpp`
   (`TestPresentationHoldPolicy`).
 
+## 67 Layout-mismatch ownership-transfer skip (rejected on device)
+
+- `67-vulkan-transfer-skip-layout-mismatch.patch` — adds the rex-free
+  `transfer_skip_eligibility.h` predicate and `gpu_transfer_skip_layout_mismatch`
+  (default `false`, hot-reload) in `ChangeOwnership`: skip the guest copy when
+  source/dest pitch/MSAA/bpp layout differs (darokk pattern); format-only
+  reinterpretation and host-depth sources still transfer. Offline tests in
+  `tests/tier_a_tests.cpp` (`TestTransferSkipEligibility`).
+  **Device screen 2026-12-10 (`30c1f958`): rejected** — transfer calls dropped
+  9.0 → 1.0/f and `transferencias` 2.0 → 0.3 ms, but the menu 3D scene rendered
+  black (menu text intact): the skipped copies carried observable pixels on
+  BL2. Kept default-off; do not enable. See `docs/VALIDATION.md`
+  (2026-12-10 cheap-wins screen).
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the

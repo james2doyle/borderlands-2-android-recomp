@@ -1,0 +1,152 @@
+--- a/src/graphics/pipeline/render_target/cache.cpp
++++ b/src/graphics/pipeline/render_target/cache.cpp
+@@ -25,6 +25,7 @@
+ #include <rex/graphics/register_file.h>
+ #include <rex/graphics/registers.h>
+ #include <rex/graphics/util/draw.h>
++#include <rex/graphics/vulkan/transfer_skip_eligibility.h>
+ #include <rex/graphics/xenos.h>
+ #include <rex/logging.h>
+ #include <rex/math.h>
+@@ -55,6 +56,12 @@
+                      "Render resolution in percent of the game's (rounded to eighths: 12.5%, 25%... 100%). Below "
+                      "100 the 3D is drawn smaller and stretched back (nearest), much less GPU work")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++REXCVAR_DEFINE_BOOL(gpu_transfer_skip_layout_mismatch, false, "GPU",
++                    "Skip ownership-transfer copies whose source/dest layouts mismatch (Phase 9.3a): "
++                    "the copy cannot carry the dest's picture when pitch/MSAA/bpp differ, so the dest "
++                    "keeps its own contents. Format-only reinterpretation at a matched layout still "
++                    "transfers; MSAA view pairs and host-depth sources are exempt.")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ REXCVAR_DECLARE(bool, gpu_sin_msaa);
+ REXCVAR_DECLARE(int32_t, gpu_msaa_muestras);
+ 
+@@ -1326,6 +1333,12 @@
+                                         std::vector<Transfer>* transfers_append_out,
+                                         const Transfer::Rectangle* resolve_clear_cutout,
+                                         bool depth_only_draw) {
++  auto layout_key_of = [](RenderTargetKey key) {
++    return vulkan::TransferLayoutKey{key.GetPitchTiles(),
++                                     uint32_t(1) << uint32_t(key.msaa_samples),
++                                     key.Is64bpp(), key.is_depth != 0,
++                                     key.resource_format};
++  };
+   // xenos::kEdramTileCount with length 0 is fine if both the start and the end
+   // are clamped to xenos::kEdramTileCount.
+   assert_true(start_tiles_base_relative <= (xenos::kEdramTileCount - uint32_t(length_tiles != 0)));
+@@ -1396,7 +1409,27 @@
+               // Same render target, don't provide a separate host depth source.
+               transfer_host_depth_source = RenderTargetKey();
+             }
+-            if (!transfers_append_out->empty() &&
++            // Phase 9.3a: a layout-mismatched guest copy cannot be the
++            // dest's picture (the memory is being reused). Drop the guest
++            // copy and keep the dest's own contents. The predicate blocks
++            // the skip when a separate host-depth source feeds this dest,
++            // so that reinterpretation copy still runs below.
++            bool skip_guest_transfer =
++                REXCVAR_GET(gpu_transfer_skip_layout_mismatch) &&
++                vulkan::ShouldSkipLayoutMismatchTransfer(
++                    layout_key_of(transfer_source), layout_key_of(dest),
++                    /*source_is_msaa_view_of_dest=*/false,
++                    /*has_host_depth_source=*/!transfer_host_depth_source.IsEmpty());
++            if (skip_guest_transfer) {
++              static thread_local uint32_t skip_log_count = 0;
++              if (++skip_log_count <= 8) {
++                REXLOG_INFO(
++                    "GPU ownership transfer skipped (layout mismatch): %s -> %s tiles [%u, %u)",
++                    transfer_source.GetDebugName(), dest.GetDebugName(), it->first,
++                    transfer_end_tiles);
++              }
++            }
++            if (!skip_guest_transfer && !transfers_append_out->empty() &&
+                 transfers_append_out->back().end_tiles == it->first &&
+                 transfers_append_out->back().source->key() == transfer_source &&
+                 ((transfers_append_out->back().host_depth_source == nullptr) ==
+@@ -1407,7 +1440,7 @@
+               // Extend the last transfer if, for example, transferring color,
+               // but host depth is different.
+               transfers_append_out->back().end_tiles = transfer_end_tiles;
+-            } else {
++            } else if (!skip_guest_transfer) {
+               auto transfer_source_rt_it = render_targets_.find(transfer_source);
+               if (transfer_source_rt_it != render_targets_.end()) {
+                 assert_not_null(transfer_source_rt_it->second);
+--- a/include/rex/graphics/vulkan/transfer_skip_eligibility.h
++++ b/include/rex/graphics/vulkan/transfer_skip_eligibility.h
+@@ -0,0 +1,75 @@
++#pragma once
++// rex-free eligibility decision for skipping ownership-transfer copies in
++// RenderTargetCache::ChangeOwnership (gpu_transfer_skip_layout_mismatch).
++//
++// A transfer copies EDRAM contents from the previous host render target to
++// the new owner. Two cases cannot produce observable guest pixels and only
++// burn bandwidth (transfers are bandwidth-bound on BL2; pass-level tricks
++// were neutral - see docs/ANDROID_PERFORMANCE_PLAN.md 9.3):
++//
++// 1. Layout mismatch: source and dest lay the same EDRAM tiles out with a
++//    different pitch, sample count, or bytes-per-pixel. The transfer shader
++//    reinterprets bits between *formats* at the same layout (cache.h: the
++//    copy is "bit-exactly from the guest's perspective"), so a format-only
++//    difference still transfers. But when pitch/samples/bpp disagree, the
++//    same tile holds different pixels in source and dest, so the bits
++//    cannot be the picture the game named for the dest's layout: the game
++//    is reusing the memory for a new surface. Each target keeps its own
++//    previous contents and the copy is skipped. (darokk's
++//    edram_skip_layout_mismatch_transfers.)
++//
++// 2. Full overwrite is decided by the caller (see upstream
++//    skip_color_overwrite_transfers): not handled here.
++//
++// MSAA *views* of one surface are the same key here: a 4x view changes
++// msaa_samples in the key, so the caller exempts view pairs explicitly.
++// Host-depth sources (float32 depth encoding) are never *skipped over*:
++// when a copy is skipped the caller drops transfer_host_depth_source so
++// the dest is not fed from the mismatched float32 store either.
++//
++// This header is deliberately free of ReXGlue types so the exact predicate
++// can be unit-tested offline (tests/tier_a_tests.cpp); the caller passes
++// RenderTargetKey layout fields.
++
++#include <cstdint>
++
++namespace rex::graphics::vulkan {
++
++// Layout identity relevant to a bit-exact ownership copy. Two keys with the
++// same layout describe the same pixels at the same EDRAM tile positions.
++// `format` is carried for callers/tests but is deliberately NOT part of the
++// match: format-only reinterpretation is exactly what the transfer shader
++// does at a matched layout, so it must still transfer.
++struct TransferLayoutKey {
++  uint32_t pitch_tiles = 0;      // GetPitchTiles()
++  uint32_t msaa_samples = 0;     // 1 << msaa_samples enum
++  bool is_64bpp = false;         // Is64bpp()
++  bool is_depth = false;
++  uint32_t format = 0;           // resource_format (not layout identity)
++};
++
++inline bool LayoutsMatch(const TransferLayoutKey& a, const TransferLayoutKey& b) {
++  return a.pitch_tiles == b.pitch_tiles && a.msaa_samples == b.msaa_samples &&
++         a.is_64bpp == b.is_64bpp && a.is_depth == b.is_depth;
++}
++
++// True when the ownership copy from `source` to `dest` cannot carry the
++// dest's picture and may be skipped (dest keeps its own contents).
++// `source_is_msaa_view_of_dest` exempts publishes between MSAA views of
++// one surface (the D3D9 clear path), which differ in msaa_samples by view
++// construction. `has_host_depth_source` blocks the skip when a float32
++// host-depth store also feeds this dest - that reinterpretation copy must
++// run even if the guest-format layouts mismatch.
++inline bool ShouldSkipLayoutMismatchTransfer(
++    const TransferLayoutKey& source, const TransferLayoutKey& dest,
++    bool source_is_msaa_view_of_dest, bool has_host_depth_source) {
++  if (has_host_depth_source) {
++    return false;
++  }
++  if (source_is_msaa_view_of_dest) {
++    return false;
++  }
++  return !LayoutsMatch(source, dest);
++}
++
++}  // namespace rex::graphics::vulkan

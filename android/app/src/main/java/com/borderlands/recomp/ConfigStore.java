@@ -34,6 +34,7 @@ public final class ConfigStore {
     public static final String KEY_ATALHO_RGBA16F = "gpu_atalho_rgba16f";
     public static final String KEY_DESCRIPTOR_MEMO_CAPACITY = "vulkan_descriptor_memo_capacity";
     public static final String KEY_CONSTANT_DEDUP_CACHE = "vulkan_constant_dedup_cache";
+    public static final String KEY_RENDER_SCALE_PCT = "gpu_escala_render";
     public static final String KEY_UE3_DRAW_DISTANCE_SCALE = "bl_ue3_draw_distance_scale";
     public static final String KEY_UE3_DETAIL_MODE = "bl_ue3_detail_mode";
     public static final String KEY_UE3_DYNAMIC_SHADOWS = "bl_ue3_dynamic_shadows";
@@ -60,6 +61,15 @@ public final class ConfigStore {
     public boolean atalhoRgba16f = true;
     public int descriptorMemoCapacity = 4096;
     public boolean constantDedupCache = true;
+    // Render resolution in percent of the guest size (gpu_escala_render,
+    // InitOnly; rounded to eighths in the SDK). 100 = native. Values below
+    // 100 draw the 3D smaller and stretch it back. The 2026-11-22 screen
+    // corrupted dependent passes at 50/75; the 2026-12-10 MAIN MENU
+    // re-screen on 30c1f958 was clean (75: 11.4 ms GPU/58.4 fps, 50:
+    // 9.7 ms/61.6 fps vs 14.7 ms/49.95 fps control) and the scale setting
+    // is marked experimental in the overlay. Performance preset uses 75%;
+    // Balanced/Compatibility stay at 100 pending a gameplay-HUD gate.
+    public int renderScalePct = 100;
     // UE3 GSystemSettings overrides. Field defaults mirror the Balanced
     // preset (see applyPreset) so a missing TOML boots in the Balanced
     // state; sentinels (-1/0-off) remain available via the presets.
@@ -170,6 +180,7 @@ public final class ConfigStore {
             atalhoRgba16f = true;
             descriptorMemoCapacity = 4096;
             constantDedupCache = true;
+            renderScalePct = 75;
             ue3DrawDistanceScale = 50;
             ue3DetailMode = 0;
             ue3DynamicShadows = 0;
@@ -189,6 +200,7 @@ public final class ConfigStore {
             atalhoRgba16f = false;
             descriptorMemoCapacity = 0;
             constantDedupCache = false;
+            renderScalePct = 100;
             ue3DrawDistanceScale = 0;
             ue3DetailMode = -1;
             ue3DynamicShadows = -1;
@@ -209,6 +221,7 @@ public final class ConfigStore {
             atalhoRgba16f = true;
             descriptorMemoCapacity = 4096;
             constantDedupCache = true;
+            renderScalePct = 100;
             ue3DrawDistanceScale = 80;
             ue3DetailMode = 1;
             ue3DynamicShadows = -1;
@@ -238,6 +251,7 @@ public final class ConfigStore {
         desired.put(KEY_ATALHO_RGBA16F, Boolean.toString(atalhoRgba16f));
         desired.put(KEY_DESCRIPTOR_MEMO_CAPACITY, Integer.toString(descriptorMemoCapacity));
         desired.put(KEY_CONSTANT_DEDUP_CACHE, Boolean.toString(constantDedupCache));
+        desired.put(KEY_RENDER_SCALE_PCT, Integer.toString(sanitizeRenderScalePct(renderScalePct)));
         desired.put(KEY_UE3_DRAW_DISTANCE_SCALE, Integer.toString(ue3DrawDistanceScale));
         desired.put(KEY_UE3_DETAIL_MODE, Integer.toString(ue3DetailMode));
         desired.put(KEY_UE3_DYNAMIC_SHADOWS, Integer.toString(ue3DynamicShadows));
@@ -378,6 +392,12 @@ public final class ConfigStore {
             case KEY_CONSTANT_DEDUP_CACHE:
                 constantDedupCache = Boolean.parseBoolean(val);
                 break;
+            case KEY_RENDER_SCALE_PCT:
+                try {
+                    renderScalePct = sanitizeRenderScalePct(Integer.parseInt(val));
+                } catch (NumberFormatException ignored) {
+                }
+                break;
             case KEY_UE3_DRAW_DISTANCE_SCALE:
                 try {
                     ue3DrawDistanceScale = Integer.parseInt(val);
@@ -438,6 +458,23 @@ public final class ConfigStore {
             default:
                 break;
         }
+    }
+
+    /**
+     * Clamps a render-scale percent to the launcher's offered steps
+     * (50 / 75 / 100). The SDK rounds to eighths and clamps to [12.5%, 100%]
+     * (render_eighths.h), but the overlay only intentionally supports these
+     * three; anything else (hand-edited TOML, stale values) snaps to the
+     * nearest step, with invalid/low values falling back to native 100.
+     */
+    public static int sanitizeRenderScalePct(int pct) {
+        if (pct <= 62) {
+            return pct >= 37 ? 50 : 100;
+        }
+        if (pct <= 87) {
+            return 75;
+        }
+        return 100;
     }
 
     private static String sanitizeReadback(String v) {

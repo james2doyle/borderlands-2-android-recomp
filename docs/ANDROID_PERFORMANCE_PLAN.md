@@ -841,6 +841,60 @@ Target: `tools/rexglue-sdk-android/src/graphics/vulkan/command_processor.cpp` (`
 - Zero new `FATAL`, `MISSING_FUNC`, or `VK_ERROR_DEVICE_LOST`.
 - Every new atalho format or descriptor optimization ships behind a default-off CVAR with offline tests in `tests/tier_a_tests.cpp` before promotion.
 
+## 12c. Phase 9 — Cheap wins: render scale and transfer elimination
+
+Source audit 2026-12-08 (darokk/himdo ReXGlue Vulkan fork, fh2-recompiled,
+NFSMW-Recompiled-Mobile, RaymanOriginsRecomp, fh4droid survey); cheap-wave
+screen 2026-12-10 on `30c1f958` (see [VALIDATION.md](VALIDATION.md#2026-12-10-cheap-wins-screen--render-scale-95-passes-transfer-skip-93a-rejected)).
+All arms shared the device baseline (`gpu_sin_msaa=true`, cronometro on,
+APK `55e72f49…`); medians over each capture's timed window:
+
+| Arm | Total GPU | `desenho` | `transferencias` | fps | Verdict |
+|---|---|---|---|---|---|
+| control (no scale key) | 14.7 ms | 9.45 ms | 2.0 ms | 49.95 | baseline |
+| `gpu_escala_render=100` | 14.6 ms | 9.3 ms | 2.0 ms | 49.3 | neutral, as expected |
+| `gpu_escala_render=75` | 11.4 ms | 7.3 ms | 1.2 ms | 58.4 | **passes menu** (visually clean) |
+| `gpu_escala_render=50` | 9.7 ms | 6.2 ms | 0.6 ms | 61.6 | **passes menu** (visibly soft 3D, intact text/HUD) |
+| `100` + transfer-skip | 10.0 ms | 6.1 ms | 0.3 ms | 61.2 | **rejected**: black menu 3D scene |
+
+### 9.5 Render scale preset wiring (launcher)
+
+- [x] Expose `gpu_escala_render` in `ConfigStore` (`renderScalePct`, steps
+  50/75/100, sanitized) and the settings overlay, marked **experimental**
+  (restart to apply). Performance preset uses 75% (manual test passed);
+  Balanced/Compatibility stay at 100.
+- [x] Screen 100/75/50 at MAIN MENU on `30c1f958` (2026-12-10): 75 and 50 are
+  clean, monotonic wins; the 2026-11-22 dependent-pass corruption did not
+  reproduce at the menu on this build.
+- [ ] Gameplay-HUD/combat gate at 75/50 before Balanced changes or any
+  stronger claim (menu-only screen must not authorize a gameplay claim).
+
+### 9.3a Layout-mismatch transfer skip — rejected
+
+- [x] Implement predicate + CVAR (patch 67, default-off) with offline tests.
+- [x] Screen on `30c1f958`: activated (transfer calls 9.0 → 1.0/f,
+  `transferencias` 2.0 → 0.3 ms) but the menu 3D scene rendered black —
+  the skipped copies carried observable pixels. **Rejected; do not enable.**
+  The darokk optimization does not transfer to BL2's ownership path; future
+  transfer work must prove per-copy unobservability, not layout mismatch.
+
+### Remaining Phase 9 items (probe-gated, unchanged)
+
+- **9.1 Occlusion queries** / **9.2 predicated tiling**: counter probes first
+  (disable-hit count; bin-select/replay counts); implement only if BL2 hits
+  the path. Zero-count probe closes the item.
+- **9.3b async submission worker** / **9.4 bindless**: re-measure CPU/fence
+  overhead after the escala win before committing; possibly smaller now.
+- **9.6 thermal-adaptive quality + Turnip A/B** and **9.7 native renderer**:
+  unchanged, long-term track.
+
+### Phase 9 acceptance
+
+- Each item ships behind a default-off CVAR with offline tests first and an
+  ABBA screen with image gates; a correctness failure (black scene, pop-in,
+  garbage bands) rejects immediately regardless of timing gains.
+- Render-scale: Performance=75% is manual-test passed; Balanced stays 100 until the gameplay-HUD gate.
+
 ## 13. Already implemented: do not duplicate
 
 | Item | Local evidence |
@@ -905,6 +959,8 @@ Target: `tools/rexglue-sdk-android/src/graphics/vulkan/command_processor.cpp` (`
 | Eviction budget | Eviction count, streaming frame spikes | No texture loss or use-after-free |
 | Driver environment | GPU time, thermals, frame cadence | No color shift, device loss, or cache contamination |
 | Target alignment | GPU time on hot non-aligned targets | No pitch/resolve/viewport mismatch |
+| Render scale (9.5) | Total/`desenho` GPU, fps | Menu + gameplay-HUD image gates; no dependent-pass corruption |
+| Transfer skip (9.3a) | Transfer calls/draws, `transferencias` | 3D scene visible (black scene rejects, 2026-12-10) |
 
 Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T,C`) and confirm adopted changes with `--pairs 4` (eight runs). The plan records the primary post-HUD mean-frame-time metric, 5% frame/command-CPU and 10% worst-window regression guardrails, a 5% improvement noise band, and a paired CONFIRM image threshold before each run; the final gameplay frame is diagnostic-only. The existing FPS log provides 5-second mean/worst windows for the guardrails; Phase 0 adds separate default-off per-frame p50/p99/1%-low instrumentation. Milestone success alone is not a pass; a neutral screen keeps the experimental default off. Use `tools/ab_perf_verdicts.py <campaign-dir>` to recompute verdicts for older campaign evidence. Add named multi-key profiles and per-role APK identities only after this verdict layer. For multi-patch phases, compare the complete stack to the restored baseline and keep intermediate APKs for bisection.
 
@@ -961,6 +1017,8 @@ Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T
 - [ ] Streaming eviction, compiler-thread scheduling, and thermal-hint decisions recorded.
 - [ ] Conditional alignment work either completed or explicitly deferred.
 - [ ] All results and rollback notes added to `docs/VALIDATION.md`.
+- [x] Phase 9.5 render-scale launcher wiring shipped (steps 50/75/100, presets stay 100); menu screen 2026-12-10 on `30c1f958`: escala 75 (11.4 ms GPU, 58.4 fps) and 50 (9.7 ms, 61.6 fps) clean vs control 14.7 ms/49.95 fps — gameplay-HUD gate still open before any preset change.
+- [x] Phase 9.3a layout-mismatch transfer skip screened 2026-12-10: activated (calls 9.0→1.0/f) but black menu scene — rejected, patch 67 stays default-off.
 
 ## 18. References
 
