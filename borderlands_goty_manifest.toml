@@ -3022,6 +3022,30 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-12-09 story-action MISSING_FUNC closure (Best Minion Ever hoist PULL: live X presses logged 0x82D6F5D8 x3 per press lr=0x82AB5CE0, prompt visible but action never fired; bounded 117-slot vtable 0x82286490, sole unregistered slot 116; tail targets already registered)
+[entrypoint.functions.0x82D6F5D8]
+name = "sub_82D6F5D8"
+
+
+# 2026-12-09 story-action MISSING_FUNC closure (bounded 165-slot vtable 0x8221D280, unregistered slots 156/158/159; 0x82BA1190/0x82BA11A0 x214 each 18:00:57-18:01:45 lr=0x82DAB32C/0x82C5B6C0; adjustor-thunk tails to 0x829DB5C0/0x82BD4750 already registered)
+[entrypoint.functions.0x82BA1190]
+name = "sub_82BA1190"
+
+[entrypoint.functions.0x82BA11A0]
+name = "sub_82BA11A0"
+
+[entrypoint.functions.0x82BD4838]
+name = "sub_82BD4838"
+
+
+# 2026-12-09 story-action MISSING_FUNC closure (seed-only; wide merged 699-slot vtable run 0x8213F690 slots 321/323, other 10 unregistered slots skipped per wide-run precedent; 0x825974E0/0x82597610 x288 each 17:39:16-17:44:20 lr=0x82A19874/0x82A19968; tail to 0x8259AE10 already registered)
+[entrypoint.functions.0x825974E0]
+name = "sub_825974E0"
+
+[entrypoint.functions.0x82597610]
+name = "sub_82597610"
+
+
 # 2026-12-09 borderlands_172/173 MISSING_FUNC closure (seed-only; wide merged vtable runs 643/587/249-653 slots skipped, 0x82D7A4F0 logged immediately before guest AV)
 [entrypoint.functions.0x82C56EF8]
 name = "sub_82C56EF8"
