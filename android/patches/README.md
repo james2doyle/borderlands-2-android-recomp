@@ -718,6 +718,25 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   frame −1.7% (inside the 5% noise band), Inventory/Skills visuals clean.
   See `docs/VALIDATION.md` (2026-12-10 atalho partial stamp-only entry).
 
+## 69 Async compilation defaults + found-pipeline sync-create (Phase 2.6, default on)
+
+- `69-vulkan-async-phase26-defaults-and-found-sync.patch` — completes
+  Phase 2.6: adds the rex-free `FoundPipelineNeedsSyncCreate` decision to
+  `pipeline_skip_policy.h` and wires `ConfigurePipeline`'s found-entry
+  branch so a persistent-risk draw (memexport, 2D/UI/font-atlas) whose
+  entry is still null/placeholder after the bounded drain sync-creates
+  the real pipeline instead of re-queueing async and skipping the draw
+  (placeholder cleared after sync-create). Flips `async_shader_compilation`
+  default `false` → `true`; `vulkan_async_skip_incomplete_frames` already
+  defaulted `true`. Launcher: `ConfigStore` field default and
+  Performance/Balanced presets now write `true` (Compatibility stays
+  `false`). Offline tests in `tests/tier_a_tests.cpp`
+  (`TestPipelineSkipPolicy`, 4 new checks; `6800 passed, 0 failed`) and the
+  Java suites. **Device 2026-12-10 (`30c1f958`):** cold-cache placeholder
+  and never-blocks boots clean, two-pair ABBA MAIN MENU screen neutral,
+  cache-on default-on boot and gameplay-HUD gate PASS. See
+  `docs/VALIDATION.md` (2026-12-10 Phase 2.6 entry).
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the

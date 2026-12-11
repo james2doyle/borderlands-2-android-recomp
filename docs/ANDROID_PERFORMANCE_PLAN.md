@@ -53,7 +53,7 @@ The 2026-11-26 MAIN MENU capture is the current optimization baseline. It used t
 |---|---|
 | High | **Combat EDRAM resolve & descriptor throughput (Phase 8)** — Odin3 (`3961e6e`, Adreno 830) heavy combat runs at `12.5–18.9 FPS` (`52–80 ms/f`) with **~18.2 non-atalho resolves/frame** (`9.9/f` `RGBA16F` bloom, `3.9/f` `RG16F`, `2.5/f` `1280×720` `2_10_10_10`) and **7.3k–10.5k descriptor writes/frame** (`37–46 MB/s` constant uploads). |
 | Rejected (2026-12-07) | Atalho direct-to-texture `imageStore` (Candidate 3) — adding `STORAGE_BIT` disabled Turnip UBWC, regressing `desenho` by +5.3 ms/frame; `46-vulkan-atalho-direct-texture.patch` stays default-off. |
-| High (blocked) | Finish async shader compilation (Phase 2.5–2.6) — Phase 2.5 complete (`45-vulkan-spirv-translation-snapshot.patch`); Phase 2.6 blocked on cold-cache Scaleform text draws. Medium effort/risk. |
+| Closed (2026-12-10) | Finish async shader compilation (Phase 2.5–2.6) — Phase 2.6 complete (`69-vulkan-async-phase26-defaults-and-found-sync.patch`): cold-cache boots clean, ABBA neutral, gameplay-HUD PASS. Odin3 re-validation pending. |
 | Closed (2026-12-07) | Verify `EXT_shader_stencil_export` on device (Candidate 5) — already enabled (`* VK_EXT_shader_stencil_export` in `borderlands_089.log` on `30c1f958`); single-draw export path is active. |
 | Medium | Adreno 16-px RT alignment padding (Phase 12.1) — 4 confirmed non-16-aligned 4× MSAA targets (`360×1824`, `680×968`, `440×1496`, `200×3280`), Low effort/risk. |
 | Medium | Stencil `DONT_CARE` on non-stencil pass epochs (Candidate 4) — est. 0.3–1.5 ms/frame of `desenho`, Medium effort/risk. |
@@ -478,10 +478,12 @@ Target: `tools/rexglue-sdk-android/src/graphics/vulkan/command_processor.cpp:462
 
 ### 2.6 Re-enable async compilation only after 2.1–2.5 pass
 
-- [ ] Set `async_shader_compilation=true`.
-- [ ] Set `vulkan_async_skip_incomplete_frames=true`.
-- [ ] Run cache-off and cache-on cold boots.
-- [ ] Verify no missing draws, black frames, or permanent pending entries.
+- [x] Set `async_shader_compilation=true`.
+- [x] Set `vulkan_async_skip_incomplete_frames=true`.
+- [x] Run cache-off and cache-on cold boots.
+- [x] Verify no missing draws, black frames, or permanent pending entries.
+
+**Status (2026-12-10): complete (`android/patches/69-vulkan-async-phase26-defaults-and-found-sync.patch`, `6800 passed, 0 failed`).** `async_shader_compilation` defaults `true` in the SDK and launcher Performance/Balanced presets (Compatibility stays `false`); `vulkan_async_skip_incomplete_frames` already defaulted `true`. Patch 69 adds `FoundPipelineNeedsSyncCreate` so an existing null/placeholder pipeline entry sync-creates for persistent-risk draws instead of re-queueing and skipping. Cold-cache boots are clean in placeholder mode (`borderlands_171.log`) and `vulkan_pipeline_compile_never_blocks` mode (`borderlands_172.log`); the two-pair ABBA MAIN MENU screen is cadence-neutral (PRESENT-rate 57.40/57.40/57.43/57.30 fps, 0 fatal markers); cache-on default-on boot and gameplay-HUD gate pass. See the 2026-12-10 Phase 2.6 entry in [VALIDATION.md](VALIDATION.md). Odin3 re-validation is pending (device disconnected mid-campaign).
 
 ### 2.7 Cache durability, compaction, and safe-start recovery
 
@@ -1008,7 +1010,7 @@ Use `tools/ab_test.py` for one-CVAR experiments. Screen with `--pairs 2` (`C,T,T
 - [ ] Bounded pipeline admission and non-blocking compilation validated.
 - [ ] Pipeline creation and shader translation no longer block the GPU command thread.
 - [ ] Async translation publishes a complete immutable snapshot with no partial-state readers.
-- [ ] Async compilation re-enabled and validated.
+- [x] Async compilation re-enabled and validated (2026-12-10, patch 69).
 - [ ] Submit-before-wait validated on Turnip.
 - [ ] Turnip empty-fragment and loop-watchdog decisions recorded.
 - [ ] Shader translator changes validated with fresh caches and image comparisons.

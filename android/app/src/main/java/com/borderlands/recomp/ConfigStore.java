@@ -50,7 +50,7 @@ public final class ConfigStore {
     public boolean rbSwap = true;
     public boolean noMsaa = true;
     public String readbackResolve = "fast";
-    public boolean asyncShaders = false;
+    public boolean asyncShaders = true;
     public int pipelineThreads = -1;
     public boolean threadPlacement = false;
     public boolean introSkip = false;
@@ -173,7 +173,7 @@ public final class ConfigStore {
             rbSwap = true;
             noMsaa = true;
             readbackResolve = "fast";
-            asyncShaders = false;
+            asyncShaders = true;
             pipelineThreads = -1;
             threadPlacement = false;
             atalhoResolve = true;
@@ -216,7 +216,7 @@ public final class ConfigStore {
             rbSwap = true;
             noMsaa = true;
             readbackResolve = "fast";
-            asyncShaders = false;
+            asyncShaders = true;
             pipelineThreads = -1;
             threadPlacement = false;
             atalhoResolve = true;

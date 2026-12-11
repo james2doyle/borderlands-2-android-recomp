@@ -33,7 +33,7 @@ public final class ConfigStoreTest {
         assertEq(true, s.rbSwap, "default rbSwap");
         assertEq(true, s.noMsaa, "default noMsaa");
         assertEq("fast", s.readbackResolve, "default readbackResolve");
-        assertEq(false, s.asyncShaders, "default asyncShaders");
+        assertEq(true, s.asyncShaders, "default asyncShaders");
         assertEq(-1, s.pipelineThreads, "default pipelineThreads");
         assertEq(false, s.threadPlacement, "default threadPlacement");
         assertEq(false, s.introSkip, "default introSkip");
@@ -140,7 +140,7 @@ public final class ConfigStoreTest {
         assertEq(true, s.rbSwap, "perf rbSwap");
         assertEq(true, s.noMsaa, "perf noMsaa");
         assertEq("fast", s.readbackResolve, "perf readback");
-        assertEq(false, s.asyncShaders, "perf asyncShaders");
+        assertEq(true, s.asyncShaders, "perf asyncShaders");
         assertEq(-1, s.pipelineThreads, "perf threads");
         assertEq(false, s.threadPlacement, "perf threadPlacement");
 
@@ -156,7 +156,7 @@ public final class ConfigStoreTest {
         assertEq(true, s.rbSwap, "bal rbSwap");
         assertEq(true, s.noMsaa, "bal noMsaa");
         assertEq("fast", s.readbackResolve, "bal readback");
-        assertEq(false, s.asyncShaders, "bal asyncShaders");
+        assertEq(true, s.asyncShaders, "bal asyncShaders");
         assertEq(-1, s.pipelineThreads, "bal threads");
         assertEq(false, s.threadPlacement, "bal threadPlacement");
     }

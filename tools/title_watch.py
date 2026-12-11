@@ -1,6 +1,16 @@
 #!/usr/bin/env python3
 """title_watch.py - hold START only while the BL2 interactive title card is up.
 
+REQUIREMENT: skip the movies when using this script. The device
+borderlands.toml MUST have bl_intro_skip = true and
+bl_intro_frameskip = true (startup-card skip in src/movies_intro_skip.cpp)
+before launching; otherwise this watcher sits through the full startup
+intro movies (and the Attract reel behind the title card) and title
+detection/menu reach is delayed or never happens. Verify both keys in
+files/home/borderlands.toml before every run. (Attract.bik itself is
+not skipped - it must play for the title/menu transition; the skip
+above covers the startup cards ahead of it.)
+
 Why: menu reach through the attract reel is erratic. The one screen that must
 be acted on is the static BL2 logo title card; every other screen (intro/attract
 video, transitions) must be left alone, and the menu must never receive a

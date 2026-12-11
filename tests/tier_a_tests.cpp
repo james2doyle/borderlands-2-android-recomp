@@ -3201,6 +3201,7 @@ void TestPresentationHoldPolicy() {
 
 void TestPipelineSkipPolicy() {
   using rex::graphics::vulkan::DecidePipelineMissingAction;
+  using rex::graphics::vulkan::FoundPipelineNeedsSyncCreate;
   using rex::graphics::vulkan::PipelineMissingAction;
   using rex::graphics::vulkan::PipelineSkipPolicyInput;
   using rex::graphics::vulkan::ShouldHoldIncompleteFrame;
@@ -3283,6 +3284,17 @@ void TestPipelineSkipPolicy() {
   CHECK(!ShouldHoldIncompleteFrame(false, false, true, true, true));
   CHECK(!ShouldHoldIncompleteFrame(true, true, false, false, true));   // hold disabled
   CHECK(!ShouldHoldIncompleteFrame(true, true, false, true, false));   // hold disabled
+
+  // Found-pipeline sync-create decision (Phase 2.6 patch 69): a
+  // persistent-risk draw whose existing pipeline entry has no ready
+  // real pipeline yet (null handle, still pending, or placeholder)
+  // must sync-create on the command thread instead of re-queueing
+  // async and skipping the draw. Ready entries and legacy transient
+  // draws keep the async queue/skip behaviour.
+  CHECK(FoundPipelineNeedsSyncCreate(true, false));
+  CHECK(!FoundPipelineNeedsSyncCreate(true, true));
+  CHECK(!FoundPipelineNeedsSyncCreate(false, false));
+  CHECK(!FoundPipelineNeedsSyncCreate(false, true));
 }
 
 void TestTextureEvictionBudget() {

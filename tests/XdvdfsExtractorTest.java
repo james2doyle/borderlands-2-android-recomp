@@ -215,7 +215,7 @@ public final class XdvdfsExtractorTest {
 
         loaded.applyPreset("performance");
         assertEq("fast", loaded.readbackResolve, "perf preset readback");
-        assertEq(false, loaded.asyncShaders, "perf preset asyncShaders");
+        assertEq(true, loaded.asyncShaders, "perf preset asyncShaders");
         assertEq(-1, loaded.pipelineThreads, "perf preset pipelineThreads");
         assertEq(false, loaded.threadPlacement, "perf preset threadPlacement");
 
@@ -227,7 +227,7 @@ public final class XdvdfsExtractorTest {
 
         ConfigStore reloaded = ConfigStore.load(home);
         assertEq("fast", reloaded.readbackResolve, "reloaded readback");
-        assertEq(false, reloaded.asyncShaders, "reloaded asyncShaders");
+        assertEq(true, reloaded.asyncShaders, "reloaded asyncShaders");
         assertEq(-1, reloaded.pipelineThreads, "reloaded pipelineThreads");
     }
 

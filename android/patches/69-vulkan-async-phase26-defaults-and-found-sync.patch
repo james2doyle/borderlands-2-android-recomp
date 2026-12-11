@@ -1,0 +1,78 @@
+--- a/include/rex/graphics/vulkan/pipeline_skip_policy.h
++++ b/include/rex/graphics/vulkan/pipeline_skip_policy.h
+@@ -131,6 +131,18 @@
+   return PipelineMissingAction::kSkipDraw;
+ }
+ 
++// True when a persistent-risk (force_synchronous) draw found an existing
++// pipeline entry that is not ready yet (null handle, still pending after
++// the bounded drain, or a placeholder pipeline): ConfigurePipeline must
++// sync-create the real pipeline on the command thread instead of
++// re-queueing it async and skipping the draw (Phase 2.6 patch 69).
++// Ready entries return false; transient draws keep the legacy async
++// queue/skip behaviour. `pipeline_ready` means a usable real pipeline
++// handle exists (non-null and not a placeholder).
++inline bool FoundPipelineNeedsSyncCreate(bool force_synchronous_pipeline, bool pipeline_ready) {
++  return force_synchronous_pipeline && !pipeline_ready;
++}
++
+ // Swap-time hold predicate (pre-existing behaviour, extracted so the
+ // held-frame accounting is unit-testable): present nothing for a frame
+ // that used a placeholder or pending pipeline, when async skipping is
+--- a/src/graphics/command_processor.cpp
++++ b/src/graphics/command_processor.cpp
+@@ -88,11 +88,13 @@
+     .range(1, 100000)
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ 
+-REXCVAR_DEFINE_BOOL(async_shader_compilation, false, "GPU",
++REXCVAR_DEFINE_BOOL(async_shader_compilation, true, "GPU",
+                     "Compile shaders and create pipelines asynchronously in background "
+                     "threads. This reduces stutter but may cause brief visual artifacts while "
+-                    "pipelines are being prepared. Default false on Android BL2: first-use "
+-                    "draws stay correct instead of being skipped (Balanced-defaults patch).")
++                    "pipelines are being prepared. Default true on Android BL2 (Phase 2.6): "
++                    "persistent-risk draws (memexport, 2D/UI/font-atlas) sync-compile on async "
++                    "misses via pipeline_skip_policy.h instead of being skipped; set false "
++                    "only for A/B.")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ 
+ REXCVAR_DEFINE_BOOL(gpu_command_wait_untimed, false, "GPU",
+--- a/src/graphics/vulkan/pipeline_cache.cpp
++++ b/src/graphics/vulkan/pipeline_cache.cpp
+@@ -2209,12 +2209,25 @@
+       (void)WaitForPipelineReady(it->second);
+     }
+     VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
+-    if (found_pipeline == VK_NULL_HANDLE) {
++    // Persistent-risk draws must not be re-queued async (and skipped)
++    // when the existing entry still has no ready real pipeline - e.g.
++    // the bounded drain above timed out, creation previously failed, or
++    // only a placeholder exists. Sync-create the real pipeline instead
++    // (pipeline_skip_policy.h, Phase 2.6 patch 69). The duplicate-create
++    // race with a still-queued worker job is accepted in this rare
++    // timeout path: EnsurePipelineCreated creates over a placeholder,
++    // and a later worker publication simply overwrites the handle.
++    const bool found_is_placeholder =
++        it->second.is_placeholder.load(std::memory_order_acquire);
++    const bool pipeline_ready = found_pipeline != VK_NULL_HANDLE && !found_is_placeholder;
++    const bool needs_sync_create =
++        FoundPipelineNeedsSyncCreate(force_synchronous_pipeline, pipeline_ready);
++    if (found_pipeline == VK_NULL_HANDLE || needs_sync_create) {
+       PipelineCreationArguments creation_arguments;
+       if (!TryGetPipelineCreationArgumentsForDescription(description, &*it, creation_arguments)) {
+         return false;
+       }
+-      if (never_blocks_admission_) {
++      if (never_blocks_admission_ && !needs_sync_create) {
+         creation_arguments.priority = async_priority;
+         PipelineAdmissionResult result;
+         PipelineCreationArguments dropped;
+@@ -2262,6 +2275,7 @@
+       if (!EnsurePipelineCreated(creation_arguments)) {
+         return false;
+       }
++      it->second.is_placeholder.store(false, std::memory_order_release);
+       found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
+     }
+     const bool pipeline_pending = it->second.is_pending.load(std::memory_order_acquire);
