@@ -141,14 +141,14 @@ public final class ConfigOverlayDialog {
     }
 
     public static void promptRestart(Activity activity, String title, String message, Runnable onRestart) {
-        new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        ImmersiveMode.show(new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle(title)
                 .setMessage(message)
                 .setPositiveButton("Restart Now", (d, w) -> {
                     if (onRestart != null) onRestart.run();
                 })
                 .setNegativeButton("Later", null)
-                .show();
+                .create());
     }
 
     private ConfigOverlayDialog() {
@@ -610,7 +610,7 @@ public final class ConfigOverlayDialog {
 
         AlertDialog dialog = builder.create();
         holder[0] = dialog;
-        dialog.show();
+        ImmersiveMode.show(dialog);
         return dialog;
     }
 

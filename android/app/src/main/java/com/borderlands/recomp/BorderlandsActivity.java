@@ -284,6 +284,7 @@ public final class BorderlandsActivity extends SDLActivity
         super.onCreate(savedInstanceState);
         inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         addTouchOverlay();
+        applyImmersiveModeSoon();
         // libmain.so is loaded by super.onCreate(); hand this activity to
         // the native shader-toast bridge. Losing the toast must never fail
         // startup, so a missing native library is only logged.
@@ -407,9 +408,35 @@ public final class BorderlandsActivity extends SDLActivity
         return args.toArray(new String[0]);
     }
 
+    /** Re-hides the system bars after the callbacks SDL has already queued. */
+    private void applyImmersiveModeSoon() {
+        getWindow().getDecorView().post(() -> ImmersiveMode.apply(getWindow()));
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            applyImmersiveModeSoon();
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onSystemUiVisibilityChange(int visibility) {
+        super.onSystemUiVisibilityChange(visibility);
+        // A focused dialog owns the bars, so only react when the game does.
+        boolean barVisible = (visibility & View.SYSTEM_UI_FLAG_FULLSCREEN) == 0
+                || (visibility & View.SYSTEM_UI_FLAG_HIDE_NAVIGATION) == 0;
+        if (barVisible && hasWindowFocus()) {
+            applyImmersiveModeSoon();
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        applyImmersiveModeSoon();
         if (controls == null) {
             return;
         }
@@ -614,12 +641,12 @@ public final class BorderlandsActivity extends SDLActivity
     }
 
     private void confirmReset() {
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        ImmersiveMode.show(new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Reset controls")
                 .setMessage("Reset the size and position of every control to the originals?")
                 .setPositiveButton("Reset", (d, w) -> controls.resetLayout())
                 .setNegativeButton("Cancel", null)
-                .show();
+                .create());
     }
 
     private void showSettings() {
@@ -636,7 +663,7 @@ public final class BorderlandsActivity extends SDLActivity
                     controls.invalidate();
                 }));
 
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        ImmersiveMode.show(new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Control settings")
                 .setView(panel)
                 .setPositiveButton("Close", (d, w) -> {
@@ -647,7 +674,7 @@ public final class BorderlandsActivity extends SDLActivity
                     controls.save();
                     updateHomeButtonVisibility();
                 })
-                .show();
+                .create());
     }
 
     private interface OnToggle {
@@ -970,11 +997,11 @@ public final class BorderlandsActivity extends SDLActivity
                         this::restartApp);
             } catch (Exception e) {
                 Log.e(TAG, "Custom Turnip driver install failed", e);
-                new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                ImmersiveMode.show(new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                         .setTitle("Driver Install Failed")
                         .setMessage(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName())
                         .setPositiveButton("OK", null)
-                        .show();
+                        .create());
             }
         } else if (requestCode == REQ_EXPORT_SAVES) {
             try (java.io.OutputStream out = getContentResolver().openOutputStream(uri)) {
@@ -989,11 +1016,11 @@ public final class BorderlandsActivity extends SDLActivity
                         android.widget.Toast.LENGTH_LONG).show();
             } catch (Exception e) {
                 Log.e(TAG, "Save data export failed", e);
-                new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                ImmersiveMode.show(new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                         .setTitle("Save Export Failed")
                         .setMessage(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName())
                         .setPositiveButton("OK", null)
-                        .show();
+                        .create());
             }
         } else if (requestCode == REQ_IMPORT_SAVES) {
             try (InputStream in = getContentResolver().openInputStream(uri)) {
@@ -1009,11 +1036,11 @@ public final class BorderlandsActivity extends SDLActivity
                         this::restartApp);
             } catch (Exception e) {
                 Log.e(TAG, "Save data import failed", e);
-                new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                ImmersiveMode.show(new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                         .setTitle("Save Import Failed")
                         .setMessage(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName())
                         .setPositiveButton("OK", null)
-                        .show();
+                        .create());
             }
         }
     }
