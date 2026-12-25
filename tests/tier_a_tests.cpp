@@ -43,6 +43,7 @@
 #include "rex/graphics/pipeline/texture/eviction_budget.h"
 #include "rex/graphics/vulkan/atalho_direct_eligibility.h"
 #include "rex/graphics/vulkan/atalho_partial_stamp.h"
+#include "rex/ui/guest_output_liveness.h"
 #include "rex/graphics/vulkan/atalho_fixed16_eligibility.h"
 #include "rex/graphics/vulkan/cache_recovery.h"
 #include "rex/graphics/vulkan/descriptor_upload_cache.h"
@@ -3725,6 +3726,19 @@ void TestAtalhoPartialStampDecision() {
 }
 
 // ---------------------------------------------------------------------------
+// Redundant UI repaint check (rex/ui/guest_output_liveness.h)
+// ---------------------------------------------------------------------------
+
+void TestGuestOutputLiveness() {
+  using rex::ui::IsGuestOutputLive;
+  CHECK(!IsGuestOutputLive(1000, 0));
+  CHECK(IsGuestOutputLive(1000, 1000));
+  CHECK(IsGuestOutputLive(1099, 1000));
+  CHECK(!IsGuestOutputLive(1100, 1000));
+  CHECK(!IsGuestOutputLive(999, 1000));
+}
+
+// ---------------------------------------------------------------------------
 // present_scale sizing helper (rex/ui/present_scale.h)
 // ---------------------------------------------------------------------------
 
@@ -4478,6 +4492,7 @@ int main() {
   TestCacheRecoveryCompaction();
   TestDesenhoBreakdownClassification();
   TestAtalhoPartialStampDecision();
+  TestGuestOutputLiveness();
   TestPresentScaleExtent();
   TestUe3SystemSettingsOverrides();
 

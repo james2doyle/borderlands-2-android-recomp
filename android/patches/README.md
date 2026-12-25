@@ -855,6 +855,19 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   (vdswapcov/texvalid/atalhotake/...); the TOML-enabled re-emission check
   for the other four CVARs was not completed in this session.
 
+## 75 no duplicate UI paints
+
+`75-presenter-no-duplicate-ui-paints.patch` skips UI-only repaint requests while
+guest frames keep arriving (a refresh in the last 100 ms), because every guest
+frame already paints the UI over it. Without it, once an ImGui dialog exists,
+such as an achievement toast, each guest frame reaches the screen twice. On an
+Odin 2 Portal that showed as 88 fps on the system counter with the game at 43.
+
+Ported from gears-of-war-2-pc-port SDK patch 0106 (BSD-3-Clause, Copyright (c)
+2026, Santiago Quiroz Upegui and the gow2-recomp contributors). The rule is in
+`guest_output_liveness.h`, covered by `TestGuestOutputLiveness`. It does not
+depend on patches 72-74.
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the

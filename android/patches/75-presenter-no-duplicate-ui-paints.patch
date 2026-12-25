@@ -1,0 +1,80 @@
+--- /dev/null
++++ b/include/rex/ui/guest_output_liveness.h
+@@ -0,0 +1,19 @@
++#pragma once
++// rex-free check used to skip redundant UI-only repaints.
++// From gears-of-war-2-pc-port SDK patch 0106 (BSD-3-Clause, Copyright (c) 2026,
++// Santiago Quiroz Upegui and the gow2-recomp contributors).
++
++#include <cstdint>
++
++namespace rex::ui {
++
++inline constexpr uint64_t kGuestOutputLiveWindowMs = 100;
++
++// A UI-only repaint is redundant while guest frames keep arriving: each one
++// repaints the UI too.
++constexpr bool IsGuestOutputLive(uint64_t now_ms, uint64_t last_refresh_ms) {
++  return last_refresh_ms != 0 && now_ms >= last_refresh_ms &&
++         now_ms - last_refresh_ms < kGuestOutputLiveWindowMs;
++}
++
++}  // namespace rex::ui
+--- a/include/rex/ui/presenter.h
++++ b/include/rex/ui/presenter.h
+@@ -1158,6 +1158,8 @@
+   // Accessible only by refreshing, whether the last refresh contained an image
+   // rather than being blank.
+   bool guest_output_active_last_refresh_ = false;
++  // Written by the refreshing thread, read by the UI thread.
++  std::atomic<uint64_t> last_guest_output_refresh_ms_{0};
+   // GuestOutputProperties::sequence of the last refresh. Only the refreshing thread.
+   uint64_t guest_output_sequence_ = 0;
+ 
+--- a/src/ui/presenter.cpp
++++ b/src/ui/presenter.cpp
+@@ -21,6 +21,7 @@
+ #include <rex/logging.h>
+ #include <rex/platform.h>
+ #include <rex/thread.h>
++#include <rex/ui/guest_output_liveness.h>
+ #include <rex/ui/presenter.h>
+ #include <rex/ui/window.h>
+ 
+@@ -437,6 +438,14 @@
+ namespace rex {
+ namespace ui {
+ 
++namespace {
++uint64_t SteadyNowMs() {
++  const auto now = std::chrono::steady_clock::now().time_since_epoch();
++  return std::max<uint64_t>(
++      uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(now).count()), 1);
++}
++}  // namespace
++
+ void Presenter::FatalErrorHostGpuLossCallback([[maybe_unused]] bool is_responsible,
+                                               [[maybe_unused]] bool statically_from_ui_thread) {
+   rex::FatalError("Graphics device lost (probably due to an internal error)");
+@@ -784,6 +793,8 @@
+     guest_output_mailbox_writable_ = (3 - last_acquired - guest_output_mailbox_writable_) % 3;
+   }
+ 
++  last_guest_output_refresh_ms_.store(SteadyNowMs(), std::memory_order_relaxed);
++
+   // Trigger the presentation on the host.
+   PaintResult paint_result = PaintResult::kNotPresented;
+   /*
+@@ -956,6 +967,12 @@
+ }
+ 
+ void Presenter::RequestUIPaintFromUIThread() {
++  // Every guest frame already paints the UI over it. Without this, any ImGui
++  // dialog (an achievement toast, for example) presents each guest frame twice.
++  if (IsGuestOutputLive(SteadyNowMs(),
++                        last_guest_output_refresh_ms_.load(std::memory_order_relaxed))) {
++    return;
++  }
+   if (is_in_ui_thread_paint_) {
+     // The paint request will be done once in the end of PaintFromUIThread
+     // according to the actual state at the moment that happens. It's common for
