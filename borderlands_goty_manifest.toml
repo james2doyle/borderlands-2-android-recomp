@@ -3022,6 +3022,25 @@ name = "sub_82C05C68"
 [entrypoint.functions.0x823AC800]
 name = "sub_823AC800"
 
+# 2026-12-25 inventory sort crash: sub_82C83ED8 (change sort order) calls slot 133 of its object's vtable. Five vtables
+# share it (0x82240ED0, 0x82241948, 0x82255408, 0x82257548, 0x82258640) and three had an unregistered slot 133:
+# 0x82C83FA8 (0x82255408, runtime-proven crash), 0x82C83FD0 (0x82241948) and 0x82C83FE8 (0x82258640). 0x82C976E0 is the
+# only other gap in 0x82255408. 0x82C5F570 is a combat MISSING_FUNC seed only (465-slot merged run). 0 tail targets.
+[entrypoint.functions.0x82C5F570]
+name = "sub_82C5F570"
+
+[entrypoint.functions.0x82C83FA8]
+name = "sub_82C83FA8"
+
+[entrypoint.functions.0x82C83FD0]
+name = "sub_82C83FD0"
+
+[entrypoint.functions.0x82C83FE8]
+name = "sub_82C83FE8"
+
+[entrypoint.functions.0x82C976E0]
+name = "sub_82C976E0"
+
 # 2026-12-17 borderlands_251 crash MISSING_FUNC closure (call-site-bounded vtable 0x8225ED58..0x8225F208, 300 slots, 4 unregistered: slots 275/276/289/291; merged .rdata run 377 slots; 0 tail targets)
 [entrypoint.functions.0x82CB0330]
 name = "sub_82CB0330"
