@@ -42,7 +42,9 @@
 #include "rex/graphics/pipeline/shader/spirv_translation_snapshot.h"
 #include "rex/graphics/pipeline/texture/eviction_budget.h"
 #include "rex/graphics/vulkan/atalho_direct_eligibility.h"
+#include "rex/graphics/vulkan/atalho_depth_scale.h"
 #include "rex/graphics/vulkan/atalho_partial_stamp.h"
+#include "rex/graphics/vulkan/atalho_swap.h"
 #include "rex/graphics/vulkan/atalho_fixed16_eligibility.h"
 #include "rex/graphics/vulkan/cache_recovery.h"
 #include "rex/graphics/vulkan/descriptor_upload_cache.h"
@@ -3725,6 +3727,50 @@ void TestAtalhoPartialStampDecision() {
 }
 
 // ---------------------------------------------------------------------------
+// Depth resolve shortcut scale (atalho_depth_scale.h)
+// ---------------------------------------------------------------------------
+
+void TestAtalhoDepthScale() {
+  using namespace rex::graphics::vulkan;
+
+  // D24S8 (0) -> k_24_8 (22): both sides hold [0, 1] directly.
+  CHECK_EQ(GetAtalhoDepthScale(0, 22, true), 1.0f);
+  // D24FS8 (1) -> k_24_8_FLOAT (23): the host image holds guest [0, 2) as
+  // [0, 1), so the value the game reads back must be doubled.
+  CHECK_EQ(GetAtalhoDepthScale(1, 23, true), 2.0f);
+  // Mixed formats reinterpret the 24 stored bits, which no scale reproduces:
+  // 0 sends them to the normal resolve.
+  CHECK_EQ(GetAtalhoDepthScale(1, 22, true), 0.0f);
+  CHECK_EQ(GetAtalhoDepthScale(0, 23, true), 0.0f);
+  // Not depth textures.
+  CHECK_EQ(GetAtalhoDepthScale(0, 6, true), 0.0f);
+  CHECK_EQ(GetAtalhoDepthScale(1, 36, true), 0.0f);
+  // CVAR off keeps the historic unscaled copy for every accepted pair.
+  CHECK_EQ(GetAtalhoDepthScale(1, 23, false), 1.0f);
+  CHECK_EQ(GetAtalhoDepthScale(1, 22, false), 1.0f);
+  CHECK_EQ(GetAtalhoDepthScale(0, 23, false), 1.0f);
+  CHECK_EQ(GetAtalhoDepthScale(0, 6, false), 0.0f);
+}
+
+// ---------------------------------------------------------------------------
+// Resolve shortcut red/blue order (atalho_swap.h)
+// ---------------------------------------------------------------------------
+
+void TestAtalhoSwapRedBlue() {
+  using namespace rex::graphics::vulkan;
+  // Frontbuffer: k_8_8_8_8, swap=1, endian none. Keeps the tuned inversion.
+  CHECK(!GetAtalhoSwapRedBlue(true, true, 0, true));
+  CHECK(GetAtalhoSwapRedBlue(false, true, 0, true));
+  // Ordinary k_8_8_8_8 render-to-texture (8-in-32): copy_dest_swap as is.
+  CHECK(!GetAtalhoSwapRedBlue(false, true, 2, true));
+  CHECK(GetAtalhoSwapRedBlue(true, true, 2, true));
+  // Other formats and the CVAR being off never invert.
+  CHECK(GetAtalhoSwapRedBlue(true, false, 0, true));
+  CHECK(!GetAtalhoSwapRedBlue(false, false, 0, true));
+  CHECK(GetAtalhoSwapRedBlue(true, true, 0, false));
+}
+
+// ---------------------------------------------------------------------------
 // present_scale sizing helper (rex/ui/present_scale.h)
 // ---------------------------------------------------------------------------
 
@@ -4478,6 +4524,8 @@ int main() {
   TestCacheRecoveryCompaction();
   TestDesenhoBreakdownClassification();
   TestAtalhoPartialStampDecision();
+  TestAtalhoSwapRedBlue();
+  TestAtalhoDepthScale();
   TestPresentScaleExtent();
   TestUe3SystemSettingsOverrides();
 

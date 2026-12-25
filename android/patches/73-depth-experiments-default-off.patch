@@ -1,0 +1,45 @@
+--- a/src/graphics/pipeline/render_target/cache.cpp
++++ b/src/graphics/pipeline/render_target/cache.cpp
+@@ -32,7 +32,7 @@
+ 
+ REXCVAR_DEFINE_BOOL(mrt_edram_used_range_clamp_to_min, true, "GPU",
+                     "Clamp MRT EDRAM used range to minimum");
+-REXCVAR_DEFINE_BOOL(gpu_depth_no_color_steal, true, "GPU",
++REXCVAR_DEFINE_BOOL(gpu_depth_no_color_steal, false, "GPU",
+                     "Aspect-faithful ownership (BL2 menu vista fix): a depth-only draw (null pixel "
+                     "shader, zero color mask) must not steal the color aspect of EDRAM tiles it "
+                     "overlaps - on Xenos hardware color and depth coexist per tile, so the depth "
+--- a/src/graphics/vulkan/render_target_cache.cpp
++++ b/src/graphics/vulkan/render_target_cache.cpp
+@@ -208,24 +208,24 @@
+                     "Diagnostic: make the 32-bit render-target dump shader store the raw bitcast source R "
+                     "instead of the converted pixel, to isolate fetching from conversion")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+-REXCVAR_DEFINE_BOOL(gpu_menu_depth_init, true, "GPU",
++REXCVAR_DEFINE_BOOL(gpu_menu_depth_init, false, "GPU",
+                     "BL2 menu stripe suppression (interim, NOT the vista fix): force a depth clear with the "
+                     "guest's own rb_depth_clear value on the DEPTH-copy resolves to the DOF composite inputs "
+                     "(139EE000, 132B0000, 12F18000) that arrive with limpa=false from uninitialized EDRAM "
+-                    "tiles. Color copies to the same bases are untouched; the copy still runs. Default on: "
+-                    "9/9 menus glitch-free with it vs intermittent stripes/bars without; set false to A/B. "
++                    "tiles. Color copies to the same bases are untouched; the copy still runs. Default off: "
++                    "it wipes scene depth that outlines, water and shadows read later in the frame. "
+                     "Revert entirely once the vista-setup investigation lands a real fix - never ship as a "
+                     "permanent fix.")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+-REXCVAR_DEFINE_BOOL(gpu_depth_frame_refresh, true, "GPU",
++REXCVAR_DEFINE_BOOL(gpu_depth_frame_refresh, false, "GPU",
+                     "Vista fail-lock fix: the first depth bind of each guest frame starts from 0.0 "
+                     "(which GreaterEqual always passes, under either depth convention) instead of "
+                     "inheriting stale pooled/converted content that the BL2 menu prepass can never "
+                     "pass against. Same-frame rebinds keep the normal transfer path, so intra-frame "
+-                    "partial updates are unaffected; guest-issued resolve clears still run. Set false "
+-                    "to A/B the old inherit-everything behavior.")
++                    "partial updates are unaffected; guest-issued resolve clears still run. Default "
++                    "off: it also drops valid depth carried over from the previous frame.")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+-REXCVAR_DEFINE_BOOL(gpu_depth_seed_far, true, "GPU",
++REXCVAR_DEFINE_BOOL(gpu_depth_seed_far, false, "GPU",
+                     "Seed newly created depth tiles so the first prepass can write instead of fail-locking "
+                     "against allocation garbage (BL2 menu never clears its DOF depth tiles). The seed value "
+                     "is NEAR (0.0): the menu prepass uses GreaterEqual, so seeding NEAR lets every fragment "

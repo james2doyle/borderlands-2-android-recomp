@@ -1,0 +1,83 @@
+--- /dev/null
++++ b/include/rex/graphics/vulkan/atalho_swap.h
+@@ -0,0 +1,28 @@
++#pragma once
++// rex-free red/blue decision for the resolve shortcut (atalho).
++//
++// The shortcut writes the host texture directly, so it has to leave the same
++// channel order the normal path would: pack with copy_dest_swap, write with
++// the resolve's endian swap, then load with the texture's. For an ordinary
++// render-to-texture k_8_8_8_8 both use 8-in-32, the two cancel out, and
++// copy_dest_swap applies as is.
++//
++// The frontbuffer is resolved with no endian swap but fetched with 8-in-32,
++// which reverses the bytes and so the red/blue order. gpu_atalho_invert_swap
++// was tuned on that case, but applied to every k_8_8_8_8 resolve, turning
++// BL2's item cards and weapon pictures blue where they should be red.
++
++#include <cstdint>
++
++namespace rex::graphics::vulkan {
++
++// xenos::Endian128::kNone.
++inline constexpr uint32_t kAtalhoEndianNone = 0;
++
++inline constexpr bool GetAtalhoSwapRedBlue(bool copy_dest_swap, bool dest_is_8888,
++                                           uint32_t dest_endian, bool invert_enabled) {
++  const bool invert = invert_enabled && dest_is_8888 && dest_endian == kAtalhoEndianNone;
++  return copy_dest_swap != invert;
++}
++
++}  // namespace rex::graphics::vulkan
+--- a/src/graphics/vulkan/render_target_cache.cpp
++++ b/src/graphics/vulkan/render_target_cache.cpp
+@@ -37,6 +37,7 @@
+ #include <rex/graphics/util/draw.h>
+ #include <rex/graphics/vulkan/atalho_depth_scale.h>
+ #include <rex/graphics/vulkan/atalho_fixed16_eligibility.h>
++#include <rex/graphics/vulkan/atalho_swap.h>
+ #include <rex/graphics/vulkan/command_processor.h>
+ #include <rex/graphics/vulkan/deferred_command_buffer.h>
+ #include <rex/graphics/vulkan/render_target_cache.h>
+@@ -95,7 +96,8 @@
+                     "value the game wrote")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+ REXCVAR_DEFINE_BOOL(gpu_atalho_invert_swap, true, "GPU",
+-                    "Invert copy_dest_swap in Atalho shader for k_8_8_8_8")
++                    "Invert copy_dest_swap in Atalho shader for k_8_8_8_8 resolves with no endian swap "
++                    "(the frontbuffer)")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+ REXCVAR_DEFINE_BOOL(gpu_atalho_image_store, true, "GPU",
+                     "Write resolve shortcut directly via compute imageStore instead of SSBO + CopyBufferToImage")
+@@ -3830,11 +3832,10 @@
+         atalho_constants.exp_factor = atalho_exp_factor;
+         atalho_constants.mode = atalho_mode;
+         atalho_constants.pitch = atalho.host_width;
+-        bool swap_rb = resolve_info.copy_dest_info.copy_dest_swap != 0;
+-        if (REXCVAR_GET(gpu_atalho_invert_swap) &&
+-            atalho.format == xenos::TextureFormat::k_8_8_8_8) {
+-          swap_rb = !swap_rb;
+-        }
++        bool swap_rb = GetAtalhoSwapRedBlue(resolve_info.copy_dest_info.copy_dest_swap != 0,
++                                            atalho.format == xenos::TextureFormat::k_8_8_8_8,
++                                            uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
++                                            REXCVAR_GET(gpu_atalho_invert_swap));
+         if (atalho_source_kind == 4) {
+           // Two-channel destination: there is no red/blue pair to exchange.
+           swap_rb = false;
+@@ -3904,11 +3905,10 @@
+         atalho_constants.exp_factor = atalho_exp_factor;
+         atalho_constants.mode = atalho_mode;
+         atalho_constants.pitch = atalho.host_width;
+-        bool swap_rb = resolve_info.copy_dest_info.copy_dest_swap != 0;
+-        if (REXCVAR_GET(gpu_atalho_invert_swap) &&
+-            atalho.format == xenos::TextureFormat::k_8_8_8_8) {
+-          swap_rb = !swap_rb;
+-        }
++        bool swap_rb = GetAtalhoSwapRedBlue(resolve_info.copy_dest_info.copy_dest_swap != 0,
++                                            atalho.format == xenos::TextureFormat::k_8_8_8_8,
++                                            uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
++                                            REXCVAR_GET(gpu_atalho_invert_swap));
+         if (atalho_source_kind == 4) {
+           // Two-channel destination: there is no red/blue pair to exchange.
+           swap_rb = false;

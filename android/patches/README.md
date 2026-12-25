@@ -855,6 +855,70 @@ diagnose with the swap-view counts in the app log rather than by toggling.
   (vdswapcov/texvalid/atalhotake/...); the TOML-enabled re-emission check
   for the other four CVARs was not completed in this session.
 
+## 72 depth resolve shortcut scale (apply after 71)
+
+`72-vulkan-atalho-depth-scale.patch` fixes the values the resolve shortcut
+(`gpu_atalho_resolve`) writes for depth. Host depth images hold guest D24FS8
+depth remapped from [0, 2) to [0, 1). The normal path undoes that when it dumps
+the render target; the shortcut copied the host value unscaled, so the game read
+back half the depth it wrote.
+
+- D24FS8 -> `k_24_8_FLOAT` is doubled. BL2's `0x139EE000` depth resolve is this
+  pair (`rtfmt=1 dstfmt=23` in the `atalhotake` probe).
+- D24S8 -> `k_24_8` keeps factor 1.
+- Mismatched pairs reinterpret the stored bits, so they go to the normal resolve.
+
+`gpu_atalho_depth_scale` (init-only, default true) selects the fix; false restores
+the unscaled copy for A/B runs. The rule is in `atalho_depth_scale.h`, covered by
+`TestAtalhoDepthScale` in `tests/tier_a_tests.cpp`.
+
+Device check (Odin 2 Portal, Adreno 740, Turnip v27.0.0-20261208-r3, 2026-12-25):
+standing still at the Liar's Berg save spawn, stock UE3 settings, 30 s per cold
+boot, second run of each arm in reverse order. All arms used
+`gpu_readback_nonblocking=true`, `clear_memory_page_state=false` and the patch 73
+values.
+
+| Shortcut | fps | Image |
+|---|---|---|
+| off | 33.8 / 34.1 | correct |
+| on, `gpu_atalho_depth_scale=false` | 36.5 | false ground shadow, haze, far outlines lost |
+| on | 36.5 / 36.6 | matches off |
+| on, `gpu_atalho_all_depth=true` | 37.4 / 37.5 | matches off |
+
+`gpu_atalho_all_depth` stays default false; patch 61 turned it off for sliding
+shadows, which this scale may explain, but only one scene and the menu were
+checked. Not checked on Adreno 660 or 830.
+
+## 73 depth experiments default off (apply after 72)
+
+`73-depth-experiments-default-off.patch` changes the defaults of
+`gpu_menu_depth_init`, `gpu_depth_no_color_steal`, `gpu_depth_frame_refresh` and
+`gpu_depth_seed_far` to false, matching `android/config/m11_presenta_rb.toml`.
+The launcher never writes these keys, so every user without a hand-edited
+`borderlands.toml` ran with them on.
+
+In the scene above, turning all four on (with the shortcut and
+`gpu_atalho_all_depth` on) dropped 37.5 to 25.7 fps and raised transfers from 5.5
+to 14.9 ms. Outlines disappeared, waterfalls drew over the character in the menu
+and a false glow appeared in game. They were not measured separately. With all four
+off, the menu showed no stripes on 7/7 cold boots.
+
+`gpu_menu_depth_init` was added for intermittent menu stripes, which did not
+appear in those boots on this device. Recheck on Adreno 660, where they were seen.
+
+## 74 red/blue order in the resolve shortcut (apply after 73)
+
+`74-vulkan-atalho-swap-endian.patch` limits the `gpu_atalho_invert_swap` flip
+(patch 27) to `k_8_8_8_8` resolves with no endian swap, which is how the
+frontbuffer is resolved. Ordinary render-to-texture resolves use 8-in-32, where
+`copy_dest_swap` already gives the right order, so the flip exchanged red and
+blue in BL2's item cards and weapon pictures: fire pistols looked blue and the
+red "level too high" card looked blue.
+
+The rule is in `atalho_swap.h`, covered by `TestAtalhoSwapRedBlue`. Checked on an
+Odin 2 Portal (Adreno 740) with the same save before and after: weapon pictures
+are the right colour, and the main menu and gameplay are unchanged.
+
 ## Known cosmetic differences
 
 A reconstruction from a fresh fetch plus all 41 patches differs from the

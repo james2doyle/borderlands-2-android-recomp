@@ -1,0 +1,101 @@
+--- /dev/null
++++ b/include/rex/graphics/vulkan/atalho_depth_scale.h
+@@ -0,0 +1,44 @@
++#pragma once
++// rex-free scale for depth resolves taken by the resolve shortcut (atalho).
++//
++// Host depth images hold guest D24FS8 depth, whose range is [0, 2), remapped
++// to [0, 1) (see full_float24_in_0_to_1 in util/draw.cpp). The normal path
++// undoes the remap when it dumps the render target, but the shortcut copied
++// the host value as is, so the game read back half the depth it wrote. In BL2
++// that breaks everything positioned from scene depth: ink outlines, soft
++// water edges and shadow projection.
++//
++// Resolves whose texture format does not match the depth format (float bits
++// read as unorm24 or the reverse) reinterpret the 24 stored bits. No scale
++// reproduces that, so they are left to the normal path.
++
++#include <cstdint>
++
++namespace rex::graphics::vulkan {
++
++// xenos::DepthRenderTargetFormat.
++inline constexpr uint32_t kAtalhoDepthRtD24S8 = 0;
++inline constexpr uint32_t kAtalhoDepthRtD24FS8 = 1;
++// xenos::TextureFormat.
++inline constexpr uint32_t kAtalhoDepthDest24_8 = 22;
++inline constexpr uint32_t kAtalhoDepthDest24_8Float = 23;
++
++// Factor from the host depth value to the guest texture value, or 0 when the
++// resolve must not use the shortcut. With `correct_scale` off, every depth
++// texture gets the historic unscaled copy.
++inline constexpr float GetAtalhoDepthScale(uint32_t rt_format, uint32_t dest_format,
++                                           bool correct_scale) {
++  const bool dest_float = dest_format == kAtalhoDepthDest24_8Float;
++  if (!dest_float && dest_format != kAtalhoDepthDest24_8) {
++    return 0.0f;
++  }
++  if (!correct_scale) {
++    return 1.0f;
++  }
++  if (rt_format == kAtalhoDepthRtD24FS8) {
++    return dest_float ? 2.0f : 0.0f;
++  }
++  return rt_format == kAtalhoDepthRtD24S8 && !dest_float ? 1.0f : 0.0f;
++}
++
++}  // namespace rex::graphics::vulkan
+--- a/src/graphics/vulkan/render_target_cache.cpp
++++ b/src/graphics/vulkan/render_target_cache.cpp
+@@ -35,6 +35,7 @@
+ #include <rex/graphics/pipeline/texture/cache.h>
+ #include <rex/graphics/registers.h>
+ #include <rex/graphics/util/draw.h>
++#include <rex/graphics/vulkan/atalho_depth_scale.h>
+ #include <rex/graphics/vulkan/atalho_fixed16_eligibility.h>
+ #include <rex/graphics/vulkan/command_processor.h>
+ #include <rex/graphics/vulkan/deferred_command_buffer.h>
+@@ -88,6 +89,11 @@
+                     "the render target straight into that texture (at the render scale), skipping the EDRAM dump, "
+                     "the copy to guest memory and the texture load at 1x (VulkanTextureCache::Atalho)")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++REXCVAR_DEFINE_BOOL(gpu_atalho_depth_scale, true, "GPU",
++                    "Resolve shortcut: undo the [0, 2) -> [0, 1) remap of float24 depth, and leave mismatched "
++                    "depth formats to the normal resolve. Off copies the host depth unscaled, at half the "
++                    "value the game wrote")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+ REXCVAR_DEFINE_BOOL(gpu_atalho_invert_swap, true, "GPU",
+                     "Invert copy_dest_swap in Atalho shader for k_8_8_8_8")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+@@ -3473,6 +3479,7 @@
+   uint32_t atalho_mode = 0;
+   uint32_t atalho_source_kind = 0;
+   float atalho_exp_factor = 1.0f;
++  float atalho_depth_scale = 1.0f;
+   const char* atalho_motivo = nullptr;  // why not, for the debug log
+   int32_t atalho_sample_index = 0;
+   // 0x139EE000 (menu DOF composite depth) keeps its atalho bypass even with
+@@ -3587,9 +3594,11 @@
+       // modes 5/6 quantize to UNORM16 in-shader (dest 26).
+       atalho_mode = uint32_t(atalho_fixed16_mode);
+     } else if (is_depth) {
+-      // Depth textures hold the guest depth in 0...1 as a float, which is what the host depth holds too.
+-      if (dest_host_format == VK_FORMAT_R32_SFLOAT &&
+-          (dest_format == xenos::TextureFormat::k_24_8 || dest_format == xenos::TextureFormat::k_24_8_FLOAT) &&
++      // Depth textures hold the guest depth as a float. The host depth matches it for D24S8 only: D24FS8 is
++      // remapped, see atalho_depth_scale.h.
++      atalho_depth_scale = GetAtalhoDepthScale(uint32_t(edram.format), uint32_t(dest_format),
++                                               REXCVAR_GET(gpu_atalho_depth_scale));
++      if (dest_host_format == VK_FORMAT_R32_SFLOAT && atalho_depth_scale != 0.0f &&
+           atalho_pipeline_depth_ != VK_NULL_HANDLE) {
+         atalho_mode = 3;
+       } else {
+@@ -3611,7 +3620,7 @@
+     }
+     if (!atalho_motivo) {
+       atalho_exp_factor =
+-          is_depth ? 1.0f : std::ldexp(1.0f, int32_t(resolve_info.copy_dest_info.copy_dest_exp_bias));
++          is_depth ? atalho_depth_scale : std::ldexp(1.0f, int32_t(resolve_info.copy_dest_info.copy_dest_exp_bias));
+       uint32_t span_base, span_row_length, span_rows, span_pitch;
+       resolve_info.GetCopyEdramTileSpan(span_base, span_row_length, span_rows, span_pitch);
+       GetResolveCopyRectanglesToDump(span_base, span_row_length, span_rows, span_pitch, dump_rectangles_);
